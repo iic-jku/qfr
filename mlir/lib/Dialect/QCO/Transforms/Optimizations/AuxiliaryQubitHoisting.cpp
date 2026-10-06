@@ -185,7 +185,7 @@ protected:
       if (count == 0 || count > remaining) {
         continue;
       }
-      auto calls = getAnalysis<DirectCallInventory>().getCalls(function);
+      auto calls = getAnalysis<DirectCallInventory<>>().getCalls(function);
       if (calls.empty() || count > remaining / calls.size()) {
         continue;
       }

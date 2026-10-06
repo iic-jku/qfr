@@ -251,7 +251,7 @@ protected:
         continue;
       }
 
-      auto calls = getAnalysis<DirectCallInventory>().getCalls(function);
+      auto calls = getAnalysis<DirectCallInventory<>>().getCalls(function);
       if (calls.empty()) {
         continue;
       }

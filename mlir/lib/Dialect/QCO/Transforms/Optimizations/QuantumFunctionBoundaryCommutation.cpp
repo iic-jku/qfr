@@ -1,0 +1,103 @@
+/*
+ * Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+ * Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Licensed under the MIT License
+ */
+
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Transforms/Passes.h"
+
+#include "DirectCallUtils.h"
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/Block.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Operation.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+
+namespace mlir::qco {
+
+#define GEN_PASS_DEF_QUANTUMFUNCTIONBOUNDARYCOMMUTATION
+#include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
+
+// A plain self-inverse gate acts on its wire exactly once at this boundary.
+static Operation* boundaryGate(Value value, Block* block) {
+  if (!value.hasOneUse()) {
+    return nullptr;
+  }
+  auto* gate = value.getDefiningOp();
+  if (isa<BlockArgument>(value)) {
+    gate = *value.user_begin();
+  }
+  if (isa_and_nonnull<XOp, YOp, ZOp, HOp>(gate) && gate->getBlock() == block) {
+    return gate;
+  }
+  return nullptr;
+}
+
+static void eraseGate(Operation* gate) {
+  gate->getResult(0).replaceAllUsesWith(gate->getOperand(0));
+  gate->erase();
+}
+
+namespace {
+/// Cancels a self-inverse gate in front of a call against the same gate at the
+/// start of the callee.
+struct QuantumFunctionBoundaryCommutation final
+    : impl::QuantumFunctionBoundaryCommutationBase<
+          QuantumFunctionBoundaryCommutation> {
+  using impl::QuantumFunctionBoundaryCommutationBase<
+      QuantumFunctionBoundaryCommutation>::
+      QuantumFunctionBoundaryCommutationBase;
+
+protected:
+  void runOnOperation() override {
+    auto moduleOp = getOperation();
+    DirectCallInventory inventory(moduleOp);
+    for (auto callee : moduleOp.getOps<func::FuncOp>()) {
+      if (!callee.isPrivate() || callee.isExternal()) {
+        continue;
+      }
+      auto calls = inventory.getCalls(callee);
+      if (calls.empty() || llvm::any_of(calls, [&](func::CallOp call) {
+            return call->getParentOfType<func::FuncOp>() == callee;
+          })) {
+        continue;
+      }
+
+      auto& entry = callee.getBody().front();
+      for (auto argument : entry.getArguments()) {
+        auto* consumer = boundaryGate(argument, &entry);
+        if (consumer == nullptr) {
+          continue;
+        }
+        SmallVector<Operation*> producers;
+        for (auto call : calls) {
+          auto* gate = boundaryGate(call.getOperand(argument.getArgNumber()),
+                                    call->getBlock());
+          if (gate == nullptr || gate->getName() != consumer->getName()) {
+            break;
+          }
+          producers.push_back(gate);
+        }
+        if (producers.size() == calls.size()) {
+          eraseGate(consumer);
+          for (auto* gate : producers) {
+            eraseGate(gate);
+          }
+        }
+      }
+    }
+  }
+};
+} // namespace
+
+} // namespace mlir::qco
