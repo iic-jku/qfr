@@ -18,9 +18,13 @@
 
 #include "llvm/ADT/DenseMap.h"
 
+#include <utility>
 #include <vector>
 
 namespace mlir::qco {
+class AllocOp;
+class SinkOp;
+
 /// Verify linear uses, static roots, and positional quantum state flow.
 ///
 /// Requires ordinary MLIR verification first. Every linear QCO value has
@@ -51,6 +55,11 @@ namespace mlir::qco {
 /// body has been structurally verified.
 [[nodiscard]] LogicalResult
 verifyScopedAllocations(func::FuncOp function, Block* programEntry = nullptr);
+
+/// Collect entry-block scalar allocations with a local sink.
+[[nodiscard]] LogicalResult
+collectScopedQubitReleases(func::FuncOp function,
+                           SmallVectorImpl<std::pair<AllocOp, SinkOp>>& scopes);
 
 /// Check tensor lifetimes while the IR remains unchanged.
 class TensorLifetimeAnalysis {

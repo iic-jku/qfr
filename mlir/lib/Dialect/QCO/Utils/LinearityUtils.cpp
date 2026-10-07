@@ -340,34 +340,37 @@ struct AllocationWires {
 };
 } // namespace
 
-/// Check a linear allocation's same-block path to its release.
-[[nodiscard]] static bool isReleasedInBlock(Value created,
-                                            const AllocationWires& wires,
-                                            Value owningTensor = {}) {
+/// Find the end of a linear allocation's same-block lifetime.
+[[nodiscard]] static Operation* findReleaseInBlock(Value created,
+                                                   const AllocationWires& wires,
+                                                   Value owningTensor = {}) {
   auto value = created;
   while (value && value.hasOneUse()) {
     auto* user = *value.user_begin();
     if (user->getBlock() != created.getParentBlock()) {
-      return false;
+      return nullptr;
     }
     if (isa<qco::SinkOp, qtensor::DeallocOp>(user)) {
-      return true;
+      return user;
     }
     if (auto insert = dyn_cast<qtensor::InsertOp>(user);
         insert && value == insert.getScalar()) {
       auto tensor = wires.origins.lookup(insert.getDest());
       return owningTensor &&
-             (tensor ? tensor : insert.getDest()) == owningTensor;
+                     (tensor ? tensor : insert.getDest()) == owningTensor
+                 ? user
+                 : nullptr;
     }
     // Extraction splits ownership. Its scalar must be released separately or
     // restored to this tensor. Scalar paths cannot extract again.
     if (auto extract = dyn_cast<qtensor::ExtractOp>(user);
-        extract && !isReleasedInBlock(extract.getResult(), wires, created)) {
-      return false;
+        extract &&
+        findReleaseInBlock(extract.getResult(), wires, created) == nullptr) {
+      return nullptr;
     }
     value = wires.successors.lookup(value);
   }
-  return false;
+  return nullptr;
 }
 
 LogicalResult mlir::qco::verifyScopedAllocations(func::FuncOp function,
@@ -406,8 +409,27 @@ LogicalResult mlir::qco::verifyScopedAllocations(func::FuncOp function,
   }
 
   for (auto* allocation : allocations) {
-    if (!isReleasedInBlock(allocation->getResult(0), wires)) {
+    if (findReleaseInBlock(allocation->getResult(0), wires) == nullptr) {
       return emitLifetimeError(allocation);
+    }
+  }
+  return success();
+}
+
+LogicalResult mlir::qco::collectScopedQubitReleases(
+    func::FuncOp function,
+    SmallVectorImpl<std::pair<AllocOp, SinkOp>>& scopes) {
+  if (function.isDeclaration()) {
+    return success();
+  }
+  AllocationWires wires;
+  if (failed(analyzeWires(function, wires.origins, &wires.successors))) {
+    return failure();
+  }
+  for (auto alloc : function.getBody().front().getOps<AllocOp>()) {
+    if (auto sink = dyn_cast_or_null<SinkOp>(
+            findReleaseInBlock(alloc.getResult(), wires))) {
+      scopes.emplace_back(alloc, sink);
     }
   }
   return success();
