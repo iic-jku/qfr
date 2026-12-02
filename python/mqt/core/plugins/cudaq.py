@@ -137,9 +137,9 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
         from cudaq._experimental import (  # ruff: ignore[import-outside-top-level, import-private-name]
             Codegen,
             CompileTarget,
-            CustomPipelineLowering,
             CustomTarget,
             NoiseSupport,
+            QuakeReferenceSemanticsProfile,
         )
     except ImportError as exc:
         msg = "The QDMI Python endpoint requires CUDA-Q's experimental CustomTarget interface."
@@ -149,13 +149,8 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
     from mqt.core.mlir._qdmi import Context  # ruff: ignore[import-outside-top-level]
     from mqt.core.qdmi import ProgramFormat, builtin_driver  # ruff: ignore[import-outside-top-level]
 
-    pipeline = "quake-to-cc-prep,func.func(expand-control-veqs,combine-quantum-alloc,canonicalize)"
-    lowering = CustomPipelineLowering()
-    if hasattr(lowering, "mid_level_pipeline"):
-        lowering.mid_level_pipeline = pipeline
-    else:
-        lowering.mid_level = pipeline
-    compile_target = CompileTarget(custom_pipeline=lowering, codegen=Codegen(""))
+    # Reference lowering also removes temporary storage from specialized vector arguments.
+    compile_target = CompileTarget(ir_output_profile=QuakeReferenceSemanticsProfile(), codegen=Codegen(""))
     compile_target.fully_specialize = True
     compile_target.argument_synth_change_semantics = True
     compile_target.noise_support = NoiseSupport.unsupported

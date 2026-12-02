@@ -42,7 +42,8 @@ typedef struct {
   size_t shots;
 } MqtCudaqQdmiRequest;
 
-/// A borrowed result row or error message. The receiver must return normally.
+/// A borrowed result row or error message. Shot events repeat the row count
+/// times in sequence. The receiver must return normally.
 typedef void (*MqtCudaqQdmiReceiver)(void* context, uint8_t kind,
                                      size_t programIndex, MqtCudaqQdmiText text,
                                      size_t count);

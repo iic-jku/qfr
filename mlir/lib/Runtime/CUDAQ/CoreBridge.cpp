@@ -35,7 +35,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 template <class T> static T unwrap(llvm::Expected<T> value) {
   if (!value) {
@@ -77,10 +76,16 @@ static void collect(const qdmi::Job& job, size_t jobProgram,
               {.data = bits.data(), .size = bits.size()}, count);
     }
   } else {
-    for (const auto index : result.order) {
+    for (size_t first = 0; first < result.order.size();) {
+      const auto index = result.order[first];
+      size_t end = first + 1;
+      while (end < result.order.size() && result.order[end] == index) {
+        ++end;
+      }
       const auto& bits = result.outcomes[index].first;
       receive(context, MqtCudaqQdmiShot, output,
-              {.data = bits.data(), .size = bits.size()}, 1);
+              {.data = bits.data(), .size = bits.size()}, end - first);
+      first = end;
     }
   }
 }
@@ -91,7 +96,7 @@ static void execute(const MqtCudaqQdmiRequest& request, void* context,
   auto device = unwrap(qdmi::builtin_driver::openDevice(request.device));
   auto target = unwrap(mlir::targetEnvironmentFromDevice(device, selected));
   const mqt::runtime::Context session(std::move(device), std::move(target));
-  std::vector<mlir::CompiledProgram> compiled;
+  llvm::SmallVector<mlir::CompiledProgram, 1> compiled;
   llvm::SmallVector<const mlir::CompiledProgram*, 1> programs;
   const auto count = request.programCount;
   compiled.reserve(count);
@@ -146,19 +151,19 @@ static void execute(const MqtCudaqQdmiRequest& request, void* context,
   }
 
   const auto programsPerJob = jobs.size() == 1 ? count : 1;
-  for (size_t i = 0; i < jobs.size(); ++i) {
-    if (!unwrap(jobs[i].wait())) {
+  size_t output = 0;
+  for (const auto& job : jobs) {
+    if (!unwrap(job.wait())) {
       throw std::runtime_error("QDMI job did not finish.");
     }
     ++finishedJobs;
-    if (unwrap(jobs[i].check()) != QDMI_JOB_STATUS_DONE) {
+    if (unwrap(job.check()) != QDMI_JOB_STATUS_DONE) {
       throw std::runtime_error("QDMI job did not complete successfully.");
     }
-    for (size_t j = 0; j < programsPerJob; ++j) {
-      const auto output = (i * programsPerJob) + j;
+    for (size_t j = 0; j < programsPerJob; ++j, ++output) {
       const auto& program = compiled[output];
-      collect(jobs[i], j, program, *program.resultWidth(), output,
-              request.shots, context, receive);
+      collect(job, j, program, *program.resultWidth(), output, request.shots,
+              context, receive);
     }
   }
 }

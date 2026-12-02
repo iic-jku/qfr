@@ -15,15 +15,13 @@ from cudaq._experimental.runtime_endpoint import SupportsSample
 class Codegen:
     def __init__(self, emission_format: str, /) -> None: ...
 
-class CustomPipelineLowering:
-    mid_level: str
-    mid_level_pipeline: str
+class QuakeReferenceSemanticsProfile: ...
 
 class NoiseSupport(Enum):
     unsupported = ...
 
 class CompileTarget:
-    def __init__(self, *, custom_pipeline: CustomPipelineLowering, codegen: Codegen) -> None: ...
+    def __init__(self, *, ir_output_profile: QuakeReferenceSemanticsProfile, codegen: Codegen) -> None: ...
     fully_specialize: bool
     argument_synth_change_semantics: bool
     noise_support: NoiseSupport
