@@ -930,6 +930,10 @@ class QCProgram(Program):
         """Read a QC MLIR file with a function marked ``mqt.entry_point``."""
 
     @staticmethod
+    def from_quake_str(source: str) -> QCProgram:
+        """Import specialized generic Quake MLIR before measurement combining."""
+
+    @staticmethod
     def from_openqasm_str(source: str) -> QCProgram:
         """Translate supported OpenQASM to QC MLIR.
 

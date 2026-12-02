@@ -102,6 +102,20 @@ def test_mlir_parser_details_reach_python(capfd: pytest.CaptureFixture[str]) -> 
     assert not capfd.readouterr().err
 
 
+def test_quake_import() -> None:
+    """Import generic Quake text through the compiler binding."""
+    source = """module {
+      func.func @kernel() attributes {"cudaq-entrypoint"} {
+        %q = "quake.alloca"() : () -> !quake.ref
+        "quake.x"(%q) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+        %m = "quake.mz"(%q) : (!quake.ref) -> !cc.measure_handle
+        "quake.dealloc"(%q) : (!quake.ref) -> ()
+        return
+      }
+    }"""
+    assert sample(QCProgram.from_quake_str(source), shots=1) == {"1": 1}
+
+
 def test_mlir_verifier_notes_reach_python(capfd: pytest.CaptureFixture[str]) -> None:
     """Keep the operation note attached to a verifier error."""
     with pytest.raises(RuntimeError, match="operand #0") as error:

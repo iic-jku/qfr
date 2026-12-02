@@ -2123,6 +2123,10 @@ before conversion to QCO.)pb");
           "from_mlir_file", bindResult(&mlir::QCProgram::fromMLIRFile),
           "path"_a,
           "Read a QC MLIR file with a function marked ``mqt.entry_point``.")
+      .def_static(
+          "from_quake_str", bindResult(&mlir::QCProgram::fromQuakeString),
+          "source"_a,
+          "Import specialized generic Quake MLIR before measurement combining.")
       .def_static("from_openqasm_str",
                   bindResult(&mlir::QCProgram::fromOpenQASMString), "source"_a,
                   R"pb(Translate supported OpenQASM to QC MLIR.

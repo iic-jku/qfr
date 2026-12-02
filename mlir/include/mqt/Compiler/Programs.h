@@ -225,6 +225,13 @@ public:
   [[nodiscard]] static llvm::Expected<QCProgram>
   fromMLIRFile(const std::filesystem::path& path);
 
+  /// Import a specialized CUDA-Q reference-semantics kernel in generic MLIR.
+  /// The kernel has static qubit allocations and uncombined terminal
+  /// measurements. Result bit zero is the first measured qubit in CUDA-Q's
+  /// logical qubit order.
+  [[nodiscard]] static llvm::Expected<QCProgram>
+  fromQuakeString(std::string_view source);
+
   /// Translate supported OpenQASM source to QC.
   ///
   /// Accepts versionless input and versions 2.0, 3.0, and 3.1.

@@ -19,6 +19,7 @@ add_executable(
   test_program_inspection.cpp
   test_programs.cpp
   test_qir_output.cpp
+  test_quake_import.cpp
   test_resonator_routing.cpp
   test_target_gate_compilation.cpp
   test_target_layout.cpp)

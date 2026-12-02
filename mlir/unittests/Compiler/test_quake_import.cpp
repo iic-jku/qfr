@@ -1,0 +1,131 @@
+/*
+ * Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+ * Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Licensed under the MIT License
+ */
+
+#include "mqt/Compiler/Programs.h"
+#include "mqt/Dialect/QIR/Execution/JIT/Session.h"
+#include "mqt/Dialect/QIR/Utils/QIRProfile.h"
+
+#include "support/TestSupport.hpp"
+
+#include "gtest/gtest.h"
+
+#include "llvm/Support/Error.h"
+#include "llvm/Support/LogicalResult.h"
+
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace mqt::test::compiler {
+
+static void expectQuakeShots(std::string_view source, const std::string& row) {
+  auto qc = mlir::QCProgram::fromQuakeString(source);
+  MQT_ASSERT_SUCCESS(qc);
+  auto qir = std::move(*qc).intoQIR(mlir::QIRProfile::Base);
+  ASSERT_TRUE(mlir::succeeded(qir));
+  auto llvmIR = std::move(*qir).intoLLVMIR();
+  ASSERT_TRUE(mlir::succeeded(llvmIR));
+  auto session = value(::qir::JitSession::create(
+      *llvmIR, "quake", ::qir::Execution::Sampling, 42, nullptr));
+  std::vector<std::string> rows;
+  ASSERT_EQ(value(session->sample(8, rows)), 0);
+  EXPECT_EQ(rows, std::vector<std::string>(8, row));
+}
+
+TEST(QuakeImport, PreservesPrecisionAndOrdersSparseMeasurements) {
+  std::string source = R"mlir(
+module {
+  "func.func"() <{function_type = () -> (), sym_name = "kernel"}> ({
+    %angle = "arith.constant"() <{value = 628318533.85955119 : f64}> : () -> f64
+    %q = "quake.alloca"() : () -> !quake.veq<4>
+    %first = "quake.extract_ref"(%q) <{rawIndex = 0 : i64}> : (!quake.veq<4>) -> !quake.ref
+    %unused = "quake.extract_ref"(%q) <{rawIndex = 1 : i64}> : (!quake.veq<4>) -> !quake.ref
+    %rotated = "quake.extract_ref"(%q) <{rawIndex = 2 : i64}> : (!quake.veq<4>) -> !quake.ref
+    %last = "quake.extract_ref"(%q) <{rawIndex = 3 : i64}> : (!quake.veq<4>) -> !quake.ref
+    %targets = "quake.concat"(%unused, %last) : (!quake.ref, !quake.ref) -> !quake.veq<2>
+    "quake.x"(%first, %targets) <{negated_qubit_controls = array<i1: true>, operandSegmentSizes = array<i32: 0, 1, 1>}> : (!quake.ref, !quake.veq<2>) -> ()
+    "quake.rx"(%angle, %rotated) <{operandSegmentSizes = array<i32: 1, 0, 1>}> : (f64, !quake.ref) -> ()
+    %m0 = "quake.mz"(%last) : (!quake.ref) -> !cc.measure_handle
+    %m1 = "quake.mz"(%first) : (!quake.ref) -> !cc.measure_handle
+    %m2 = "quake.mz"(%rotated) : (!quake.ref) -> !cc.measure_handle
+    "quake.evince"(%q) <{compilerGenerated}> : (!quake.veq<4>) -> ()
+    "quake.dealloc"(%q) : (!quake.veq<4>) -> ()
+    "func.return"() : () -> ()
+  }) {"cudaq-entrypoint"} : () -> ()
+}
+)mlir";
+  expectQuakeShots(source, "011");
+  constexpr std::string_view marker = R"("cudaq-entrypoint")";
+  source.insert(source.find(marker) + marker.size(),
+                R"(, output_names = "[]")");
+  auto combined = mlir::QCProgram::fromQuakeString(source);
+  ASSERT_FALSE(static_cast<bool>(combined));
+  EXPECT_NE(llvm::toString(combined.takeError())
+                .find("requires uncombined CUDA-Q terminal measurements"),
+            std::string::npos);
+}
+
+TEST(QuakeImport, PreservesControlledPhaseWithNegativePredicate) {
+  expectQuakeShots(R"mlir(
+module {
+  "func.func"() <{function_type = () -> (), sym_name = "kernel"}> ({
+    %phase = "arith.constant"() <{value = 3.1415926535897931 : f64}> : () -> f64
+    %q = "quake.alloca"() : () -> !quake.veq<2>
+    %control = "quake.extract_ref"(%q) <{rawIndex = 0 : i64}> : (!quake.veq<2>) -> !quake.ref
+    %anchor = "quake.extract_ref"(%q) <{rawIndex = 1 : i64}> : (!quake.veq<2>) -> !quake.ref
+    "quake.h"(%control) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+    "quake.phase"(%phase, %control, %anchor) <{negated_qubit_controls = array<i1: true>, operandSegmentSizes = array<i32: 1, 1, 1>}> : (f64, !quake.ref, !quake.ref) -> ()
+    "quake.h"(%control) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+    %m = "quake.mz"(%q) : (!quake.veq<2>) -> !cc.sequence<!cc.measure_handle>
+    "func.return"() : () -> ()
+  }) {"cudaq-entrypoint"} : () -> ()
+}
+)mlir",
+                   "10");
+}
+
+TEST(QuakeImport, RejectsUnsupportedEffects) {
+  auto program = mlir::QCProgram::fromQuakeString(R"mlir(
+module {
+  "func.func"() <{function_type = () -> (), sym_name = "kernel"}> ({
+    %q = "quake.alloca"() : () -> !quake.ref
+    "quake.evince"(%q) <{compilerGenerated}> : (!quake.ref) -> ()
+    "func.return"() : () -> ()
+  }) {"cudaq-entrypoint"} : () -> ()
+}
+)mlir");
+  ASSERT_FALSE(static_cast<bool>(program));
+  EXPECT_NE(llvm::toString(program.takeError()).find("quake.evince"),
+            std::string::npos);
+}
+
+TEST(QuakeImport, RejectsRetainedAtomicScope) {
+  auto program = mlir::QCProgram::fromQuakeString(R"mlir(
+module {
+  func.func @kernel() attributes {"cudaq-entrypoint"} {
+    %q = "quake.alloca"() : () -> !quake.ref
+    "cc.scope"() <{atomic_quantum_region}> ({
+      "quake.x"(%q) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+      "cc.continue"() : () -> ()
+    }) : () -> ()
+    %m = "quake.mz"(%q) : (!quake.ref) -> !cc.measure_handle
+    return
+  }
+}
+)mlir");
+  ASSERT_FALSE(static_cast<bool>(program));
+  EXPECT_NE(
+      llvm::toString(program.takeError())
+          .find("'cc.scope' op retained CUDA-Q control flow is unsupported"),
+      std::string::npos);
+}
+
+} // namespace mqt::test::compiler
