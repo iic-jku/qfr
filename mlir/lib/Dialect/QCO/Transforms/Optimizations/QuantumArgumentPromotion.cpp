@@ -24,12 +24,11 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
-#include "mlir/IR/Location.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
-#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
@@ -49,6 +48,7 @@ struct Slot {
   qtensor::ExtractOp extract;
   qtensor::InsertOp insert;
   int64_t index;
+  Value callerIndex;
 };
 
 struct Promotion {
@@ -73,7 +73,7 @@ analyzeArgument(BlockArgument argument, const DenseMap<Value, Value>& origins) {
         return {};
       }
       extracts.try_emplace(extract.getResult(), slots.size());
-      slots.push_back({extract, {}, *index});
+      slots.push_back({extract, {}, *index, {}});
       tensor = extract.getOutTensor();
     } else if (auto insert = dyn_cast<qtensor::InsertOp>(use.getOwner())) {
       auto scalar = insert.getScalar();
@@ -98,69 +98,111 @@ analyzeArgument(BlockArgument argument, const DenseMap<Value, Value>& origins) {
   return {};
 }
 
-static LogicalResult promoteArgument(func::FuncOp function, BlockArgument arg,
-                                     Promotion& promotion, func::CallOp& call) {
-  const auto argIndex = arg.getArgNumber();
-  const auto resultIndex = promotion.resultIndex;
-  const auto width = promotion.slots.size();
-  auto qubitType = cast<RankedTensorType>(arg.getType()).getElementType();
-  SmallVector<Type> types(width, qubitType);
-  SmallVector<DictionaryAttr> attrs(width);
-  SmallVector<Location> locs(width, arg.getLoc());
-  if (failed(function.insertArguments(
-          SmallVector<unsigned>(width, argIndex + 1), types, attrs, locs)) ||
-      failed(function.insertResults(
-          SmallVector<unsigned>(width, resultIndex + 1), types, attrs))) {
-    return failure();
+// Build the replacement entry block in signature order. Repeated positional
+// insertion into an MLIR block shifts and renumbers the remaining arguments.
+static void
+promoteArguments(func::FuncOp function, func::CallOp call,
+                 MutableArrayRef<std::optional<Promotion>> arguments) {
+  Block& entry = function.getBody().front();
+  auto returnOp = cast<func::ReturnOp>(entry.getTerminator());
+  OpBuilder builder(function.getContext());
+  auto* newEntry = builder.createBlock(&function.getBody());
+  SmallVector<DictionaryAttr> argAttrs;
+  SmallVector<DictionaryAttr> resultAttrs;
+  SmallVector<Value> returned;
+  SmallVector<Promotion*> byResult(function.getNumResults());
+
+  for (auto [argument, promotion] :
+       llvm::zip_equal(entry.getArguments(), arguments)) {
+    auto index = argument.getArgNumber();
+    if (!promotion) {
+      auto replacement =
+          newEntry->addArgument(argument.getType(), argument.getLoc());
+      argument.replaceAllUsesWith(replacement);
+      argAttrs.push_back(function.getArgAttrDict(index));
+      continue;
+    }
+
+    auto qubitType =
+        cast<RankedTensorType>(argument.getType()).getElementType();
+    for (auto& slot : promotion->slots) {
+      auto scalar = newEntry->addArgument(qubitType, argument.getLoc());
+      slot.extract.getResult().replaceAllUsesWith(scalar);
+      argAttrs.emplace_back();
+    }
+    byResult[promotion->resultIndex] = &*promotion;
   }
 
-  auto returnOp =
-      cast<func::ReturnOp>(function.getBody().front().getTerminator());
-  SmallVector<Value> returned(returnOp.getOperands().take_front(resultIndex));
-  for (auto [offset, slot] : llvm::enumerate(promotion.slots)) {
-    slot.extract.getResult().replaceAllUsesWith(
-        function.getArgument(argIndex + 1 + offset));
-    returned.push_back(slot.insert.getScalar());
-    slot.extract.getOutTensor().replaceAllUsesWith(slot.extract.getTensor());
-    slot.insert.getResult().replaceAllUsesWith(slot.insert.getDest());
-    slot.insert.erase();
-    slot.extract.erase();
+  for (auto [index, result] : llvm::enumerate(returnOp.getOperands())) {
+    if (auto* promotion = byResult[index]; promotion != nullptr) {
+      for (auto& slot : promotion->slots) {
+        auto scalar = slot.insert.getScalar();
+        returned.push_back(scalar);
+        resultAttrs.emplace_back();
+        slot.extract.getOutTensor().replaceAllUsesWith(
+            slot.extract.getTensor());
+        slot.insert.getResult().replaceAllUsesWith(slot.insert.getDest());
+        slot.insert.erase();
+        slot.extract.erase();
+      }
+    } else {
+      returned.push_back(result);
+      resultAttrs.push_back(function.getResultAttrDict(index));
+    }
   }
-  llvm::append_range(returned,
-                     returnOp.getOperands().drop_front(resultIndex + 1));
   returnOp->setOperands(returned);
-  if (failed(function.eraseArgument(argIndex)) ||
-      failed(function.eraseResult(resultIndex))) {
-    return failure();
+  newEntry->getOperations().splice(newEntry->end(), entry.getOperations());
+  entry.erase();
+  function.setType(FunctionType::get(function.getContext(),
+                                     newEntry->getArgumentTypes(),
+                                     returnOp.getOperandTypes()));
+  function.setAllArgAttrs(argAttrs);
+  function.setAllResultAttrs(resultAttrs);
+
+  // The call can be recursive. Read its scalar operands only after replacing
+  // block arguments and extract results above.
+  builder.setInsertionPoint(call);
+  SmallVector<Value> operands;
+  operands.reserve(newEntry->getNumArguments());
+  SmallVector<Value> residuals(byResult.size());
+  for (auto [input, promotion] :
+       llvm::zip_equal(call.getOperands(), arguments)) {
+    if (!promotion) {
+      operands.push_back(input);
+      continue;
+    }
+    auto tensor = input;
+    for (auto& slot : promotion->slots) {
+      slot.callerIndex =
+          arith::ConstantIndexOp::create(builder, call.getLoc(), slot.index);
+      auto extract = qtensor::ExtractOp::create(builder, call.getLoc(), tensor,
+                                                slot.callerIndex);
+      tensor = extract.getOutTensor();
+      operands.push_back(extract.getResult());
+    }
+    residuals[promotion->resultIndex] = tensor;
   }
 
-  OpBuilder builder(call);
-  auto loc = call.getLoc();
-  Value tensor = call.getOperand(argIndex);
-  SmallVector<Value> operands(call.getOperands().take_front(argIndex));
-  SmallVector<Value> indices;
-  for (auto& slot : promotion.slots) {
-    Value index = arith::ConstantIndexOp::create(builder, loc, slot.index);
-    indices.push_back(index);
-    auto extract = qtensor::ExtractOp::create(builder, loc, tensor, index);
-    tensor = extract.getOutTensor();
-    operands.push_back(extract.getResult());
-  }
-  llvm::append_range(operands, call.getOperands().drop_front(argIndex + 1));
-  auto replacement = func::CallOp::create(builder, loc, function, operands);
+  auto replacement =
+      func::CallOp::create(builder, call.getLoc(), function, operands);
   replacement->setAttrs(call->getAttrs());
-  for (auto [result, index] : llvm::zip_equal(
-           replacement.getResults().slice(resultIndex, width), indices)) {
-    tensor = qtensor::InsertOp::create(builder, loc, result, tensor, index);
+  SmallVector<Value> results;
+  unsigned resultIndex = 0;
+  for (auto [index, promotion] : llvm::enumerate(byResult)) {
+    if (promotion == nullptr) {
+      results.push_back(replacement.getResult(resultIndex++));
+      continue;
+    }
+    auto tensor = residuals[index];
+    for (auto& slot : promotion->slots) {
+      tensor = qtensor::InsertOp::create(builder, call.getLoc(),
+                                         replacement.getResult(resultIndex++),
+                                         tensor, slot.callerIndex);
+    }
+    results.push_back(tensor);
   }
-  SmallVector<Value> results(replacement.getResults().take_front(resultIndex));
-  results.push_back(tensor);
-  llvm::append_range(results,
-                     replacement.getResults().drop_front(resultIndex + width));
   call->replaceAllUsesWith(results);
   call.erase();
-  call = replacement;
-  return success();
 }
 
 namespace {
@@ -172,7 +214,6 @@ struct QuantumArgumentPromotion final
 protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
-    DirectCallInventory callSites(moduleOp);
     // Visit the module's functions in symbol order without crossing into
     // nested symbol tables.
     for (auto function : moduleOp.getOps<func::FuncOp>()) {
@@ -185,7 +226,7 @@ protected:
         continue;
       }
 
-      auto calls = callSites.getCalls(function);
+      auto calls = getAnalysis<DirectCallInventory>().getCalls(function);
       if (calls.size() != 1) {
         continue;
       }
@@ -195,28 +236,26 @@ protected:
       if (failed(qco::verifyLinearity(function, origins))) {
         return signalPassFailure();
       }
-      // Walk right to left so earlier argument and result indices stay stable.
-      for (unsigned index = function.getNumArguments(); index > 0; --index) {
-        auto arg = function.getArgument(index - 1);
+      SmallVector<std::optional<Promotion>> promotions(
+          function.getNumArguments());
+      auto needsPromotion = false;
+      for (auto arg : function.getArguments()) {
+        auto index = arg.getArgNumber();
         auto tensor = dyn_cast<RankedTensorType>(arg.getType());
-        auto attributes = function.getArgAttrDict(index - 1);
+        auto attributes = function.getArgAttrDict(index);
         if (!tensor || !isa<QubitType>(tensor.getElementType()) ||
             (attributes && !attributes.empty())) {
           continue;
         }
         auto promotion = analyzeArgument(arg, origins);
-        if (!promotion ||
-            !function.getResultAttrs(promotion->resultIndex).empty()) {
-          continue;
+        if (promotion &&
+            function.getResultAttrs(promotion->resultIndex).empty()) {
+          promotions[index] = std::move(promotion);
+          needsPromotion = true;
         }
-        // An eligible tensor chain cannot use a call on this tensor. Rewriting
-        // earlier calls can change scalar SSA values, so refresh origins.
-        if (failed(promoteArgument(function, arg, *promotion, call))) {
-          return signalPassFailure();
-        }
-        if (index > 1 && failed(qco::verifyLinearity(function, origins))) {
-          return signalPassFailure();
-        }
+      }
+      if (needsPromotion) {
+        promoteArguments(function, call, promotions);
       }
     }
   }

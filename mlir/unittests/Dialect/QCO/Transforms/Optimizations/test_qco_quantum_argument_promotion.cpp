@@ -159,6 +159,50 @@ func.func @main(%t: tensor<3x!qco.qubit>, %q: !qco.qubit)
   EXPECT_EQ(getConstantIntValue(second.getIndex()), 0);
 }
 
+TEST_F(QCOQuantumArgumentPromotionTest, promotesTwoInteractingRegisters) {
+  auto parsed = parseModule(R"mlir(
+func.func private @gate(%a: tensor<2x!qco.qubit>, %flag: i1 {qco.keep},
+                        %b: tensor<2x!qco.qubit>)
+    -> (i1 {qco.keep}, tensor<2x!qco.qubit>, tensor<2x!qco.qubit>) {
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %a0, %qa = qtensor.extract %a[%zero] : tensor<2x!qco.qubit>
+  %b0, %qb = qtensor.extract %b[%one] : tensor<2x!qco.qubit>
+  %left, %right = qco.swap %qa, %qb : !qco.qubit, !qco.qubit
+  %a1 = qtensor.insert %left into %a0[%zero] : tensor<2x!qco.qubit>
+  %b1 = qtensor.insert %right into %b0[%one] : tensor<2x!qco.qubit>
+  return %flag, %a1, %b1 : i1, tensor<2x!qco.qubit>, tensor<2x!qco.qubit>
+}
+func.func @main(%a: tensor<2x!qco.qubit>, %flag: i1, %b: tensor<2x!qco.qubit>)
+    -> (i1, tensor<2x!qco.qubit>, tensor<2x!qco.qubit>) {
+  %r:3 = func.call @gate(%a, %flag, %b)
+      : (tensor<2x!qco.qubit>, i1, tensor<2x!qco.qubit>)
+        -> (i1, tensor<2x!qco.qubit>, tensor<2x!qco.qubit>)
+  return %r#0, %r#1, %r#2 : i1, tensor<2x!qco.qubit>, tensor<2x!qco.qubit>
+}
+)mlir");
+  ASSERT_TRUE(parsed);
+  ASSERT_TRUE(
+      runStage(parsed.get(), createQuantumArgumentPromotion()).succeeded());
+  ASSERT_TRUE(verifyLinearity(*parsed).succeeded());
+
+  auto gate = parsed->lookupSymbol<func::FuncOp>("gate");
+  EXPECT_TRUE(gate.getArgAttr(1, "qco.keep"));
+  EXPECT_TRUE(gate.getResultAttr(0, "qco.keep"));
+  EXPECT_TRUE(isa<QubitType>(gate.getArgumentTypes()[0]));
+  EXPECT_TRUE(isa<QubitType>(gate.getArgumentTypes()[2]));
+  auto main = parsed->lookupSymbol<func::FuncOp>("main");
+  auto call = *main.getBody().front().getOps<func::CallOp>().begin();
+  auto first = call.getOperand(0).getDefiningOp<qtensor::ExtractOp>();
+  auto second = call.getOperand(2).getDefiningOp<qtensor::ExtractOp>();
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(second);
+  EXPECT_EQ(first.getTensor(), main.getArgument(0));
+  EXPECT_EQ(second.getTensor(), main.getArgument(2));
+  EXPECT_EQ(getConstantIntValue(first.getIndex()), 0);
+  EXPECT_EQ(getConstantIntValue(second.getIndex()), 1);
+}
+
 // A second extract of the same slot leaves promotion to a later stage that
 // can combine repeated accesses into a single scalar chain.
 TEST_F(QCOQuantumArgumentPromotionTest, skipsRepeatedAccessToOneSlot) {
