@@ -107,6 +107,14 @@ struct AuxiliaryQubitHoisting final
 protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
+    // Only an allocation in a private helper can start a hoisting chain.
+    if (llvm::none_of(moduleOp.getOps<func::FuncOp>(), [](func::FuncOp func) {
+          return func.isPrivate() && func.getBody().hasOneBlock() &&
+                 !func.getBody().front().getOps<AllocOp>().empty();
+        })) {
+      markAllAnalysesPreserved();
+      return;
+    }
     const CallGraph graph(moduleOp);
     DirectCallInventory callSites(moduleOp);
     // Charge for every scratch operand introduced at a call site, even when
@@ -117,6 +125,9 @@ protected:
       remaining += static_cast<size_t>(isa<AllocOp, func::CallOp>(op));
     });
     for (auto scc = llvm::scc_begin(&graph); !scc.isAtEnd(); ++scc) {
+      if (remaining == 0) {
+        break;
+      }
       if (scc.hasCycle()) {
         continue;
       }
