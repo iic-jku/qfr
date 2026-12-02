@@ -46,9 +46,10 @@ module {
   "func.func"() <{function_type = () -> (), sym_name = "kernel"}> ({
     %angle = "arith.constant"() <{value = 628318533.85955119 : f64}> : () -> f64
     %q = "quake.alloca"() : () -> !quake.veq<4>
+    %relaxed = "quake.relax_size"(%q) : (!quake.veq<4>) -> !quake.veq<?>
     %first = "quake.extract_ref"(%q) <{rawIndex = 0 : i64}> : (!quake.veq<4>) -> !quake.ref
     %unused = "quake.extract_ref"(%q) <{rawIndex = 1 : i64}> : (!quake.veq<4>) -> !quake.ref
-    %rotated = "quake.extract_ref"(%q) <{rawIndex = 2 : i64}> : (!quake.veq<4>) -> !quake.ref
+    %rotated = "quake.extract_ref"(%relaxed) <{rawIndex = 2 : i64}> : (!quake.veq<?>) -> !quake.ref
     %last = "quake.extract_ref"(%q) <{rawIndex = 3 : i64}> : (!quake.veq<4>) -> !quake.ref
     %targets = "quake.concat"(%unused, %last) : (!quake.ref, !quake.ref) -> !quake.veq<2>
     "quake.x"(%first, %targets) <{negated_qubit_controls = array<i1: true>, operandSegmentSizes = array<i32: 0, 1, 1>}> : (!quake.ref, !quake.veq<2>) -> ()
@@ -104,6 +105,25 @@ module {
 )mlir");
   ASSERT_FALSE(static_cast<bool>(program));
   EXPECT_NE(llvm::toString(program.takeError()).find("quake.evince"),
+            std::string::npos);
+}
+
+TEST(QuakeImport, RejectsVectorWithDeallocatedAlias) {
+  auto program = mlir::QCProgram::fromQuakeString(R"mlir(
+module {
+  func.func @kernel() attributes {"cudaq-entrypoint"} {
+    %q = "quake.alloca"() : () -> !quake.veq<2>
+    %relaxed = "quake.relax_size"(%q) : (!quake.veq<2>) -> !quake.veq<?>
+    %first = "quake.extract_ref"(%q) <{rawIndex = 0 : i64}> : (!quake.veq<2>) -> !quake.ref
+    "quake.dealloc"(%first) : (!quake.ref) -> ()
+    %m = "quake.mz"(%relaxed) : (!quake.veq<?>) -> !cc.sequence<!cc.measure_handle>
+    return
+  }
+}
+)mlir");
+  ASSERT_FALSE(static_cast<bool>(program));
+  EXPECT_NE(llvm::toString(program.takeError())
+                .find("requires live, statically known qubit references"),
             std::string::npos);
 }
 

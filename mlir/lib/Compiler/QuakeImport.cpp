@@ -27,10 +27,12 @@
 #include "mlir/Parser/Parser.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/Allocator.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
 
@@ -123,19 +125,23 @@ private:
     Value measurement;
   };
 
-  FailureOr<Indices> sites(Operation& op, ValueRange values) {
-    Indices result;
+  FailureOr<ArrayRef<size_t>> sites(Operation& op, ValueRange values,
+                                    Indices& combined) {
     for (auto value : values) {
       auto it = references_.find(value);
-      if (it == references_.end() || llvm::any_of(it->second, [&](size_t i) {
-            return !sites_[i].qubit;
-          })) {
+      if (it == references_.end() ||
+          (hasDeallocated_ && llvm::any_of(it->second, [&](size_t i) {
+             return !sites_[i].qubit;
+           }))) {
         return op.emitOpError(
             "requires live, statically known qubit references");
       }
-      llvm::append_range(result, it->second);
+      if (values.size() == 1) {
+        return it->second;
+      }
+      llvm::append_range(combined, it->second);
     }
-    return result;
+    return ArrayRef<size_t>(combined);
   }
 
   LogicalResult translate(Operation& op) {
@@ -153,12 +159,13 @@ private:
     if (name == "quake.alloca" && op.getNumOperands() == 0 &&
         op.getNumResults() == 1) {
       if (auto count = width(op.getResult(0).getType())) {
-        Indices refs;
-        for (size_t i = 0; i < *count; ++i) {
-          refs.push_back(sites_.size());
+        MutableArrayRef refs(referenceStorage_.Allocate<size_t>(*count),
+                             *count);
+        for (auto& index : refs) {
+          index = sites_.size();
           sites_.push_back({builder_.allocQubit(), {}});
         }
-        references_.try_emplace(op.getResult(0), std::move(refs));
+        references_.try_emplace(op.getResult(0), refs);
         return success();
       }
     } else if (name == "quake.extract_ref" && op.getNumOperands() >= 1 &&
@@ -169,13 +176,15 @@ private:
       if (refs != references_.end() && index && *index < refs->second.size()) {
         const auto site = refs->second[*index];
         if (sites_[site].qubit) {
-          references_.try_emplace(op.getResult(0), Indices{site});
+          references_.try_emplace(op.getResult(0),
+                                  refs->second.slice(*index, 1));
           return success();
         }
       }
     } else if ((name == "quake.relax_size" || name == "quake.concat") &&
                op.getNumResults() == 1) {
-      auto refs = sites(op, op.getOperands());
+      Indices combined;
+      auto refs = sites(op, op.getOperands(), combined);
       if (failed(refs)) {
         return failure();
       }
@@ -185,7 +194,10 @@ private:
             quakeType(op.getResult(0).getType()) == "veq<?>") ||
            (name == "quake.concat" && resultWidth &&
             *resultWidth == refs->size()))) {
-        references_.try_emplace(op.getResult(0), std::move(*refs));
+        if (op.getNumOperands() > 1) {
+          *refs = refs->copy(referenceStorage_);
+        }
+        references_.try_emplace(op.getResult(0), *refs);
         return success();
       }
     } else if (name == "quake.dealloc" || name == "quake.evince" ||
@@ -200,7 +212,8 @@ private:
   }
 
   LogicalResult translateEffect(Operation& op, StringRef name) {
-    auto refs = sites(op, op.getOperands());
+    Indices combined;
+    auto refs = sites(op, op.getOperands(), combined);
     if (failed(refs)) {
       return failure();
     }
@@ -220,6 +233,7 @@ private:
         }
         builder_.dealloc(std::exchange(sites_[index].qubit, Value{}));
       }
+      hasDeallocated_ = true;
       return success();
     } else if (name == "quake.reset" && op.getNumResults() == 0 &&
                measurementCount_ == 0) {
@@ -283,8 +297,11 @@ private:
       }
       parameters.push_back(builder_.floatConstant(*constant));
     }
-    auto controls = sites(op, op.getOperands().slice(sizes[0], sizes[1]));
-    auto targets = sites(op, op.getOperands().take_back(sizes[2]));
+    Indices combinedControls, combinedTargets;
+    auto controls =
+        sites(op, op.getOperands().slice(sizes[0], sizes[1]), combinedControls);
+    auto targets =
+        sites(op, op.getOperands().take_back(sizes[2]), combinedTargets);
     if (failed(controls) || failed(targets)) {
       return failure();
     }
@@ -338,8 +355,10 @@ private:
   }
 
   qc::QCProgramBuilder builder_;
-  DenseMap<Value, Indices> references_;
+  llvm::BumpPtrAllocator referenceStorage_;
+  DenseMap<Value, ArrayRef<size_t>> references_;
   SmallVector<Site> sites_;
+  bool hasDeallocated_ = false;
   int64_t measurementCount_ = 0;
 };
 
