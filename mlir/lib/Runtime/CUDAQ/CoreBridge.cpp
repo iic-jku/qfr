@@ -70,10 +70,12 @@ static void collect(const qdmi::Job& job, size_t jobProgram,
                     MqtCudaqQdmiReceiver receive) {
   auto result = mqt::runtime::readout(job, width, shots, jobProgram,
                                       program.resultLayout(), true);
-  if (result.order.empty()) {
+  if (result.order.empty() || result.outcomes.size() == 1) {
+    const auto kind =
+        result.order.empty() ? MqtCudaqQdmiHistogram : MqtCudaqQdmiShot;
     for (const auto& [bits, count] : result.outcomes) {
-      receive(context, MqtCudaqQdmiHistogram, output,
-              {.data = bits.data(), .size = bits.size()}, count);
+      receive(context, kind, output, {.data = bits.data(), .size = bits.size()},
+              count);
     }
   } else {
     for (size_t first = 0; first < result.order.size();) {

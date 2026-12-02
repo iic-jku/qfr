@@ -36,6 +36,7 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
     """Preserve rotation precision, implicit measurements, and sparse CUDA-Q columns."""
     cudaq = pytest.importorskip("cudaq")
 
+    from mqt.core import mlir
     from mqt.core.mlir._qdmi import Context  # ruff: ignore[import-private-name]
     from mqt.core.qdmi import Job
 
@@ -66,10 +67,16 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
     try:
         assert set_target("mqt.ddsim.default") is not None
         angle = math.tau * 10**8 + math.pi
-        assert dict(cudaq.sample(implicit, angle, shots_count=16).items()) == {"011": 16}
+        with patch.object(mlir, "compile_program", wraps=mlir.compile_program) as compile_program:
+            assert dict(cudaq.sample(implicit, angle, shots_count=16).items()) == {"011": 16}
+            assert dict(cudaq.sample(implicit, angle, shots_count=8).items()) == {"011": 8}
+        assert compile_program.call_count == 1
         assert dict(cudaq.sample(sparse, angle, shots_count=16).items()) == {"01": 16}
-        assert dict(cudaq.sample(vector, [0.0, math.pi, angle], shots_count=16).items()) == {"01": 16}
-        assert dict(cudaq.sample(vector, [math.pi, 0.0, 0.0], shots_count=16).items()) == {"10": 16}
+        with patch.object(mlir, "compile_program", wraps=mlir.compile_program) as compile_program:
+            assert dict(cudaq.sample(vector, [0.0, math.pi, angle], shots_count=16).items()) == {"01": 16}
+            assert dict(cudaq.sample(vector, [math.pi, 0.0, 0.0], shots_count=16).items()) == {"10": 16}
+            assert dict(cudaq.sample(vector, [0.0, math.pi, angle], shots_count=16).items()) == {"01": 16}
+        assert compile_program.call_count == 2
 
         # A QDMI wait can succeed even when execution has failed.
         failed = Mock(spec=Job)

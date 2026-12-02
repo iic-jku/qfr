@@ -10,8 +10,9 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"weakref"}
+__lazy_modules__ = {"functools", "weakref"}
 
+from functools import lru_cache
 from typing import TYPE_CHECKING, cast
 from weakref import finalize
 
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     from cudaq._experimental import CustomTarget
     from cudaq._experimental.runtime_endpoint import CompiledModule, KernelArgs, SampleResult
 
+    from mqt.core.mlir import CompiledProgram
     from mqt.core.mlir._qdmi import Context
     from mqt.core.typing import QDMIJobParameters
 
@@ -44,6 +46,15 @@ class _Endpoint:
     def __init__(self, execution: Context, job_parameters: QDMIJobParameters) -> None:
         self._execution = execution
         self._job_parameters = job_parameters
+
+        # Retain two specializations on this target snapshot for alternating inputs.
+        @lru_cache(maxsize=2)
+        def compile_quake(source: str) -> CompiledProgram:
+            from mqt.core.mlir import QCProgram, compile_program  # ruff: ignore[import-outside-top-level]
+
+            return compile_program(QCProgram.from_quake(source), target=execution.environment)
+
+        self._compile = compile_quake
         # CUDA-Q can retain the endpoint until after Python extension shutdown.
         finalize(self, vars(self).clear)
 
@@ -57,7 +68,6 @@ class _Endpoint:
     ) -> SampleResult:
         from cudaq import SampleResult  # ruff: ignore[import-outside-top-level]
 
-        from mqt.core.mlir import QCProgram, compile_program  # ruff: ignore[import-outside-top-level]
         from mqt.core.mlir._qdmi import Readout  # ruff: ignore[import-outside-top-level]
         from mqt.core.qdmi import Job  # ruff: ignore[import-outside-top-level]
 
@@ -68,8 +78,7 @@ class _Endpoint:
         if not module.is_fully_specialized or mlir_module is None:
             msg = "QDMI sampling requires a fully specialized CUDA-Q kernel."
             raise ValueError(msg)
-        source = mlir_module.operation.get_asm(print_generic_op_form=True)
-        program = compile_program(QCProgram.from_quake(source), target=self._execution.environment)
+        program = self._compile(mlir_module.operation.get_asm(print_generic_op_form=True))
         width = program.result_width
         if width is None:
             msg = "QDMI sampling requires a compiled program with binary measurement results."
