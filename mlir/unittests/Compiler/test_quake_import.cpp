@@ -64,10 +64,14 @@ module {
 }
 )mlir";
   expectQuakeShots(source, "011");
+  auto context = mlir::createCompilerContext();
+  auto imported = mlir::QCProgram::fromQuakeString(source, context);
+  MQT_ASSERT_SUCCESS(imported);
+  EXPECT_EQ(imported->context(), context);
   constexpr std::string_view marker = R"("cudaq-entrypoint")";
   source.insert(source.find(marker) + marker.size(),
                 R"(, output_names = "[]")");
-  auto combined = mlir::QCProgram::fromQuakeString(source);
+  auto combined = mlir::QCProgram::fromQuakeString(source, context);
   ASSERT_FALSE(static_cast<bool>(combined));
   EXPECT_NE(llvm::toString(combined.takeError())
                 .find("requires uncombined CUDA-Q terminal measurements"),

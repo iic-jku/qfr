@@ -406,8 +406,12 @@ importQuake(llvm::SourceMgr& sourceMgr, MLIRContext* targetContext) {
   return std::move(*converted);
 }
 
-llvm::Expected<QCProgram> QCProgram::fromQuakeString(std::string_view source) {
-  auto context = createCompilerContext();
+llvm::Expected<QCProgram>
+QCProgram::fromQuakeString(std::string_view source,
+                           std::shared_ptr<MLIRContext> context) {
+  if (!context) {
+    context = createCompilerContext();
+  }
   CompilerDiagnostics diagnostics(context.get());
   llvm::SourceMgr sourceMgr;
   sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),

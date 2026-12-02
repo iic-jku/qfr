@@ -228,9 +228,10 @@ public:
   /// Import a specialized CUDA-Q reference-semantics kernel in generic MLIR.
   /// The kernel has static qubit allocations and uncombined terminal
   /// measurements. Result bit zero is the first measured qubit in CUDA-Q's
-  /// logical qubit order.
+  /// logical qubit order. A caller can reuse a context for sequential imports.
   [[nodiscard]] static llvm::Expected<QCProgram>
-  fromQuakeString(std::string_view source);
+  fromQuakeString(std::string_view source,
+                  std::shared_ptr<MLIRContext> context = {});
 
   /// Import generic Quake MLIR from the main buffer of @p sourceMgr.
   [[nodiscard]] static FailureOr<QCProgram>
