@@ -148,9 +148,10 @@ TEST(CatalystQDMI, ValidatesProviderResultsAndRetainsBinaryParameters) {
   api.device_job_get_results = getResults;
   returnedKeys.clear();
   returnedShots = "100,10 0";
-  EXPECT_EQ(
-      marginalCounts(readout(job, 3, 2, 0, std::nullopt, false), {2, 1, 0}),
-      (std::map<std::string, size_t>{{"100", 2}}));
+  const auto counts = readout(job, 3, 2, 0, std::nullopt, false);
+  EXPECT_TRUE(counts.order.empty());
+  EXPECT_EQ(marginalCounts(counts, {2, 1, 0}),
+            (std::map<std::string, size_t>{{"100", 2}}));
   returnedShots = "10 0,001";
   EXPECT_EQ(decodeSamples(job, 3, 2), (std::vector<int8_t>{0, 0, 1, 1, 0, 0}));
   const mlir::ResultLayout layout{
