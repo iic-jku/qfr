@@ -32,3 +32,6 @@ target_link_libraries(MQTQDMIExecution PUBLIC MQTCompilerQDMIAdapter PRIVATE MQT
 
 add_subdirectory(PennyLane)
 add_subdirectory(Catalyst)
+if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_subdirectory(CUDAQ)
+endif()

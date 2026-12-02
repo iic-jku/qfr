@@ -6,6 +6,10 @@ on:
   pull_request:
     paths:
       - ".github/workflows/upstream.yml"
+      - "noxfile.py"
+      - "python/mqt/core/plugins/cudaq.py"
+      - "test/python/plugins/cudaq/**"
+      - "vendor/cudaq/**"
       - "scripts/catalyst_abi_check.py"
       - "test/python/test_catalyst_abi_check.py"
       - "vendor/catalyst/**"
@@ -30,6 +34,21 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv run --no-project --with 'pytest>=9.0.1' pytest -o addopts= -q -m catalyst_abi test/python/test_catalyst_abi_check.py
       - run: uv run scripts/catalyst_abi_check.py
+
+  cudaq-upstream-tests:
+    name: CUDA-Q development
+    runs-on: ubuntu-26.04
+    container:
+      image: nvcr.io/nvidia/nightly/cuda-quantum:cu12-latest
+      options: --user 0
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: apt-get update -qq && apt-get install -y --no-install-recommends g++ python3-dev xz-utils
+      - run: uv run --python /usr/bin/python3 --script noxfile.py -s cudaq-dev
 
   catalyst-upstream-tests:
     name: 🐍⚛️ Catalyst development
@@ -63,6 +82,18 @@ jobs:
       tests-result: ${{ needs.qiskit-upstream-tests.result }}
       name: Qiskit
       upstream-repository: Qiskit/qiskit
+    permissions:
+      issues: write # Needed to create/update issues
+
+  report-cudaq-failure:
+    name: Report CUDA-Q failure
+    needs: cudaq-upstream-tests
+    if: ${{ always() }}
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
+    with:
+      tests-result: ${{ needs.cudaq-upstream-tests.result }}
+      name: CUDA-Q
+      upstream-repository: NVIDIA/cuda-quantum
     permissions:
       issues: write # Needed to create/update issues
 

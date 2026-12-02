@@ -1,0 +1,100 @@
+# Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+# Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+# All rights reserved.
+#
+# SPDX-License-Identifier: MIT
+#
+# Licensed under the MIT License
+
+"""Exercise the CUDA-Q target through a stock CUDA-Q wheel."""
+
+# ruff: file-ignore[undefined-name]
+
+from __future__ import annotations
+
+import math
+import sys
+from typing import TYPE_CHECKING
+from unittest.mock import Mock, patch
+
+import pytest
+
+from mqt.core.plugins.cudaq import set_target
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    # CUDA-Q injects these gates into decorated kernels.
+    rx: Callable[[float, object], None]
+    cx: Callable[[object, object], None]
+    mz: Callable[[object], None]
+
+
+@pytest.mark.filterwarnings(r"ignore:cudaq-logical is in preview\.:UserWarning:cudaq")
+@pytest.mark.filterwarnings("ignore:The CUDA-Q `sample` and `observe` algorithmic primitives will change:FutureWarning")
+def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preserve rotation precision, implicit measurements, and sparse CUDA-Q columns."""
+    cudaq = pytest.importorskip("cudaq")
+    monkeypatch.setattr(cudaq, "has_target", lambda _: False)
+
+    @cudaq.kernel  # ty: ignore[dynamic-function-decorator-return]
+    def implicit(angle: float) -> None:
+        qubits = cudaq.qvector(3)
+        rx(angle, qubits[1])
+        cx(qubits[1], qubits[2])
+
+    @cudaq.kernel  # ty: ignore[dynamic-function-decorator-return]
+    def sparse(angle: float) -> None:
+        qubits = cudaq.qvector(3)
+        rx(angle, qubits[1])
+        cx(qubits[1], qubits[2])
+        mz(qubits[2])
+        mz(qubits[0])
+
+    @cudaq.kernel  # ty: ignore[dynamic-function-decorator-return]
+    def vector(angles: list[float]) -> None:
+        qubits = cudaq.qvector(len(angles))
+        for i in range(len(angles)):
+            rx(angles[i], qubits[i])
+        mz(qubits[2])
+        mz(qubits[0])
+
+    try:
+        assert set_target("mqt.ddsim.default") is not None
+        angle = math.tau * 10**8 + math.pi
+        assert dict(cudaq.sample(implicit, angle, shots_count=16).items()) == {"011": 16}
+        assert dict(cudaq.sample(sparse, angle, shots_count=16).items()) == {"01": 16}
+        assert dict(cudaq.sample(vector, [0.0, math.pi, angle], shots_count=16).items()) == {"01": 16}
+        assert dict(cudaq.sample(vector, [math.pi, 0.0, 0.0], shots_count=16).items()) == {"10": 16}
+    finally:
+        cudaq.reset_target()
+
+
+def test_cudaq_delegates_to_native_target() -> None:
+    """Delegate before importing the Python compiler or QDMI modules."""
+    cudaq = Mock()
+    cudaq.has_target.return_value = True
+    with patch.dict(
+        sys.modules, {"cudaq": cudaq, "cudaq._experimental": None, "mqt.core.mlir": None, "mqt.core.qdmi": None}
+    ):
+        assert set_target("iqm.default", program_format="iqm-json", job_custom1="setting") is None
+    cudaq.set_target.assert_called_once_with(
+        "qdmi", device="iqm.default", program_format="iqm-json", job_custom1="setting"
+    )
+
+
+def test_cudaq_target_errors() -> None:
+    """Report invalid formats and unavailable runtime features at target selection."""
+    with pytest.raises(ValueError, match="Unknown QDMI program format"):
+        set_target("mqt.ddsim.default", program_format="bad-format")
+    with pytest.raises(TypeError, match="Unknown QDMI target option"):
+        set_target("mqt.ddsim.default", shots="16")
+    with patch.dict(sys.modules, {"cudaq": None}), pytest.raises(ImportError, match=r"mqt-core\[cudaq\]"):
+        set_target("mqt.ddsim.default")
+    cudaq = Mock()
+    cudaq.has_target.return_value = False
+    with (
+        patch.dict(sys.modules, {"cudaq": cudaq, "cudaq._experimental": None}),
+        pytest.raises(ImportError, match="CustomTarget"),
+    ):
+        set_target("mqt.ddsim.default")

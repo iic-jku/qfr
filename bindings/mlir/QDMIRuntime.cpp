@@ -80,14 +80,16 @@ void registerQDMIRuntime(nb::module_& module) {
           "bits"_a, "Return probabilities in the requested bit order.");
   nb::class_<runtime::Context>(runtimeModule, "Context",
                                "Retain a QDMI device and target snapshot.")
-      .def(nb::new_([](qdmi::Device device) {
+      .def(nb::new_([](qdmi::Device device,
+                       std::optional<QDMI_Program_Format> programFormat) {
              const nb::gil_scoped_release release;
-             auto environment =
-                 unwrap(mlir::targetEnvironmentFromDevice(device));
+             auto environment = unwrap(
+                 mlir::targetEnvironmentFromDevice(device, programFormat));
              return std::make_shared<runtime::Context>(std::move(device),
                                                        std::move(environment));
            }),
-           "device"_a, "Create an execution context from an open device.")
+           "device"_a, nb::kw_only(), "program_format"_a = nb::none(),
+           "Create an execution context from an open device.")
       .def_prop_ro(
           "environment", &runtime::Context::environment,
           "Target environment used to compile programs for this context.")

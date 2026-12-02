@@ -30,7 +30,7 @@ clients must use those queries to prepare compatible jobs.
 | Native runtime                               | Keep device sessions open, submit compiled programs, and restore result order.           |
 | {doc}`Driver and application APIs <driver>`  | Load device libraries and provide C++ and Python access to sessions, queries, and jobs.  |
 | Device implementation                        | Translate QDMI calls into simulator operations or a provider's API.                      |
-| {doc}`SDK adapters <qdmi_backend>`           | Translate Qiskit, PennyLane, and Catalyst inputs and outputs through the shared runtime. |
+| {doc}`SDK adapters <qdmi_backend>`           | Translate SDK programs and results through the shared runtime.                           |
 
 Compilation and submission remain separate: `compile_program` prepares a
 `CompiledProgram`; `submit_program` submits it to a matching execution device.
@@ -43,6 +43,36 @@ retrieves QIR output records through the same job API.
 Work through the {doc}`QDMI tutorial <../tutorials/qdmi_execution>` to discover
 capabilities, reuse a compiled program, and relate shots, counts, and simulator
 states.
+
+## Sample a CUDA-Q kernel
+
+Install `mqt-core[cudaq]` on a platform supported by CUDA-Q. Select a registered
+QDMI device before calling `cudaq.sample`.
+
+```python
+import cudaq
+from mqt.core.plugins.cudaq import set_target
+
+
+@cudaq.kernel
+def prepare():
+    q = cudaq.qvector(2)
+    x(q[0])
+    mz(q)
+
+
+set_target("mqt.ddsim.default")
+counts = cudaq.sample(prepare, shots_count=16)
+assert counts.count("10") == 16
+```
+
+With a stock CUDA-Q wheel the adapter imports the specialized Quake kernel,
+compiles it for the selected device and returns global measurement counts from
+synchronous `cudaq.sample` calls. Use terminal measurements in kernels that
+return `None`. If the CUDA-Q distribution includes the native QDMI target, the
+same helper selects it. That distribution also supports
+`cudaq.set_target("qdmi", device=...)` from Python and
+`nvq++ --target qdmi --qdmi-device ...` from C++.
 
 ## Choose a guide
 
