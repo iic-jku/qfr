@@ -144,4 +144,33 @@ TEST_F(QCOContextSensitiveSpecializationTest, PreservesEagerControlBody) {
       [&](func::CallOp call) { EXPECT_EQ(call.getCallee(), "helper"); });
 }
 
+TEST_F(QCOContextSensitiveSpecializationTest, DoesNotTreatTargetAsControl) {
+  using namespace mlir;
+  auto parsed = parseModule(R"mlir(
+    func.func private @helper(%control : !qco.qubit, %target : !qco.qubit)
+        -> (!qco.qubit, !qco.qubit) {
+      %c, %t = qco.ctrl(%control) targets(%arg = %target) {
+        %x = qco.x %arg : !qco.qubit
+        qco.yield %x : !qco.qubit
+      } : ({!qco.qubit}, {!qco.qubit})
+      return %c, %t : !qco.qubit, !qco.qubit
+    }
+    func.func @main() attributes {mqt.entry_point} {
+      %fresh = qco.alloc : !qco.qubit
+      %control = qco.x %fresh : !qco.qubit
+      %target = qco.alloc : !qco.qubit
+      %c, %t = func.call @helper(%control, %target) :
+          (!qco.qubit, !qco.qubit) -> (!qco.qubit, !qco.qubit)
+      qco.sink %c : !qco.qubit
+      qco.sink %t : !qco.qubit
+      return
+    }
+  )mlir");
+  ASSERT_TRUE(parsed);
+  ASSERT_TRUE(succeeded(
+      runStage(parsed.get(), qco::createContextSensitiveSpecialization())));
+  parsed->walk(
+      [&](func::CallOp call) { EXPECT_EQ(call.getCallee(), "helper"); });
+}
+
 } // namespace

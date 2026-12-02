@@ -22,6 +22,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 
@@ -51,35 +52,42 @@ static State knownState(Value qubit) {
   return State::Unknown;
 }
 
-static Operation* findRedundantGate(Value qubit, State state) {
+static State getRedundantState(Value qubit,
+                               DenseMap<Operation*, bool>& speculatable) {
   if (!qubit.hasOneUse()) {
-    return nullptr;
+    return State::Unknown;
   }
-  auto* user = *qubit.user_begin();
-  if (state == State::Plus) {
-    return isa<XOp>(user) ? user : nullptr;
-  }
-  if (state != State::Zero) {
-    return nullptr;
+  auto& use = *qubit.use_begin();
+  auto* user = use.getOwner();
+  if (isa<XOp>(user)) {
+    return State::Plus;
   }
   if (auto control = dyn_cast<CtrlOp>(user)) {
-    // CtrlOp uses positive controls. Its classical body computations still
-    // execute eagerly, so dropping the body requires speculatability.
-    return llvm::is_contained(control.getControlsIn(), qubit) &&
-                   isSpeculatable(control)
-               ? user
-               : nullptr;
+    // Controls are the leading operand segment. Each control in |0> disables
+    // the same body, whose eager computations must be safe to drop.
+    if (use.getOperandNumber() < control.getNumControls()) {
+      auto [it, inserted] = speculatable.try_emplace(user);
+      if (inserted) {
+        it->second = isSpeculatable(control);
+      }
+      if (it->second) {
+        return State::Zero;
+      }
+    }
   }
   // These gates preserve |0> including its phase. An RZ can change the phase.
-  return isa<IdOp, ZOp, SOp, SdgOp, TOp, TdgOp, POp, ResetOp>(user) ? user
-                                                                    : nullptr;
+  return isa<IdOp, ZOp, SOp, SdgOp, TOp, TdgOp, POp, ResetOp>(user)
+             ? State::Zero
+             : State::Unknown;
 }
 
 static void simplifyBody(func::FuncOp function, const Context& context,
                          IRRewriter& rewriter) {
+  DenseMap<Operation*, bool> speculatable;
   for (auto [argument, state] : context) {
     auto qubit = function.getArgument(argument);
-    while (auto* gate = findRedundantGate(qubit, state)) {
+    while (getRedundantState(qubit, speculatable) == state) {
+      auto* gate = *qubit.user_begin();
       if (auto reset = dyn_cast<ResetOp>(gate)) {
         rewriter.replaceOp(reset, reset.getQubitIn());
       } else {
@@ -117,17 +125,23 @@ protected:
     IRRewriter rewriter(moduleOp.getContext());
     for (auto& [original, calls] : sites) {
       auto callee = cast<func::FuncOp>(original);
-      // A standalone fragment can contain static qubits in a callee.
-      if (callee.walk([](StaticOp) { return WalkResult::interrupt(); })
-              .wasInterrupted()) {
+      Context candidates;
+      DenseMap<Operation*, bool> speculatable;
+      for (auto [index, argument] : llvm::enumerate(callee.getArguments())) {
+        auto state = getRedundantState(argument, speculatable);
+        if (state != State::Unknown) {
+          candidates.emplace_back(index, state);
+        }
+      }
+      if (candidates.empty()) {
         continue;
       }
+
       SmallVector<std::pair<Context, func::FuncOp>, 2> copies;
       for (auto call : calls) {
         Context context;
-        for (auto [index, operand] : llvm::enumerate(call.getArgOperands())) {
-          auto state = knownState(operand);
-          if (findRedundantGate(callee.getArgument(index), state) != nullptr) {
+        for (auto [index, state] : candidates) {
+          if (knownState(call.getOperand(index)) == state) {
             context.emplace_back(index, state);
           }
         }
@@ -139,6 +153,12 @@ protected:
         if (copy == copies.end()) {
           if (copies.size() == 2) {
             continue;
+          }
+          // A standalone fragment can contain static qubits in a callee.
+          if (copies.empty() &&
+              callee.walk([](StaticOp) { return WalkResult::interrupt(); })
+                  .wasInterrupted()) {
+            break;
           }
           auto specialized = callee.clone();
           specialized.setPrivate();
