@@ -61,12 +61,12 @@ struct QuantumFunctionBoundaryCommutation final
 protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
-    DirectCallInventory inventory(moduleOp);
+    bool changed = false;
     for (auto callee : moduleOp.getOps<func::FuncOp>()) {
       if (!callee.isPrivate() || callee.isExternal()) {
         continue;
       }
-      auto calls = inventory.getCalls(callee);
+      auto calls = getAnalysis<DirectCallInventory<>>().getCalls(callee);
       if (calls.empty() || llvm::any_of(calls, [&](func::CallOp call) {
             return call->getParentOfType<func::FuncOp>() == callee;
           })) {
@@ -91,12 +91,16 @@ protected:
           if (producers.size() != calls.size()) {
             break;
           }
+          changed = true;
           eraseGate(consumer);
           for (auto* gate : producers) {
             eraseGate(gate);
           }
         }
       }
+    }
+    if (!changed) {
+      markAllAnalysesPreserved();
     }
   }
 };
