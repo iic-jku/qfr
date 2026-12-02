@@ -46,16 +46,6 @@
 
 namespace mlir {
 
-static Attribute property(Operation& op, StringRef name) {
-  if (auto properties =
-          dyn_cast_or_null<DictionaryAttr>(op.getPropertiesAsAttribute())) {
-    if (auto attr = properties.get(name)) {
-      return attr;
-    }
-  }
-  return op.getAttr(name);
-}
-
 static StringRef quakeType(Type type) {
   auto opaque = dyn_cast<OpaqueType>(type);
   return opaque && opaque.getDialectNamespace().getValue() == "quake"
@@ -78,7 +68,7 @@ static std::optional<size_t> width(Type type) {
 }
 
 static std::optional<size_t> referenceIndex(Operation& op) {
-  auto rawIndex = dyn_cast_or_null<IntegerAttr>(property(op, "rawIndex"));
+  auto rawIndex = op.getAttrOfType<IntegerAttr>("rawIndex");
   if (!rawIndex || !rawIndex.getType().isInteger(64)) {
     return std::nullopt;
   }
@@ -133,10 +123,6 @@ private:
     Value measurement;
   };
 
-  void bind(Value source, Indices indices) {
-    references_.try_emplace(source, std::move(indices));
-  }
-
   FailureOr<Indices> sites(Operation& op, ValueRange values) {
     Indices result;
     for (auto value : values) {
@@ -172,7 +158,7 @@ private:
           refs.push_back(sites_.size());
           sites_.push_back({builder_.allocQubit(), {}});
         }
-        bind(op.getResult(0), std::move(refs));
+        references_.try_emplace(op.getResult(0), std::move(refs));
         return success();
       }
     } else if (name == "quake.extract_ref" && op.getNumOperands() >= 1 &&
@@ -183,20 +169,23 @@ private:
       if (refs != references_.end() && index && *index < refs->second.size()) {
         const auto site = refs->second[*index];
         if (sites_[site].qubit) {
-          bind(op.getResult(0), {site});
+          references_.try_emplace(op.getResult(0), Indices{site});
           return success();
         }
       }
     } else if ((name == "quake.relax_size" || name == "quake.concat") &&
                op.getNumResults() == 1) {
       auto refs = sites(op, op.getOperands());
+      if (failed(refs)) {
+        return failure();
+      }
       auto resultWidth = width(op.getResult(0).getType());
-      if (succeeded(refs) && !refs->empty() &&
+      if (!refs->empty() &&
           ((name == "quake.relax_size" && op.getNumOperands() == 1 &&
             quakeType(op.getResult(0).getType()) == "veq<?>") ||
            (name == "quake.concat" && resultWidth &&
             *resultWidth == refs->size()))) {
-        bind(op.getResult(0), std::move(*refs));
+        references_.try_emplace(op.getResult(0), std::move(*refs));
         return success();
       }
     } else if (name == "quake.dealloc" || name == "quake.evince" ||
@@ -220,7 +209,7 @@ private:
     }
     if (name == "quake.evince") {
       if (op.getNumResults() == 0 && measurementCount_ != 0 &&
-          isa_and_nonnull<UnitAttr>(property(op, "compilerGenerated"))) {
+          op.getAttrOfType<UnitAttr>("compilerGenerated")) {
         return success();
       }
     } else if (name == "quake.dealloc" && op.getNumResults() == 0 &&
@@ -261,8 +250,7 @@ private:
   }
 
   LogicalResult translateGate(Operation& op, StringRef name) {
-    auto segments = dyn_cast_or_null<DenseI32ArrayAttr>(
-        property(op, "operandSegmentSizes"));
+    auto segments = op.getAttrOfType<DenseI32ArrayAttr>("operandSegmentSizes");
     if (!segments || segments.size() != 3 || op.getNumResults() != 0) {
       return op.emitOpError("requires a reference-form Quake gate");
     }
@@ -310,26 +298,20 @@ private:
     if (targets->size() != targetCount && (!broadcast || targets->empty())) {
       return op.emitOpError("wrong number of gate targets");
     }
-    auto adjoint = property(op, "is_adj");
-    auto mask = property(op, "negated_qubit_controls");
+    auto adjoint = op.getAttr("is_adj");
+    auto mask = op.getAttr("negated_qubit_controls");
     auto negative = dyn_cast_or_null<DenseBoolArrayAttr>(mask);
     if ((adjoint && !isa<UnitAttr>(adjoint)) ||
         (mask && (!negative || negative.size() != sizes[1] ||
                   static_cast<size_t>(sizes[1]) != controls->size()))) {
       return op.emitOpError("invalid Quake gate modifier");
     }
-    SmallVector<Value> openControls, controlValues, targetValues;
+    SmallVector<Value> openControls, controlValues;
     for (auto [i, index] : llvm::enumerate(*controls)) {
       auto qubit = sites_[index].qubit;
       controlValues.push_back(qubit);
       if (negative && negative[i]) {
         openControls.push_back(qubit);
-      }
-    }
-    // Quake attaches global phase to a reference. QC represents it directly.
-    if (!phase) {
-      for (auto index : *targets) {
-        targetValues.push_back(sites_[index].qubit);
       }
     }
     const auto emit = [&](ValueRange targetsToEmit) {
@@ -341,11 +323,16 @@ private:
           });
     };
     if (broadcast) {
-      for (auto qubit : targetValues) {
-        emit(qubit);
+      // Direct QC-to-QIR conversion expects a single gate per control region.
+      for (const auto index : *targets) {
+        emit(sites_[index].qubit);
       }
+    } else if (phase) {
+      // Quake attaches global phase to a reference. QC does not need it.
+      emit({});
     } else {
-      emit(targetValues);
+      emit(llvm::map_to_vector(
+          *targets, [&](size_t index) { return sites_[index].qubit; }));
     }
     return success();
   }
