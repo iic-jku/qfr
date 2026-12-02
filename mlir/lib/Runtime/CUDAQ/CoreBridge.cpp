@@ -29,6 +29,7 @@
 #include "llvm/Support/Error.h"
 
 #include <exception>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -103,9 +104,15 @@ static void execute(const MqtCudaqQdmiRequest& request, void* context,
   const auto count = request.programCount;
   compiled.reserve(count);
   programs.reserve(count);
-  for (const auto& source : std::span(request.programs, count)) {
-    auto quake =
-        unwrap(mlir::QCProgram::fromQuakeString({source.data, source.size}));
+  // Amortize dialect initialization while bounding the IR retained by MLIR.
+  constexpr size_t programsPerContext = 16;
+  for (std::shared_ptr<mlir::MLIRContext> compiler;
+       const auto& source : std::span(request.programs, count)) {
+    if (compiled.size() % programsPerContext == 0) {
+      compiler = mlir::createCompilerContext();
+    }
+    auto quake = unwrap(
+        mlir::QCProgram::fromQuakeString({source.data, source.size}, compiler));
     const auto& program =
         compiled.emplace_back(unwrap(mlir::CompiledProgram::compile(
             std::move(quake), session.environment())));
