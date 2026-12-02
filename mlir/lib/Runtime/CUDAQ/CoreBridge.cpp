@@ -21,6 +21,7 @@
 
 #include "qdmi/constants.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -72,10 +73,8 @@ static void collect(const qdmi::Job& job, size_t jobProgram,
                                       program.resultLayout(), true);
   if (result.order.empty()) {
     for (const auto& [bits, count] : result.outcomes) {
-      if (count != 0) {
-        receive(context, MqtCudaqQdmiHistogram, output,
-                {.data = bits.data(), .size = bits.size()}, count);
-      }
+      receive(context, MqtCudaqQdmiHistogram, output,
+              {.data = bits.data(), .size = bits.size()}, count);
     }
   } else {
     for (const auto index : result.order) {
@@ -118,6 +117,16 @@ static void execute(const MqtCudaqQdmiRequest& request, void* context,
   }
 
   llvm::SmallVector<qdmi::Job, 1> jobs;
+  size_t finishedJobs = 0;
+  llvm::scope_exit cancelUnfinished([&] {
+    for (const auto& job : llvm::ArrayRef(jobs).drop_front(finishedJobs)) {
+      try {
+        llvm::consumeError(job.cancel());
+      } catch (...) { // NOLINT(bugprone-empty-catch)
+        // Keep the original execution failure during best-effort rollback.
+      }
+    }
+  });
   if (auto batch = unwrap(session.trySubmit(programs, parameters))) {
     jobs.push_back(std::move(*batch));
   } else {
@@ -127,15 +136,6 @@ static void execute(const MqtCudaqQdmiRequest& request, void* context,
       throw std::runtime_error(declined);
     }
     jobs.reserve(count);
-    llvm::scope_exit rollback([&] {
-      for (const auto& job : jobs) {
-        try {
-          llvm::consumeError(job.cancel());
-        } catch (...) { // NOLINT(bugprone-empty-catch)
-          // Keep the original submission failure during best-effort rollback.
-        }
-      }
-    });
     for (const auto* program : programs) {
       auto job = unwrap(session.trySubmit({program}, parameters));
       if (!job) {
@@ -143,13 +143,16 @@ static void execute(const MqtCudaqQdmiRequest& request, void* context,
       }
       jobs.push_back(std::move(*job));
     }
-    rollback.release();
   }
 
   const auto programsPerJob = jobs.size() == 1 ? count : 1;
   for (size_t i = 0; i < jobs.size(); ++i) {
     if (!unwrap(jobs[i].wait())) {
       throw std::runtime_error("QDMI job did not finish.");
+    }
+    ++finishedJobs;
+    if (unwrap(jobs[i].check()) != QDMI_JOB_STATUS_DONE) {
+      throw std::runtime_error("QDMI job did not complete successfully.");
     }
     for (size_t j = 0; j < programsPerJob; ++j) {
       const auto output = (i * programsPerJob) + j;

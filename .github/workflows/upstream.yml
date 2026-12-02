@@ -8,7 +8,7 @@ on:
       - ".github/workflows/upstream.yml"
       - "noxfile.py"
       - "python/mqt/core/plugins/cudaq.py"
-      - "test/python/plugins/cudaq/**"
+      - "test/python/plugins/test_cudaq.py"
       - "vendor/cudaq/**"
       - "scripts/catalyst_abi_check.py"
       - "test/python/test_catalyst_abi_check.py"

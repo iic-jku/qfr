@@ -35,6 +35,10 @@ if TYPE_CHECKING:
 def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> None:
     """Preserve rotation precision, implicit measurements, and sparse CUDA-Q columns."""
     cudaq = pytest.importorskip("cudaq")
+
+    from mqt.core.mlir._qdmi import Context  # ruff: ignore[import-private-name]
+    from mqt.core.qdmi import Job
+
     monkeypatch.setattr(cudaq, "has_target", lambda _: False)
 
     @cudaq.kernel  # ty: ignore[dynamic-function-decorator-return]
@@ -66,6 +70,14 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
         assert dict(cudaq.sample(sparse, angle, shots_count=16).items()) == {"01": 16}
         assert dict(cudaq.sample(vector, [0.0, math.pi, angle], shots_count=16).items()) == {"01": 16}
         assert dict(cudaq.sample(vector, [math.pi, 0.0, 0.0], shots_count=16).items()) == {"10": 16}
+
+        # A QDMI wait can succeed even when execution has failed.
+        failed = Mock(spec=Job)
+        failed.wait.return_value = True
+        failed.check.return_value = Job.Status.FAILED
+        monkeypatch.setattr(Context, "try_submit", lambda *_args, **_kwargs: failed)
+        with pytest.raises(RuntimeError, match=r"QDMI job did not complete successfully .*FAILED"):
+            cudaq.sample(implicit, angle, shots_count=16)
     finally:
         cudaq.reset_target()
 

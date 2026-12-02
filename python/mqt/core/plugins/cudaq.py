@@ -59,6 +59,7 @@ class _Endpoint:
 
         from mqt.core.mlir import QCProgram, compile_program  # ruff: ignore[import-outside-top-level]
         from mqt.core.mlir._qdmi import Readout  # ruff: ignore[import-outside-top-level]
+        from mqt.core.qdmi import Job  # ruff: ignore[import-outside-top-level]
 
         if explicit_measurements:
             msg = "QDMI sampling through a Python endpoint supports terminal measurements only."
@@ -79,6 +80,10 @@ class _Endpoint:
             raise RuntimeError(msg)
         if not job.wait():
             msg = "QDMI job did not finish."
+            raise RuntimeError(msg)
+        status = job.check()
+        if status != Job.Status.DONE:
+            msg = f"QDMI job did not complete successfully (status: {status.name})."
             raise RuntimeError(msg)
         return SampleResult(Readout(job, width, shots_count, result_layout=program.result_layout).counts())
 
