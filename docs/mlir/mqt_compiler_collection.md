@@ -467,6 +467,24 @@ The {code}`qco_pipeline` argument replaces the default QCO optimization
 pipeline. It is applied when compilation proceeds beyond the raw
 {code}`OutputFormat.QCO` checkpoint.
 
+To optimize a QCO program while retaining helper calls, use
+`qco_program.run_pass_pipeline("quantum-ipo")` or run the registered pipeline on
+QCO input:
+
+```console
+mqt-core compile helpers.mlir --run-pipeline --pass-pipeline='builtin.module(quantum-ipo)'
+```
+
+MLIR propagates classical constants shared by a helper's callers and removes
+unused private helpers. At ordinary function calls ({code}`func.call`), the QCO
+passes can pass individual register slots as qubits and move scoped scratch
+allocations into the caller. Scratch hoisted to a call inside a loop stays
+loop-local, which prevents mapping and QIR lowering.
+
+For both ordinary calls and named gate calls ({code}`qco.call`), the pipeline
+specializes helpers for known input states at forward calls. It cancels matching
+gate pairs across a private helper boundary when every caller agrees.
+
 ## Serialize programs and generate QIR
 
 {py:class}`~mqt.core.mlir.JeffProgram` holds MLIR in the {code}`jeff` dialect.

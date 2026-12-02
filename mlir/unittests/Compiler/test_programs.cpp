@@ -23,6 +23,7 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QIR/Builder/QIRProgramBuilder.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
@@ -1047,6 +1048,54 @@ h q;
 }
 
 // Test: QCO program APIs configure and execute their associated passes.
+TEST_F(CompilerPipelineTest, QuantumIPOPreservesCallsAndHoistsScratch) {
+  auto program = QCOProgram::fromMLIRString(R"mlir(module {
+    func.func private @helper(%a: !qco.qubit, %t: tensor<2x!qco.qubit>, %i: index)
+        -> (!qco.qubit, tensor<2x!qco.qubit>) {
+      %a0 = qco.z %a : !qco.qubit
+      %rest, %b = qtensor.extract %t[%i] : tensor<2x!qco.qubit>
+      %b0 = qco.x %b : !qco.qubit
+      %back = qtensor.insert %b0 into %rest[%i] : tensor<2x!qco.qubit>
+      %scratch = qco.alloc : !qco.qubit
+      %one = qco.x %scratch : !qco.qubit
+      %out, %used = qco.swap %a0, %one : !qco.qubit, !qco.qubit
+      qco.sink %used : !qco.qubit
+      return %out, %back : !qco.qubit, tensor<2x!qco.qubit>
+    }
+    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %a = qco.alloc : !qco.qubit
+      %two = arith.constant 2 : index
+      %i = arith.constant 1 : index
+      %t = qtensor.alloc(%two) : tensor<2x!qco.qubit>
+      %rest, %b = qtensor.extract %t[%i] : tensor<2x!qco.qubit>
+      %b1 = qco.x %b : !qco.qubit
+      %back = qtensor.insert %b1 into %rest[%i] : tensor<2x!qco.qubit>
+      %out:2 = func.call @helper(%a, %back, %i)
+          : (!qco.qubit, tensor<2x!qco.qubit>, index) -> (!qco.qubit, tensor<2x!qco.qubit>)
+      %unused, %value = qtensor.extract %out#1[%i] : tensor<2x!qco.qubit>
+      %left, %first = qco.measure %out#0 : !qco.qubit
+      %right, %second = qco.measure %value : !qco.qubit
+      qco.sink %left : !qco.qubit
+      %done = qtensor.insert %right into %unused[%i] : tensor<2x!qco.qubit>
+      qtensor.dealloc %done : tensor<2x!qco.qubit>
+      return %first, %second : i1, i1
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  ASSERT_TRUE(succeeded(program->runPassPipeline("quantum-ipo")));
+  auto counts = program->operationCounts();
+  EXPECT_EQ(counts["func.call"], 1U);
+  EXPECT_EQ(counts["qco.x"], 1U);
+  EXPECT_EQ(counts["qco.z"], 0U);
+  auto samples =
+      qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
+  ASSERT_TRUE(succeeded(samples));
+  EXPECT_EQ(samples->count("01"), 1U);
+  EXPECT_TRUE(succeeded(
+      mlir::mqt::verifyEntryBlockQuantumAllocations(program->module())));
+  EXPECT_TRUE(succeeded(std::move(*program).intoQC()));
+}
+
 TEST_F(CompilerPipelineTest, QCOProgramOptimizationAPIs) {
   const std::string qasm = R"(OPENQASM 3.0;
 include "stdgates.inc";
