@@ -19,6 +19,8 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/Visitors.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
@@ -111,15 +113,26 @@ protected:
 
     // Snapshot the original calls. Calls inside generated bodies get the
     // benefit of downstream passes without growing this pass's clone budget.
-    llvm::MapVector<Operation*, SmallVector<func::CallOp>> sites;
-    moduleOp.walk([&](func::CallOp call) {
-      auto callee = tables.lookupNearestSymbolFrom<func::FuncOp>(
-          call, call.getCalleeAttr());
+    llvm::MapVector<Operation*, SmallVector<CallOpInterface>> sites;
+    moduleOp.walk<WalkOrder::PreOrder>([&](Operation* op) {
+      // State at the input of an inverse or power is not the state at the
+      // start of the forward callee. Leave modifier bodies intact.
+      if (op->getNumRegions() != 0 && ((op != moduleOp.getOperation() &&
+                                        op->hasTrait<OpTrait::SymbolTable>()) ||
+                                       isa<CtrlOp, InvOp, PowOp>(op))) {
+        return WalkResult::skip();
+      }
+      if (!isa<func::CallOp, CallOp>(op)) {
+        return WalkResult::advance();
+      }
+      auto call = cast<CallOpInterface>(op);
+      auto callee =
+          dyn_cast_or_null<func::FuncOp>(call.resolveCallableInTable(&tables));
       if (callee && !callee.isExternal() && callee->getParentOp() == moduleOp &&
-          call->getParentOfType<ModuleOp>() == moduleOp &&
           !mqt::isEntryPoint(callee)) {
         sites[callee].push_back(call);
       }
+      return WalkResult::advance();
     });
 
     IRRewriter rewriter(moduleOp.getContext());
@@ -139,9 +152,10 @@ protected:
 
       SmallVector<std::pair<Context, func::FuncOp>, 2> copies;
       for (auto call : calls) {
+        auto operands = call.getArgOperands();
         Context context;
         for (auto [index, state] : candidates) {
-          if (knownState(call.getOperand(index)) == state) {
+          if (knownState(operands[index]) == state) {
             context.emplace_back(index, state);
           }
         }
@@ -167,7 +181,8 @@ protected:
           copies.emplace_back(std::move(context), specialized);
           copy = std::prev(copies.end());
         }
-        call.setCallee(copy->second.getName());
+        call.setCalleeFromCallable(
+            FlatSymbolRefAttr::get(copy->second.getSymNameAttr()));
       }
     }
   }

@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
@@ -171,6 +172,43 @@ TEST_F(QCOContextSensitiveSpecializationTest, DoesNotTreatTargetAsControl) {
       runStage(parsed.get(), qco::createContextSensitiveSpecialization())));
   parsed->walk(
       [&](func::CallOp call) { EXPECT_EQ(call.getCallee(), "helper"); });
+}
+
+TEST_F(QCOContextSensitiveSpecializationTest, SpecializesForwardUnitaryCall) {
+  using namespace mlir;
+  auto parsed = parseModule(R"mlir(
+    func.func private @gate(%q : !qco.qubit) -> !qco.qubit
+        attributes {mqt.unitary} {
+      %z = qco.z %q : !qco.qubit
+      %h = qco.h %z : !qco.qubit
+      return %h : !qco.qubit
+    }
+    func.func @main() attributes {mqt.entry_point} {
+      %a = qco.alloc : !qco.qubit
+      %b = qco.alloc : !qco.qubit
+      %f = qco.call @gate(%a) : (!qco.qubit) -> !qco.qubit
+      %i = qco.inv (%arg = %b) {
+        %r = qco.call @gate(%arg) : (!qco.qubit) -> !qco.qubit
+        qco.yield %r : !qco.qubit
+      } : {!qco.qubit} -> {!qco.qubit}
+      qco.sink %f : !qco.qubit
+      qco.sink %i : !qco.qubit
+      return
+    }
+  )mlir");
+  ASSERT_TRUE(parsed);
+  ASSERT_TRUE(succeeded(
+      runStage(parsed.get(), qco::createContextSensitiveSpecialization())));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*parsed)));
+  auto entry = mlir::mqt::getEntryPoint(*parsed);
+  auto directCall = *entry.getOps<qco::CallOp>().begin();
+  auto specialized = parsed->lookupSymbol<func::FuncOp>(directCall.getCallee());
+  ASSERT_TRUE(specialized);
+  EXPECT_TRUE(mlir::mqt::isUnitaryFunction(specialized));
+  EXPECT_TRUE(specialized.getOps<qco::ZOp>().empty());
+  auto inverse = *entry.getOps<qco::InvOp>().begin();
+  auto inverseCall = *inverse.getRegion().front().getOps<qco::CallOp>().begin();
+  EXPECT_EQ(inverseCall.getCallee(), "gate");
 }
 
 } // namespace
