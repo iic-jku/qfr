@@ -590,6 +590,7 @@ TEST_F(QCTest, BuilderDisposesResourcesInAllocationOrder) {
     allocatedQubits.push_back(builder.allocQubit());
     allocatedRegisters.push_back(builder.allocQubitRegisterStorage(1));
   }
+  builder.dealloc(allocatedQubits[1]);
 
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(moduleOp);
@@ -606,7 +607,9 @@ TEST_F(QCTest, BuilderDisposesResourcesInAllocationOrder) {
     deallocatedRegisters.push_back(op.getMemref());
   });
 
-  EXPECT_EQ(deallocatedQubits, allocatedQubits);
+  EXPECT_EQ(deallocatedQubits,
+            (SmallVector<Value>{allocatedQubits[1], allocatedQubits[0],
+                                allocatedQubits[2]}));
   EXPECT_EQ(deallocatedRegisters, allocatedRegisters);
 }
 

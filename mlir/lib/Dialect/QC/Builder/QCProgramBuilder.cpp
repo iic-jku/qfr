@@ -200,7 +200,7 @@ func::FuncOp QCProgramBuilder::createFunction(
     allocatedQregs = std::move(savedAllocatedQregs);
     staticQubits = std::move(savedStaticQubits);
   });
-  allocatedQubits.clear();
+  allocatedQubits = {};
   allocatedQregs.clear();
   staticQubits.clear();
 
@@ -225,9 +225,7 @@ func::FuncOp QCProgramBuilder::createFunction(
       })) {
     llvm::reportFatalUsageError("QC functions must not return borrowed qubits");
   }
-  for (Value qubit : allocatedQubits) {
-    DeallocOp::create(*this, qubit);
-  }
+  deallocateRemainingQubits();
   for (Value qreg : allocatedQregs) {
     memref::DeallocOp::create(*this, qreg);
   }
@@ -308,7 +306,8 @@ Value QCProgramBuilder::allocQubit() {
   auto qubit = allocOp.getResult();
 
   // Track the allocated qubit for automatic deallocation
-  allocatedQubits.insert(qubit);
+  allocatedQubits.order.push_back(qubit);
+  allocatedQubits.live.insert(qubit);
 
   return qubit;
 }
@@ -962,7 +961,7 @@ QCProgramBuilder& QCProgramBuilder::dealloc(Value qubit) {
   }
 
   // Check if the qubit is in the tracking set
-  if (!allocatedQubits.remove(qubit)) {
+  if (!allocatedQubits.live.erase(qubit)) {
     llvm::reportFatalUsageError("Invalid qubit deallocation");
   }
 
@@ -970,6 +969,19 @@ QCProgramBuilder& QCProgramBuilder::dealloc(Value qubit) {
   DeallocOp::create(*this, qubit);
 
   return *this;
+}
+
+void QCProgramBuilder::deallocateRemainingQubits() {
+  if (!allocatedQubits.live.empty()) {
+    const bool allLive =
+        allocatedQubits.live.size() == allocatedQubits.order.size();
+    for (Value qubit : allocatedQubits.order) {
+      if (allLive || allocatedQubits.live.contains(qubit)) {
+        DeallocOp::create(*this, qubit);
+      }
+    }
+  }
+  allocatedQubits = {};
 }
 
 //===----------------------------------------------------------------------===//
@@ -1037,10 +1049,7 @@ OwningOpRef<ModuleOp> QCProgramBuilder::finalize(ValueRange returnValues) {
         "Entry-point function cannot return quantum values");
   }
 
-  for (auto qubit : allocatedQubits) {
-    DeallocOp::create(*this, qubit);
-  }
-  allocatedQubits.clear();
+  deallocateRemainingQubits();
 
   for (auto memref : allocatedQregs) {
     memref::DeallocOp::create(*this, memref);
