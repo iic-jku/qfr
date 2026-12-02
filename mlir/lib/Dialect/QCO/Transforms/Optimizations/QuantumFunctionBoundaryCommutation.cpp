@@ -74,21 +74,23 @@ protected:
       }
 
       auto& entry = callee.getBody().front();
+      SmallVector<Operation*> producers;
       for (auto argument : entry.getArguments()) {
-        auto* consumer = boundaryGate(argument, &entry);
-        if (consumer == nullptr) {
-          continue;
-        }
-        SmallVector<Operation*> producers;
-        for (auto call : calls) {
-          auto* gate = boundaryGate(call.getOperand(argument.getArgNumber()),
-                                    call->getBlock());
-          if (gate == nullptr || gate->getName() != consumer->getName()) {
+        // Removing a pair can expose another pair on the same wire. Consume
+        // the adjacent chains here, without rescanning the module or calls.
+        while (auto* consumer = boundaryGate(argument, &entry)) {
+          producers.clear();
+          for (auto call : calls) {
+            auto* gate = boundaryGate(call.getOperand(argument.getArgNumber()),
+                                      call->getBlock());
+            if (gate == nullptr || gate->getName() != consumer->getName()) {
+              break;
+            }
+            producers.push_back(gate);
+          }
+          if (producers.size() != calls.size()) {
             break;
           }
-          producers.push_back(gate);
-        }
-        if (producers.size() == calls.size()) {
           eraseGate(consumer);
           for (auto* gate : producers) {
             eraseGate(gate);
