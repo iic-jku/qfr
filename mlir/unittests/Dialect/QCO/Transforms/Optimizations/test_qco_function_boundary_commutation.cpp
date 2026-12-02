@@ -95,7 +95,7 @@ TEST_F(QCOFunctionBoundaryCommutationTest, CancelsOnlySharedArguments) {
   auto input = parseModule(R"mlir(
     module {
       func.func private @f(%a: !qco.qubit, %b: !qco.qubit)
-          -> (!qco.qubit, !qco.qubit) {
+          -> (!qco.qubit, !qco.qubit) attributes {mqt.unitary} {
         %x = qco.x %a : !qco.qubit
         %y = qco.y %b : !qco.qubit
         return %x, %y : !qco.qubit, !qco.qubit
@@ -111,7 +111,7 @@ TEST_F(QCOFunctionBoundaryCommutationTest, CancelsOnlySharedArguments) {
       func.func @h(%a: !qco.qubit, %b: !qco.qubit)
           -> (!qco.qubit, !qco.qubit) {
         %x = qco.x %a : !qco.qubit
-        %r:2 = func.call @f(%x, %b) : (!qco.qubit, !qco.qubit)
+        %r:2 = qco.call @f(%x, %b) : (!qco.qubit, !qco.qubit)
             -> (!qco.qubit, !qco.qubit)
         return %r#0, %r#1 : !qco.qubit, !qco.qubit
       }
@@ -128,6 +128,33 @@ TEST_F(QCOFunctionBoundaryCommutationTest, CancelsOnlySharedArguments) {
   ASSERT_TRUE(caller);
   EXPECT_TRUE(llvm::hasSingleElement(callee.getOps<YOp>()));
   EXPECT_TRUE(llvm::hasSingleElement(caller.getOps<YOp>()));
+}
+
+TEST_F(QCOFunctionBoundaryCommutationTest, CancelsInsideInverseRegion) {
+  auto input = parseModule(R"mlir(module {
+    func.func private @gate(%a: !qco.qubit) -> !qco.qubit
+        attributes {mqt.unitary} {
+      %x = qco.x %a : !qco.qubit
+      %s = qco.s %x : !qco.qubit
+      return %s : !qco.qubit
+    }
+    func.func @g(%a: !qco.qubit) -> !qco.qubit {
+      %result = qco.inv (%q = %a) {
+        %x = qco.x %q : !qco.qubit
+        %out = qco.call @gate(%x) : (!qco.qubit) -> !qco.qubit
+        qco.yield %out : !qco.qubit
+      } : {!qco.qubit} -> {!qco.qubit}
+      return %result : !qco.qubit
+    }
+  })mlir");
+  ASSERT_TRUE(input);
+  ASSERT_TRUE(
+      succeeded(runStage(*input, createQuantumFunctionBoundaryCommutation())));
+  EXPECT_TRUE(succeeded(verifyLinearity(*input)));
+  input->walk([](XOp) { ADD_FAILURE() << "both X gates should cancel"; });
+  auto caller = input->lookupSymbol<func::FuncOp>("g");
+  auto inverse = *caller.getOps<InvOp>().begin();
+  EXPECT_TRUE(llvm::hasSingleElement(inverse.getBody()->getOps<CallOp>()));
 }
 
 TEST_F(QCOFunctionBoundaryCommutationTest, RespectsSymbolScope) {

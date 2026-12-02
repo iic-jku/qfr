@@ -18,6 +18,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/STLExtras.h"
@@ -66,23 +67,33 @@ protected:
       if (!callee.isPrivate() || callee.isExternal()) {
         continue;
       }
-      auto calls = getAnalysis<DirectCallInventory<>>().getCalls(callee);
-      if (calls.empty() || llvm::any_of(calls, [&](func::CallOp call) {
+      auto& entry = callee.getBody().front();
+      auto arguments = entry.getArguments();
+      auto* first = llvm::find_if(arguments, [&](BlockArgument argument) {
+        return boundaryGate(argument, &entry) != nullptr;
+      });
+      if (first == arguments.end()) {
+        continue;
+      }
+
+      auto calls =
+          getAnalysis<DirectCallInventory<CallOpInterface>>().getCalls(callee);
+      if (calls.empty() || llvm::any_of(calls, [&](CallOpInterface call) {
             return call->getParentOfType<func::FuncOp>() == callee;
           })) {
         continue;
       }
 
-      auto& entry = callee.getBody().front();
       SmallVector<Operation*> producers;
-      for (auto argument : entry.getArguments()) {
+      for (auto argument : llvm::make_range(first, arguments.end())) {
         // Removing a pair can expose another pair on the same wire. Consume
         // the adjacent chains here, without rescanning the module or calls.
         while (auto* consumer = boundaryGate(argument, &entry)) {
           producers.clear();
           for (auto call : calls) {
-            auto* gate = boundaryGate(call.getOperand(argument.getArgNumber()),
-                                      call->getBlock());
+            auto* gate =
+                boundaryGate(call.getArgOperands()[argument.getArgNumber()],
+                             call->getBlock());
             if (gate == nullptr || gate->getName() != consumer->getName()) {
               break;
             }

@@ -870,10 +870,10 @@ def QuantumFunctionBoundaryCommutation
   let summary = "Cancel self-inverse gates across a call boundary";
   let description = [{
         Cancel matching X, Y, Z, and H gates at private function boundaries.
-        Adjacent pairs on an argument cancel while every direct call supplies
-        the same gate as the callee. The gates must be in the call block and
-        the callee entry block. The pass
-        preserves the function symbol and signature. It skips functions with
+        Adjacent pairs on an argument cancel while every direct func.call or
+        qco.call supplies the same gate as the callee. The gates must be in the
+        call block and the callee entry block. The pass preserves the function
+        symbol and signature. It skips functions with
         indirect symbol uses, self-recursion, or public visibility.
     }];
 }
