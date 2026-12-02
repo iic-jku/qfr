@@ -87,7 +87,12 @@ To compile Quake MLIR emitted by CUDA-Q, pass the generic operation form to
 `compile_program`. Import works without the CUDA-Q runtime and requires one
 fully specialized, straight-line entry point with static qubit allocations and
 uncombined terminal measurements. The returned bit register orders measured
-qubits by allocation.
+qubits by allocation. Save the same generic MLIR text as a `.qke` file to pass
+its path to `compile_program`, `mqt-core compile`, or `mqt-core run`. Use
+`mqt-core compile --input-format=quake` when the filename uses another
+extension. In CUDA-Q 0.17, `cudaq.synthesize(kernel, *args).qkeModule` provides
+the specialized module. Call
+`module.operation.get_asm(print_generic_op_form=True)` to serialize it.
 
 ## Inspect a quantum program
 

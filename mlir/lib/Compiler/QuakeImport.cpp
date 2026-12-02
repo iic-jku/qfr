@@ -31,6 +31,8 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SourceMgr.h"
 
 #include <cmath>
 #include <cstddef>
@@ -356,12 +358,14 @@ private:
 
 } // namespace
 
-llvm::Expected<QCProgram> QCProgram::fromQuakeString(std::string_view source) {
-  auto context = createCompilerContext();
-  CompilerDiagnostics diagnostics(context.get());
-  context->allowUnregisteredDialects();
+static llvm::Expected<OwningOpRef<ModuleOp>>
+importQuake(llvm::SourceMgr& sourceMgr, MLIRContext* targetContext) {
+  MLIRContext sourceContext(MLIRContext::Threading::DISABLED);
+  sourceContext.loadDialect<arith::ArithDialect, func::FuncDialect>();
+  sourceContext.allowUnregisteredDialects();
+  CompilerDiagnostics diagnostics(&sourceContext);
   auto sourceModule =
-      parseSourceString<ModuleOp>(source, ParserConfig(context.get()));
+      parseSourceFile<ModuleOp>(sourceMgr, ParserConfig(&sourceContext));
   if (!sourceModule) {
     return diagnostics.takeError();
   }
@@ -377,7 +381,9 @@ llvm::Expected<QCProgram> QCProgram::fromQuakeString(std::string_view source) {
     entry = function;
   }
   if (!entry || !entry.getBody().hasOneBlock() ||
-      !entry.getArgumentTypes().empty() || !entry.getResultTypes().empty() ||
+      llvm::any_of(entry.getArguments(),
+                   [](Value argument) { return !argument.use_empty(); }) ||
+      !entry.getResultTypes().empty() ||
       entry->hasAttr("mapping_reorder_idx")) {
     sourceModule->emitError(
         "expected one specialized, unmapped, void CUDA-Q entry point");
@@ -387,13 +393,38 @@ llvm::Expected<QCProgram> QCProgram::fromQuakeString(std::string_view source) {
     entry.emitOpError("requires uncombined CUDA-Q terminal measurements");
     return diagnostics.takeError();
   }
-  auto converted = QuakeImporter(context.get()).run(entry);
+  auto converted = QuakeImporter(targetContext).run(entry);
   if (failed(converted)) {
     return diagnostics.takeError();
   }
-  sourceModule = {};
-  context->allowUnregisteredDialects(false);
-  return fromBuiltModule(std::move(context), std::move(*converted));
+  return std::move(*converted);
+}
+
+llvm::Expected<QCProgram> QCProgram::fromQuakeString(std::string_view source) {
+  auto context = createCompilerContext();
+  CompilerDiagnostics diagnostics(context.get());
+  llvm::SourceMgr sourceMgr;
+  sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),
+                               SMLoc());
+  auto program = fromQuake(sourceMgr, context);
+  if (failed(program)) {
+    return diagnostics.takeError();
+  }
+  return std::move(*program);
+}
+
+FailureOr<QCProgram>
+QCProgram::fromQuake(llvm::SourceMgr& sourceMgr,
+                     std::shared_ptr<MLIRContext> context) {
+  if (!context) {
+    return failure();
+  }
+  auto converted = importQuake(sourceMgr, context.get());
+  if (!converted) {
+    return emitError(UnknownLoc::get(context.get()))
+           << llvm::toString(converted.takeError());
+  }
+  return fromModule(std::move(context), std::move(*converted));
 }
 
 } // namespace mlir

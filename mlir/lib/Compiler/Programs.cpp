@@ -505,6 +505,7 @@ std::optional<InputFormat> inputFormatForPath(const StringRef path) {
       .Case(".mlir", InputFormat::MLIR)
       .Case(".qasm", InputFormat::OpenQASM)
       .Case(".jeff", InputFormat::Jeff)
+      .Case(".qke", InputFormat::Quake)
       .Default(std::nullopt);
 }
 
@@ -518,6 +519,13 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
   switch (format) {
   case InputFormat::OpenQASM: {
     auto program = QCProgram::fromOpenQASM(sourceMgr, std::move(context));
+    if (failed(program)) {
+      return failure();
+    }
+    return CompilerInput(std::move(*program));
+  }
+  case InputFormat::Quake: {
+    auto program = QCProgram::fromQuake(sourceMgr, std::move(context));
     if (failed(program)) {
       return failure();
     }
@@ -565,7 +573,7 @@ Expected<CompilerInput> loadCompilerInput(const std::filesystem::path& path,
   if (!format) {
     emitError(UnknownLoc::get(context.get()))
         << "input file '" << path.string()
-        << "' has an unsupported extension; use .mlir, .qasm, or .jeff";
+        << "' has an unsupported extension; use .mlir, .qasm, .jeff, or .qke";
     return diagnostics.takeError();
   }
   llvm::SourceMgr sourceMgr;

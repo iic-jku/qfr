@@ -232,6 +232,10 @@ public:
   [[nodiscard]] static llvm::Expected<QCProgram>
   fromQuakeString(std::string_view source);
 
+  /// Import generic Quake MLIR from the main buffer of @p sourceMgr.
+  [[nodiscard]] static FailureOr<QCProgram>
+  fromQuake(llvm::SourceMgr& sourceMgr, std::shared_ptr<MLIRContext> context);
+
   /// Translate supported OpenQASM source to QC.
   ///
   /// Accepts versionless input and versions 2.0, 3.0, and 3.1.
@@ -649,18 +653,20 @@ enum class InputFormat : uint8_t {
   OpenQASM,
   /// A binary `jeff` module.
   Jeff,
+  /// Specialized CUDA-Q Quake in generic MLIR syntax.
+  Quake,
 };
 
 /// Select the input format from a file extension.
 ///
-/// `.mlir` selects MLIR, `.qasm` selects OpenQASM, and `.jeff` selects `jeff`.
+/// Supported extensions are `.mlir`, `.qasm`, `.jeff`, and `.qke`.
 /// Return no format for other extensions.
 [[nodiscard]] std::optional<InputFormat> inputFormatForPath(StringRef path);
 
 /// Parse the main buffer of @p sourceMgr as a compiler input in @p context.
 ///
 /// MLIR input becomes a QCO program if it contains QCO or QTensor operations,
-/// and a QC program otherwise. OpenQASM input becomes a QC program. Report
+/// and a QC program otherwise. OpenQASM and Quake become QC programs. Report
 /// failures as diagnostics in @p context.
 [[nodiscard]] FailureOr<CompilerInput>
 parseCompilerInput(llvm::SourceMgr& sourceMgr,
