@@ -10,9 +10,10 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"functools", "weakref"}
+__lazy_modules__ = {"functools", "io", "weakref"}
 
 from functools import lru_cache
+from io import BytesIO
 from typing import TYPE_CHECKING, cast
 from weakref import finalize
 
@@ -49,7 +50,7 @@ class _Endpoint:
 
         # Retain two specializations on this target snapshot for alternating inputs.
         @lru_cache(maxsize=2)
-        def compile_quake(source: str) -> CompiledProgram:
+        def compile_quake(source: bytes) -> CompiledProgram:
             from mqt.core.mlir import QCProgram, compile_program  # ruff: ignore[import-outside-top-level]
 
             return compile_program(QCProgram.from_quake(source), target=execution.environment)
@@ -78,7 +79,10 @@ class _Endpoint:
         if not module.is_fully_specialized or mlir_module is None:
             msg = "QDMI sampling requires a fully specialized CUDA-Q kernel."
             raise ValueError(msg)
-        program = self._compile(mlir_module.operation.get_asm(print_generic_op_form=True))
+        bytecode = BytesIO()
+        # Version 4 exposes Quake's inherent attributes without loading its dialect.
+        mlir_module.operation.write_bytecode(bytecode, desired_version=4)
+        program = self._compile(bytecode.getvalue())
         width = program.result_width
         if width is None:
             msg = "QDMI sampling requires a compiled program with binary measurement results."

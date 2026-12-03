@@ -13,7 +13,7 @@ from typing import Protocol
 from cudaq import SampleResult as SampleResult
 
 class _Operation:
-    def get_asm(self, *, print_generic_op_form: bool) -> str: ...
+    def write_bytecode(self, file: object, desired_version: int | None = None) -> None: ...
 
 class _Module:
     operation: _Operation
