@@ -2124,12 +2124,22 @@ before conversion to QCO.)pb");
           "path"_a,
           "Read a QC MLIR file with a function marked ``mqt.entry_point``.")
       .def_static(
-          "from_quake_str",
-          [](std::string_view source) {
-            return unwrap(mlir::QCProgram::fromQuakeString(source));
+          "from_quake",
+          [](const std::variant<std::string_view, nb::bytes>& source) {
+            const auto* bytes = std::get_if<nb::bytes>(&source);
+            const auto data =
+                bytes == nullptr
+                    ? std::get<std::string_view>(source)
+                    : std::string_view{bytes->c_str(), bytes->size()};
+            const nb::gil_scoped_release release;
+            return unwrap(mlir::QCProgram::fromQuakeString(data));
           },
           "source"_a,
-          "Import specialized generic Quake MLIR before measurement combining.")
+          R"pb(Import specialized Quake MLIR before measurement combining.
+
+Pass generic MLIR assembly as a string or UTF-8 bytes. For bytecode, use MLIR
+bytecode version 4 when writing a CUDA-Q module so the importer can read its
+operation attributes.)pb")
       .def_static("from_openqasm_str",
                   bindResult(&mlir::QCProgram::fromOpenQASMString), "source"_a,
                   R"pb(Translate supported OpenQASM to QC MLIR.

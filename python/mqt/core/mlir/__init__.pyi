@@ -930,8 +930,13 @@ class QCProgram(Program):
         """Read a QC MLIR file with a function marked ``mqt.entry_point``."""
 
     @staticmethod
-    def from_quake_str(source: str) -> QCProgram:
-        """Import specialized generic Quake MLIR before measurement combining."""
+    def from_quake(source: str | bytes) -> QCProgram:
+        """Import specialized Quake MLIR before measurement combining.
+
+        Pass generic MLIR assembly as a string or UTF-8 bytes. For bytecode, use MLIR
+        bytecode version 4 when writing a CUDA-Q module so the importer can read its
+        operation attributes.
+        """
 
     @staticmethod
     def from_openqasm_str(source: str) -> QCProgram:

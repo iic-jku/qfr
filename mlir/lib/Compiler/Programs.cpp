@@ -517,15 +517,11 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
     return failure();
   }
   switch (format) {
-  case InputFormat::OpenQASM: {
-    auto program = QCProgram::fromOpenQASM(sourceMgr, std::move(context));
-    if (failed(program)) {
-      return failure();
-    }
-    return CompilerInput(std::move(*program));
-  }
+  case InputFormat::OpenQASM:
   case InputFormat::Quake: {
-    auto program = QCProgram::fromQuake(sourceMgr, std::move(context));
+    const auto parse = format == InputFormat::Quake ? QCProgram::fromQuake
+                                                    : QCProgram::fromOpenQASM;
+    auto program = parse(sourceMgr, std::move(context));
     if (failed(program)) {
       return failure();
     }

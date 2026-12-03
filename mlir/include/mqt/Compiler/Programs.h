@@ -225,7 +225,8 @@ public:
   [[nodiscard]] static llvm::Expected<QCProgram>
   fromMLIRFile(const std::filesystem::path& path);
 
-  /// Import a specialized CUDA-Q reference-semantics kernel in generic MLIR.
+  /// Import a specialized CUDA-Q reference-semantics kernel.
+  /// Accepts generic MLIR assembly and MLIR bytecode.
   /// The kernel has static qubit allocations and uncombined terminal
   /// measurements. Result bit zero is the first measured qubit in CUDA-Q's
   /// logical qubit order. A caller can reuse a context for sequential imports.
