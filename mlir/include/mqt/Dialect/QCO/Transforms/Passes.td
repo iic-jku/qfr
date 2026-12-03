@@ -826,12 +826,14 @@ def QuantumArgumentPromotion
   let summary = "Replace qubit-tensor arguments by the qubits a callee uses";
   let description = [{
         Replace the register argument and its corresponding result with the
-        scalar qubits accessed at distinct constant indices. Candidates restore
-        those qubits to their original slots before returning the register.
-        After promotion, the caller extracts and restores each slot.
+        scalar qubits accessed at constant indices. The callee must restore
+        each qubit to its original slot before returning the register. Each
+        caller extracts and restores a slot once, even if the callee accesses
+        it repeatedly.
 
-        The function must be private and have one direct call site to avoid
-        duplicating tensor operations.
+        The function must be private with known direct callers. Promotion must
+        introduce at most as many extract/insert pairs across call sites as
+        it removes from the callee.
     }];
 
   let dependentDialects = ["::mlir::func::FuncDialect",

@@ -30,10 +30,10 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -44,10 +44,14 @@ namespace mlir::qco {
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
 
 namespace {
-struct Slot {
+struct Access {
   qtensor::ExtractOp extract;
   qtensor::InsertOp insert;
+};
+
+struct Slot {
   int64_t index;
+  SmallVector<Access, 1> accesses;
   Value callerIndex;
 };
 
@@ -59,37 +63,46 @@ struct Promotion {
 
 /// Only constant slots restored to the same register can cross the boundary.
 static std::optional<Promotion>
-analyzeArgument(BlockArgument argument, const DenseMap<Value, Value>& origins) {
+analyzeArgument(BlockArgument argument, const DenseMap<Value, Value>& origins,
+                size_t numCalls) {
   SmallVector<Slot> slots;
-  DenseMap<Value, unsigned> extracts;
-  DenseSet<int64_t> indices;
-  unsigned repaired = 0;
+  DenseMap<int64_t, unsigned> indices;
+  size_t restored = 0;
+  size_t extracted = 0;
   auto tensor = Value(argument);
   while (tensor.hasOneUse()) {
     auto& use = *tensor.use_begin();
     if (auto extract = dyn_cast<qtensor::ExtractOp>(use.getOwner())) {
       auto index = getConstantIntValue(extract.getIndex());
-      if (!index || !indices.insert(*index).second) {
+      if (!index) {
         return {};
       }
-      extracts.try_emplace(extract.getResult(), slots.size());
-      slots.push_back({extract, {}, *index, {}});
+      auto [it, first] = indices.try_emplace(*index, slots.size());
+      if (first) {
+        slots.push_back({*index, {}, {}});
+      }
+      slots[it->second].accesses.push_back({extract, {}});
+      ++extracted;
       tensor = extract.getOutTensor();
     } else if (auto insert = dyn_cast<qtensor::InsertOp>(use.getOwner())) {
-      auto scalar = insert.getScalar();
-      auto source = origins.lookup(scalar);
-      auto match = extracts.find(source ? source : scalar);
-      if (match == extracts.end() ||
-          getConstantIntValue(insert.getIndex()) !=
-              slots[match->second].index ||
-          slots[match->second].insert) {
+      auto index = getConstantIntValue(insert.getIndex());
+      auto slot = index ? indices.find(*index) : indices.end();
+      if (slot == indices.end()) {
         return {};
       }
-      slots[match->second].insert = insert;
-      ++repaired;
+      auto& access = slots[slot->second].accesses.back();
+      auto scalar = insert.getScalar();
+      auto source = origins.lookup(scalar);
+      if (access.insert ||
+          (source ? source : scalar) != access.extract.getResult()) {
+        return {};
+      }
+      access.insert = insert;
+      ++restored;
       tensor = insert.getResult();
     } else if (isa<func::ReturnOp>(use.getOwner()) && !slots.empty() &&
-               slots.size() == repaired) {
+               extracted == restored && numCalls <= restored / slots.size()) {
+      // Each caller needs one extract/insert pair per distinct slot.
       return Promotion{std::move(slots), use.getOperandNumber()};
     } else {
       return {};
@@ -101,7 +114,7 @@ analyzeArgument(BlockArgument argument, const DenseMap<Value, Value>& origins) {
 // Build the replacement entry block in signature order. Repeated positional
 // insertion into an MLIR block shifts and renumbers the remaining arguments.
 static void
-promoteArguments(func::FuncOp function, func::CallOp call,
+promoteArguments(func::FuncOp function, ArrayRef<func::CallOp> calls,
                  MutableArrayRef<std::optional<Promotion>> arguments) {
   Block& entry = function.getBody().front();
   auto returnOp = cast<func::ReturnOp>(entry.getTerminator());
@@ -126,8 +139,11 @@ promoteArguments(func::FuncOp function, func::CallOp call,
     auto qubitType =
         cast<RankedTensorType>(argument.getType()).getElementType();
     for (auto& slot : promotion->slots) {
-      auto scalar = newEntry->addArgument(qubitType, argument.getLoc());
-      slot.extract.getResult().replaceAllUsesWith(scalar);
+      Value scalar = newEntry->addArgument(qubitType, argument.getLoc());
+      for (auto [extract, insert] : slot.accesses) {
+        extract.getResult().replaceAllUsesWith(scalar);
+        scalar = insert.getScalar();
+      }
       argAttrs.emplace_back();
     }
     byResult[promotion->resultIndex] = &*promotion;
@@ -136,14 +152,14 @@ promoteArguments(func::FuncOp function, func::CallOp call,
   for (auto [index, result] : llvm::enumerate(returnOp.getOperands())) {
     if (auto* promotion = byResult[index]; promotion != nullptr) {
       for (auto& slot : promotion->slots) {
-        auto scalar = slot.insert.getScalar();
-        returned.push_back(scalar);
+        returned.push_back(slot.accesses.back().insert.getScalar());
         resultAttrs.emplace_back();
-        slot.extract.getOutTensor().replaceAllUsesWith(
-            slot.extract.getTensor());
-        slot.insert.getResult().replaceAllUsesWith(slot.insert.getDest());
-        slot.insert.erase();
-        slot.extract.erase();
+        for (auto [extract, insert] : slot.accesses) {
+          extract.getOutTensor().replaceAllUsesWith(extract.getTensor());
+          insert.getResult().replaceAllUsesWith(insert.getDest());
+          insert.erase();
+          extract.erase();
+        }
       }
     } else {
       returned.push_back(result);
@@ -159,50 +175,52 @@ promoteArguments(func::FuncOp function, func::CallOp call,
   function.setAllArgAttrs(argAttrs);
   function.setAllResultAttrs(resultAttrs);
 
-  // The call can be recursive. Read its scalar operands only after replacing
-  // block arguments and extract results above.
-  builder.setInsertionPoint(call);
-  SmallVector<Value> operands;
-  operands.reserve(newEntry->getNumArguments());
-  SmallVector<Value> residuals(byResult.size());
-  for (auto [input, promotion] :
-       llvm::zip_equal(call.getOperands(), arguments)) {
-    if (!promotion) {
-      operands.push_back(input);
-      continue;
+  for (auto call : calls) {
+    // The call can be recursive. Read its scalar operands only after replacing
+    // block arguments and extract results above.
+    builder.setInsertionPoint(call);
+    SmallVector<Value> operands;
+    operands.reserve(function.getNumArguments());
+    SmallVector<Value> residuals(byResult.size());
+    for (auto [input, promotion] :
+         llvm::zip_equal(call.getOperands(), arguments)) {
+      if (!promotion) {
+        operands.push_back(input);
+        continue;
+      }
+      auto tensor = input;
+      for (auto& slot : promotion->slots) {
+        slot.callerIndex =
+            arith::ConstantIndexOp::create(builder, call.getLoc(), slot.index);
+        auto extract = qtensor::ExtractOp::create(builder, call.getLoc(),
+                                                  tensor, slot.callerIndex);
+        tensor = extract.getOutTensor();
+        operands.push_back(extract.getResult());
+      }
+      residuals[promotion->resultIndex] = tensor;
     }
-    auto tensor = input;
-    for (auto& slot : promotion->slots) {
-      slot.callerIndex =
-          arith::ConstantIndexOp::create(builder, call.getLoc(), slot.index);
-      auto extract = qtensor::ExtractOp::create(builder, call.getLoc(), tensor,
-                                                slot.callerIndex);
-      tensor = extract.getOutTensor();
-      operands.push_back(extract.getResult());
-    }
-    residuals[promotion->resultIndex] = tensor;
-  }
 
-  auto replacement =
-      func::CallOp::create(builder, call.getLoc(), function, operands);
-  replacement->setAttrs(call->getAttrs());
-  SmallVector<Value> results;
-  unsigned resultIndex = 0;
-  for (auto [index, promotion] : llvm::enumerate(byResult)) {
-    if (promotion == nullptr) {
-      results.push_back(replacement.getResult(resultIndex++));
-      continue;
+    auto replacement =
+        func::CallOp::create(builder, call.getLoc(), function, operands);
+    replacement->setAttrs(call->getAttrs());
+    SmallVector<Value> results;
+    unsigned resultIndex = 0;
+    for (auto [index, promotion] : llvm::enumerate(byResult)) {
+      if (promotion == nullptr) {
+        results.push_back(replacement.getResult(resultIndex++));
+        continue;
+      }
+      auto tensor = residuals[index];
+      for (auto& slot : promotion->slots) {
+        tensor = qtensor::InsertOp::create(builder, call.getLoc(),
+                                           replacement.getResult(resultIndex++),
+                                           tensor, slot.callerIndex);
+      }
+      results.push_back(tensor);
     }
-    auto tensor = residuals[index];
-    for (auto& slot : promotion->slots) {
-      tensor = qtensor::InsertOp::create(builder, call.getLoc(),
-                                         replacement.getResult(resultIndex++),
-                                         tensor, slot.callerIndex);
-    }
-    results.push_back(tensor);
+    call->replaceAllUsesWith(results);
+    call.erase();
   }
-  call->replaceAllUsesWith(results);
-  call.erase();
 }
 
 namespace {
@@ -227,10 +245,9 @@ protected:
       }
 
       auto calls = getAnalysis<DirectCallInventory>().getCalls(function);
-      if (calls.size() != 1) {
+      if (calls.empty()) {
         continue;
       }
-      auto call = calls.front();
 
       DenseMap<Value, Value> origins;
       if (failed(qco::verifyLinearity(function, origins))) {
@@ -247,7 +264,7 @@ protected:
             (attributes && !attributes.empty())) {
           continue;
         }
-        auto promotion = analyzeArgument(arg, origins);
+        auto promotion = analyzeArgument(arg, origins, calls.size());
         if (promotion &&
             function.getResultAttrs(promotion->resultIndex).empty()) {
           promotions[index] = std::move(promotion);
@@ -255,7 +272,7 @@ protected:
         }
       }
       if (needsPromotion) {
-        promoteArguments(function, call, promotions);
+        promoteArguments(function, calls, promotions);
       }
     }
   }

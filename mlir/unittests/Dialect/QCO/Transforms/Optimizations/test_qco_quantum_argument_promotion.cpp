@@ -12,6 +12,7 @@
 /// Tests for the `quantum-argument-promotion` pass.
 
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
@@ -203,9 +204,7 @@ func.func @main(%a: tensor<2x!qco.qubit>, %flag: i1, %b: tensor<2x!qco.qubit>)
   EXPECT_EQ(getConstantIntValue(second.getIndex()), 1);
 }
 
-// A second extract of the same slot leaves promotion to a later stage that
-// can combine repeated accesses into a single scalar chain.
-TEST_F(QCOQuantumArgumentPromotionTest, skipsRepeatedAccessToOneSlot) {
+TEST_F(QCOQuantumArgumentPromotionTest, promotesRepeatedAccessAtTwoCallSites) {
   auto module = parseModule(R"mlir(
 func.func private @callee(%t: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
   %c0 = arith.constant 0 : index
@@ -220,14 +219,23 @@ func.func private @callee(%t: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
 func.func @main(%t: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
   %r = func.call @callee(%t)
       : (tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit>
-  return %r : tensor<2x!qco.qubit>
+  %s = func.call @callee(%r)
+      : (tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit>
+  return %s : tensor<2x!qco.qubit>
 }
 )mlir");
   ASSERT_TRUE(module);
   ASSERT_TRUE(
       runStage(module.get(), createQuantumArgumentPromotion()).succeeded());
   auto callee = module->lookupSymbol<func::FuncOp>("callee");
-  EXPECT_TRUE(isa<RankedTensorType>(callee.getArgumentTypes()[0]));
+  ASSERT_TRUE(verifyLinearity(*module).succeeded());
+  ASSERT_TRUE(isa<QubitType>(callee.getArgumentTypes()[0]));
+  auto ret = cast<func::ReturnOp>(callee.getBody().front().getTerminator());
+  auto x = ret.getOperand(0).getDefiningOp<XOp>();
+  ASSERT_TRUE(x);
+  auto h = x.getOperand().getDefiningOp<HOp>();
+  ASSERT_TRUE(h);
+  EXPECT_EQ(h.getOperand(), callee.getArgument(0));
 }
 
 } // namespace
