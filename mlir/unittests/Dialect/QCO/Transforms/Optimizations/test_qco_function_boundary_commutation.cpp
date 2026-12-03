@@ -39,16 +39,19 @@ TEST_F(QCOFunctionBoundaryCommutationTest, CancelsAtRepeatedCalls) {
         %x = qco.x %a : !qco.qubit
         %z = qco.z %x : !qco.qubit
         %h = qco.h %z : !qco.qubit
-        return %h : !qco.qubit
+        %y = qco.y %h : !qco.qubit
+        return %y : !qco.qubit
       }
       func.func @g(%a: !qco.qubit) -> !qco.qubit {
         %z = qco.z %a : !qco.qubit
         %x = qco.x %z : !qco.qubit
         %r = func.call @f(%x) : (!qco.qubit) -> !qco.qubit
-        %u = qco.z %r : !qco.qubit
+        %v = qco.y %r : !qco.qubit
+        %u = qco.z %v : !qco.qubit
         %y = qco.x %u : !qco.qubit
         %s = func.call @f(%y) : (!qco.qubit) -> !qco.qubit
-        return %s : !qco.qubit
+        %out = qco.y %s : !qco.qubit
+        return %out : !qco.qubit
       }
     })mlir");
   ASSERT_TRUE(input);
@@ -60,6 +63,7 @@ TEST_F(QCOFunctionBoundaryCommutationTest, CancelsAtRepeatedCalls) {
   ASSERT_TRUE(callee);
   EXPECT_TRUE(llvm::hasSingleElement(callee.getOps<HOp>()));
   input->walk([](XOp) { ADD_FAILURE() << "all X gates should cancel"; });
+  input->walk([](YOp) { ADD_FAILURE() << "all Y gates should cancel"; });
   input->walk([](ZOp) { ADD_FAILURE() << "all Z gates should cancel"; });
 }
 

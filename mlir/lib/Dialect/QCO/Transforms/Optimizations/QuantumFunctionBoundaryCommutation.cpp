@@ -18,11 +18,15 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+
+#include <cstddef>
 
 namespace mlir::qco {
 
@@ -30,14 +34,11 @@ namespace mlir::qco {
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
 
 // A plain self-inverse gate acts on its wire exactly once at this boundary.
-static Operation* boundaryGate(Value value, Block* block) {
+static Operation* boundaryGate(Value value, Block* block, bool producer) {
   if (!value.hasOneUse()) {
     return nullptr;
   }
-  auto* gate = value.getDefiningOp();
-  if (isa<BlockArgument>(value)) {
-    gate = *value.user_begin();
-  }
+  auto* gate = producer ? value.getDefiningOp() : *value.user_begin();
   if (isa_and_nonnull<XOp, YOp, ZOp, HOp>(gate) && gate->getBlock() == block) {
     return gate;
   }
@@ -49,9 +50,38 @@ static void eraseGate(Operation* gate) {
   gate->erase();
 }
 
+// Read each wire again after removing a pair: replacing a return operand
+// can expose the preceding gate on that same wire.
+static bool cancelBoundary(ValueRange wires, Block& entry,
+                           ArrayRef<CallOpInterface> calls, bool atReturn) {
+  bool changed = false;
+  SmallVector<Operation*> matches;
+  for (size_t index = 0; index < wires.size(); ++index) {
+    while (auto* inner = boundaryGate(wires[index], &entry, atReturn)) {
+      matches.clear();
+      for (auto call : calls) {
+        Value wire =
+            atReturn ? call->getResult(index) : call.getArgOperands()[index];
+        auto* outer = boundaryGate(wire, call->getBlock(), !atReturn);
+        if (outer == nullptr || outer->getName() != inner->getName()) {
+          break;
+        }
+        matches.push_back(outer);
+      }
+      if (matches.size() != calls.size()) {
+        break;
+      }
+      eraseGate(inner);
+      for (auto* outer : matches) {
+        eraseGate(outer);
+      }
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 namespace {
-/// Cancels a self-inverse gate in front of a call against the same gate at the
-/// start of the callee.
 struct QuantumFunctionBoundaryCommutation final
     : impl::QuantumFunctionBoundaryCommutationBase<
           QuantumFunctionBoundaryCommutation> {
@@ -68,14 +98,17 @@ protected:
         continue;
       }
       auto& entry = callee.getBody().front();
-      auto arguments = entry.getArguments();
-      auto* first = llvm::find_if(arguments, [&](BlockArgument argument) {
-        return boundaryGate(argument, &entry) != nullptr;
-      });
-      if (first == arguments.end()) {
+      auto ret = dyn_cast<func::ReturnOp>(entry.getTerminator());
+      ValueRange results = ret ? ret.getOperands() : ValueRange{};
+      if (llvm::none_of(entry.getArguments(),
+                        [&](Value wire) {
+                          return boundaryGate(wire, &entry, /*producer=*/false);
+                        }) &&
+          llvm::none_of(results, [&](Value wire) {
+            return boundaryGate(wire, &entry, /*producer=*/true);
+          })) {
         continue;
       }
-
       auto calls =
           getAnalysis<DirectCallInventory<CallOpInterface>>().getCalls(callee);
       if (calls.empty() || llvm::any_of(calls, [&](CallOpInterface call) {
@@ -83,32 +116,9 @@ protected:
           })) {
         continue;
       }
-
-      SmallVector<Operation*> producers;
-      for (auto argument : llvm::make_range(first, arguments.end())) {
-        // Removing a pair can expose another pair on the same wire. Consume
-        // the adjacent chains here, without rescanning the module or calls.
-        while (auto* consumer = boundaryGate(argument, &entry)) {
-          producers.clear();
-          for (auto call : calls) {
-            auto* gate =
-                boundaryGate(call.getArgOperands()[argument.getArgNumber()],
-                             call->getBlock());
-            if (gate == nullptr || gate->getName() != consumer->getName()) {
-              break;
-            }
-            producers.push_back(gate);
-          }
-          if (producers.size() != calls.size()) {
-            break;
-          }
-          changed = true;
-          eraseGate(consumer);
-          for (auto* gate : producers) {
-            eraseGate(gate);
-          }
-        }
-      }
+      changed |= cancelBoundary(entry.getArguments(), entry, calls,
+                                /*atReturn=*/false);
+      changed |= cancelBoundary(results, entry, calls, /*atReturn=*/true);
     }
     if (!changed) {
       markAllAnalysesPreserved();
