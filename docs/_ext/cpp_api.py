@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -268,6 +269,7 @@ def build_doxygen(app: Sphinx) -> None:
     if html_dir.exists():
         shutil.rmtree(html_dir)
     try:
+        include_dir = subprocess.check_output([sys.executable, "-m", "mqt.core", "--include-dir"], text=True).strip()
         write_doxygen_header(doxygen, Path(app.srcdir))
         with urlopen(urljoin(app.config.qdmi_api_tagfile[1], "qdmi.tag"), timeout=30) as response:  # ruff:ignore[suspicious-url-open-usage]
             tagfile.write_bytes(response.read())
@@ -277,6 +279,7 @@ def build_doxygen(app: Sphinx) -> None:
             + f'\nTAGFILES = "{tagfile}={app.config.qdmi_api_tagfile[1]}"\n',
             text=True,
             cwd=app.srcdir,
+            env={**os.environ, "MQT_CORE_DOCS_INCLUDE_DIR": Path(include_dir).as_posix()},
             check=True,
         )
     except (OSError, subprocess.CalledProcessError) as error:

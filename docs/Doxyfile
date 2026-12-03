@@ -10,8 +10,7 @@
 PROJECT_NAME           = "MQT Core"
 PROJECT_BRIEF          = "The Backbone of the Munich Quantum Toolkit (MQT)"
 OUTPUT_DIRECTORY       = _build/doxygen
-STRIP_FROM_PATH        = ../include/mqt-core \
-                         ../src \
+STRIP_FROM_PATH        = "$(MQT_CORE_DOCS_INCLUDE_DIR)" \
                          ..
 TOC_INCLUDE_HEADINGS   = 0
 BUILTIN_STL_SUPPORT    = YES
@@ -27,12 +26,14 @@ GENERATE_DEPRECATEDLIST= NO
 SHOW_USED_FILES        = NO
 WARN_IF_UNDOCUMENTED   = NO
 WARN_NO_PARAMDOC       = YES
-INPUT                  = ../include/mqt-core \
+INPUT                  = "$(MQT_CORE_DOCS_INCLUDE_DIR)" \
                          ../doxygen/mainpage.md \
                          ../doxygen/namespaces.md
 FILE_PATTERNS          = *.hpp *.h *.inc *.md
 RECURSIVE              = YES
 EXCLUDE_SYMBOLS        = std
+# Each device ships the same QDMI constants. Link to their upstream reference.
+EXCLUDE_PATTERNS       = */*_qdmi/constants.h
 IMAGE_PATH             = _static
 USE_MDFILE_AS_MAINPAGE = ../doxygen/mainpage.md
 VERBATIM_HEADERS       = NO
@@ -47,7 +48,8 @@ MATHJAX_VERSION        = MathJax_3
 GENERATE_LATEX         = NO
 LATEX_BIB_STYLE        = plain
 MACRO_EXPANSION        = YES
-INCLUDE_PATH           = ../include/mqt-core
+INCLUDE_PATH           = "$(MQT_CORE_DOCS_INCLUDE_DIR)"
+PREDEFINED             = "__attribute__(x)=" "__declspec(x)=" QDMI_DRIVER_EXPORT=
 
 GENERATE_TAGFILE       = _build/doxygen/mqt-core.tag
 EXTERNAL_GROUPS        = NO

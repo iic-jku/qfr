@@ -241,9 +241,8 @@ def docs(session: nox.Session) -> None:
         "UV_PROJECT_ENVIRONMENT": session.virtualenv.location,
         "MQT_CORE_QDMI_CONFIG_FILE": str(registry.resolve()),
         "MQT_CORE_QDMI_CONFIG_JSON": registry.read_text(encoding="utf-8"),
-        # Let scikit-build-core generate the MLIR reference pages while it
-        # builds the extension used to execute the documentation examples.
-        "SKBUILD_CMAKE_ARGS": "-DBUILD_MQT_CORE_DOCUMENTATION=ON",
+        # Generate the MLIR reference and install the public C++ headers for Doxygen.
+        "BUILD_MQT_CORE_DOCUMENTATION": "ON",
     }
 
     session.run(
