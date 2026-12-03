@@ -853,9 +853,9 @@ def AuxiliaryQubitHoisting
 
         Processing callees first can move scratch through several call levels.
         The total extra call operands are bounded by the original number of
-        calls and scalar allocations. Scratch qubits that the callee allocated
-        at different times are all live at the call boundary. A call inside a
-        loop still allocates inside the loop.
+        calls and scalar allocations. The pass only lifts scratch whose
+        lifetimes already overlap and checks for interference with other
+        allocations. A call inside a loop still allocates inside the loop.
     }];
 
   let dependentDialects = ["::mlir::func::FuncDialect",

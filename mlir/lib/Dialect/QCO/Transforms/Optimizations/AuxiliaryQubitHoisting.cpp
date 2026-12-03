@@ -13,6 +13,7 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h" // IWYU pragma: keep
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "DirectCallUtils.h"
 
@@ -28,6 +29,8 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
+#include "mlir/IR/Visitors.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/SCCIterator.h"
@@ -35,6 +38,7 @@
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstddef>
+#include <iterator>
 #include <utility>
 
 namespace mlir::qco {
@@ -45,6 +49,48 @@ namespace mlir::qco {
 namespace {
 using ScopedQubits = SmallVector<std::pair<AllocOp, SinkOp>>;
 } // namespace
+
+// Hoisting keeps all scratch live for the entire call. Require the original
+// lifetimes to overlap and check that other allocations happen during that
+// overlap, since peak scratch use can only increase at an allocation.
+[[nodiscard]] static bool
+preservesScratchPeak(Block& block,
+                     ArrayRef<std::pair<AllocOp, SinkOp>> scopes) {
+  if (llvm::range_size(block.getOps<AllocOp>()) != scopes.size()) {
+    return false;
+  }
+
+  auto lastAllocation = scopes.back().first;
+  auto firstRelease =
+      llvm::min_element(scopes, [](const auto& a, const auto& b) {
+        return a.second->isBeforeInBlock(b.second);
+      })->second;
+  if (!lastAllocation->isBeforeInBlock(firstRelease)) {
+    return false;
+  }
+
+  const auto mayAllocate = [](Operation& op) {
+    if (isa<AllocOp>(op)) {
+      return false;
+    }
+    return op
+        .walk<WalkOrder::PreOrder>([](Operation* nested) {
+          if (isa<UnitaryOpInterface>(nested)) {
+            return WalkResult::skip();
+          }
+          return isa<AllocOp, qtensor::AllocOp, CallOpInterface>(nested)
+                     ? WalkResult::interrupt()
+                     : WalkResult::advance();
+        })
+        .wasInterrupted();
+  };
+  return llvm::none_of(
+             llvm::make_range(block.begin(), lastAllocation->getIterator()),
+             mayAllocate) &&
+         llvm::none_of(llvm::make_range(std::next(firstRelease->getIterator()),
+                                        block.end()),
+                       mayAllocate);
+}
 
 static LogicalResult hoist(func::FuncOp function, ArrayRef<func::CallOp> calls,
                            ScopedQubits& scopes) {
@@ -151,7 +197,8 @@ protected:
       if (failed(collectScopedQubitReleases(function, scopes))) {
         return signalPassFailure();
       }
-      if (scopes.empty() || scopes.size() > remaining / calls.size()) {
+      if (scopes.empty() || scopes.size() > remaining / calls.size() ||
+          !preservesScratchPeak(function.getBody().front(), scopes)) {
         continue;
       }
       remaining -= scopes.size() * calls.size();

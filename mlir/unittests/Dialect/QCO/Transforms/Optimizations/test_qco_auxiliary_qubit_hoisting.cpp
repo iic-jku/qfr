@@ -231,6 +231,109 @@ func.func private @leaf() {
   EXPECT_EQ(countScratchAllocations(module.get(), "main"), 1U);
 }
 
+TEST_F(QCOAuxiliaryQubitHoistingTest, keepsSequentialScratchInHelper) {
+  auto module = parseModule(R"mlir(
+func.func private @leaf() -> i1 {
+  %q = qco.alloc : !qco.qubit
+  %x = qco.x %q : !qco.qubit
+  %out, %first = qco.measure %x : !qco.qubit
+  qco.sink %out : !qco.qubit
+  return %first : i1
+}
+func.func private @helper() -> (i1, i1) {
+  %first = func.call @leaf() : () -> i1
+  %fresh = qco.alloc : !qco.qubit
+  %out, %bit = qco.measure %fresh : !qco.qubit
+  qco.sink %out : !qco.qubit
+  return %first, %bit : i1, i1
+}
+func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+  %first, %bit = func.call @helper() : () -> (i1, i1)
+  return %first, %bit : i1, i1
+}
+)mlir");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(
+      runStage(module.get(), createAuxiliaryQubitHoisting()).succeeded());
+  ASSERT_TRUE(verifyLinearity(*module).succeeded());
+  EXPECT_EQ(countScratchAllocations(module.get(), "leaf"), 0U);
+  EXPECT_EQ(countScratchAllocations(module.get(), "helper"), 2U);
+  EXPECT_EQ(countScratchAllocations(module.get(), "main"), 0U);
+}
+
+TEST_F(QCOAuxiliaryQubitHoistingTest, hoistsOverlappingScratch) {
+  auto module = parseModule(R"mlir(
+func.func private @helper() {
+  %a = qco.alloc : !qco.qubit
+  %b = qco.alloc : !qco.qubit
+  %size = arith.constant 2 : index
+  %register = qtensor.alloc(%size) : tensor<2x!qco.qubit>
+  qco.sink %a : !qco.qubit
+  qtensor.dealloc %register : tensor<2x!qco.qubit>
+  qco.sink %b : !qco.qubit
+  return
+}
+func.func @main() attributes {mqt.entry_point} {
+  func.call @helper() : () -> ()
+  return
+}
+)mlir");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(
+      runStage(module.get(), createAuxiliaryQubitHoisting()).succeeded());
+  ASSERT_TRUE(verifyLinearity(*module).succeeded());
+  EXPECT_EQ(countScratchAllocations(module.get(), "helper"), 0U);
+  EXPECT_EQ(countScratchAllocations(module.get(), "main"), 2U);
+}
+
+TEST_F(QCOAuxiliaryQubitHoistingTest, avoidsInterferenceWithNestedScratch) {
+  context.loadDialect<scf::SCFDialect>();
+  auto module = parseModule(R"mlir(
+func.func private @helper(%condition: i1) {
+  %q = qco.alloc : !qco.qubit
+  qco.sink %q : !qco.qubit
+  scf.if %condition {
+    %other = qco.alloc : !qco.qubit
+    qco.sink %other : !qco.qubit
+  }
+  return
+}
+func.func @main(%condition: i1) attributes {mqt.entry_point} {
+  func.call @helper(%condition) : (i1) -> ()
+  return
+}
+)mlir");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(
+      runStage(module.get(), createAuxiliaryQubitHoisting()).succeeded());
+  ASSERT_TRUE(verifyLinearity(*module).succeeded());
+  EXPECT_EQ(countScratchAllocations(module.get(), "helper"), 2U);
+  EXPECT_EQ(countScratchAllocations(module.get(), "main"), 0U);
+}
+
+TEST_F(QCOAuxiliaryQubitHoistingTest, avoidsInterferenceWithTensorScratch) {
+  auto module = parseModule(R"mlir(
+func.func private @helper() {
+  %q = qco.alloc : !qco.qubit
+  qco.sink %q : !qco.qubit
+  %size = arith.constant 2 : index
+  %register = qtensor.alloc(%size) : tensor<2x!qco.qubit>
+  qtensor.dealloc %register : tensor<2x!qco.qubit>
+  return
+}
+func.func @main() attributes {mqt.entry_point} {
+  func.call @helper() : () -> ()
+  return
+}
+)mlir");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(
+      runStage(module.get(), createAuxiliaryQubitHoisting()).succeeded());
+  ASSERT_TRUE(verifyLinearity(*module).succeeded());
+  EXPECT_EQ(countScratchAllocations(module.get(), "helper"), 1U);
+  EXPECT_EQ(countScratchAllocations(module.get(), "main"), 0U);
+}
+
 TEST_F(QCOAuxiliaryQubitHoistingTest, skipsFunctionWithoutReturn) {
   context.loadDialect<ub::UBDialect>();
   auto module = parseModule(R"mlir(
