@@ -34,7 +34,6 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <utility>
 
 template <class T> static T unwrap(llvm::Expected<T> value) {
@@ -65,36 +64,10 @@ static std::optional<QDMI_Program_Format> selectFormat(llvm::StringRef format) {
   return selected;
 }
 
-static void collect(const qdmi::Job& job, size_t jobProgram,
-                    const mlir::CompiledProgram& program, size_t width,
-                    size_t output, size_t shots, void* context,
-                    MqtCudaqQdmiReceiver receive) {
-  auto result = mqt::runtime::readout(job, width, shots, jobProgram,
-                                      program.resultLayout(), true);
-  if (result.order.empty() || result.outcomes.size() == 1) {
-    const auto kind =
-        result.order.empty() ? MqtCudaqQdmiHistogram : MqtCudaqQdmiShot;
-    for (const auto& [bits, count] : result.outcomes) {
-      receive(context, kind, output, {.data = bits.data(), .size = bits.size()},
-              count);
-    }
-  } else {
-    for (size_t first = 0; first < result.order.size();) {
-      const auto index = result.order[first];
-      size_t end = first + 1;
-      while (end < result.order.size() && result.order[end] == index) {
-        ++end;
-      }
-      const auto& bits = result.outcomes[index].first;
-      receive(context, MqtCudaqQdmiShot, output,
-              {.data = bits.data(), .size = bits.size()}, end - first);
-      first = end;
-    }
-  }
-}
-
-static void execute(const MqtCudaqQdmiRequest& request, void* context,
-                    MqtCudaqQdmiReceiver receive) {
+MQT_CUDAQ_QDMI_EXPORT void
+mqtCudaqQdmiExecuteV1(const MqtCudaqQdmiRequest* input, void* context,
+                      MqtCudaqQdmiReceiver receive) try {
+  const auto& request = *input;
   const auto selected = selectFormat(request.format);
   auto device = unwrap(qdmi::builtin_driver::openDevice(request.device));
   auto target = unwrap(mlir::targetEnvironmentFromDevice(device, selected));
@@ -171,24 +144,32 @@ static void execute(const MqtCudaqQdmiRequest& request, void* context,
     }
     for (size_t j = 0; j < programsPerJob; ++j, ++output) {
       const auto& program = compiled[output];
-      collect(job, j, program, *program.resultWidth(), output, request.shots,
-              context, receive);
+      const auto result =
+          mqt::runtime::readout(job, *program.resultWidth(), request.shots, j,
+                                program.resultLayout(), true);
+      const MqtCudaqQdmiReadout readout{
+          .outcomes = &result,
+          .outcomeCount = result.outcomes.size(),
+          .getOutcome =
+              [](const void* outcomes, size_t index) {
+                const auto& [bits, count] =
+                    static_cast<const mqt::runtime::Readout*>(outcomes)
+                        ->outcomes[index];
+                return MqtCudaqQdmiOutcome{
+                    .bits = bits.c_str(),
+                    .count = count,
+                };
+              },
+          .order = result.order.data(),
+          .orderSize = result.order.size(),
+      };
+      if (receive(context, output, &readout, nullptr) == 0) {
+        return;
+      }
     }
   }
-}
-
-MQT_CUDAQ_QDMI_EXPORT void
-mqtCudaqQdmiExecute(const MqtCudaqQdmiRequest* request, void* context,
-                    MqtCudaqQdmiReceiver receive) {
-  const auto report = [&](std::string_view message) {
-    receive(context, MqtCudaqQdmiError, 0,
-            {.data = message.data(), .size = message.size()}, 0);
-  };
-  try {
-    execute(*request, context, receive);
-  } catch (const std::exception& error) {
-    report(error.what());
-  } catch (...) {
-    report("Unknown MQT Core execution error.");
-  }
+} catch (const std::exception& error) {
+  receive(context, 0, nullptr, error.what());
+} catch (...) {
+  receive(context, 0, nullptr, "Unknown MQT Core execution error.");
 }

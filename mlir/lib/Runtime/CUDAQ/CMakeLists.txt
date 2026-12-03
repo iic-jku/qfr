@@ -21,10 +21,10 @@ target_include_directories(cudaq-mqt-qdmi-private PRIVATE "${CMAKE_CURRENT_BINAR
 # CUDA-Q and MQT Core link different LLVM SDKs. The linker export list also
 # localizes symbols from static libraries, which source visibility cannot do.
 if(APPLE)
-  target_link_options(cudaq-mqt-qdmi-private PRIVATE "LINKER:-exported_symbol,_mqtCudaqQdmiExecute")
+  target_link_options(cudaq-mqt-qdmi-private PRIVATE "LINKER:-exported_symbol,_mqtCudaqQdmiExecuteV1")
 else()
   set(exports "${CMAKE_CURRENT_BINARY_DIR}/cudaq-mqt-qdmi-private.map")
-  file(CONFIGURE OUTPUT "${exports}" CONTENT "{ global: mqtCudaqQdmiExecute; local: *; };\n" @ONLY)
+  file(CONFIGURE OUTPUT "${exports}" CONTENT "{ global: mqtCudaqQdmiExecuteV1; local: *; };\n" @ONLY)
   target_link_options(
     cudaq-mqt-qdmi-private
     PRIVATE "LINKER:--version-script=${exports}" "LINKER:-z,defs")

@@ -12,46 +12,49 @@
 
 #ifdef __cplusplus
 #include <cstddef>
-#include <cstdint>
 
 extern "C" {
 #else
 #include <stddef.h>
-#include <stdint.h>
 #endif
-
-/// Fixed-width event kinds shared with C.
-// NOLINTNEXTLINE(cppcoreguidelines-use-enum-class)
-enum {
-  MqtCudaqQdmiShot,
-  MqtCudaqQdmiHistogram,
-  MqtCudaqQdmiError,
-};
 
 typedef struct {
   const char* data;
   size_t size;
-} MqtCudaqQdmiText;
+} MqtCudaqQdmiBuffer;
 
 typedef struct {
   const char* device;
   const char* format;
   const char* custom[5];
-  const MqtCudaqQdmiText* programs;
+  const MqtCudaqQdmiBuffer* programs;
   size_t programCount;
   size_t shots;
 } MqtCudaqQdmiRequest;
 
-/// A borrowed result row or error message. Shot events repeat the row count
-/// times in sequence. The receiver must return normally.
-typedef void (*MqtCudaqQdmiReceiver)(void* context, uint8_t kind,
-                                     size_t programIndex, MqtCudaqQdmiText text,
-                                     size_t count);
+typedef struct {
+  const char* bits;
+  size_t count;
+} MqtCudaqQdmiOutcome;
 
-/// Execute specialized generic Quake MLIR text. Inputs are borrowed for this
-/// call. The receiver runs synchronously and may copy the results it retains.
-void mqtCudaqQdmiExecute(const MqtCudaqQdmiRequest* request, void* context,
-                         MqtCudaqQdmiReceiver receive);
+typedef struct {
+  const void* outcomes;
+  size_t outcomeCount;
+  MqtCudaqQdmiOutcome (*getOutcome)(const void* outcomes, size_t index);
+  const size_t* order;
+  size_t orderSize;
+} MqtCudaqQdmiReadout;
+
+/// Borrowed logical counts and optional ordered outcome indices for a program,
+/// or an error when readout is null. The receiver returns zero to stop.
+typedef int (*MqtCudaqQdmiReceiver)(void* context, size_t programIndex,
+                                    const MqtCudaqQdmiReadout* readout,
+                                    const char* error);
+
+/// Execute specialized Quake MLIR. Inputs are borrowed for the call.
+/// The synchronous receiver may copy any results it retains.
+void mqtCudaqQdmiExecuteV1(const MqtCudaqQdmiRequest* input, void* context,
+                           MqtCudaqQdmiReceiver receive);
 #ifdef __cplusplus
 }
 #endif
