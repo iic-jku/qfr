@@ -44,14 +44,33 @@ using Context = SmallVector<std::pair<unsigned, State>>;
 } // namespace
 
 static State knownState(Value qubit) {
-  if (isa_and_nonnull<AllocOp, ResetOp>(qubit.getDefiningOp())) {
-    return State::Zero;
+  bool plus = false;
+  while (auto h = qubit.getDefiningOp<HOp>()) {
+    plus = !plus;
+    qubit = h.getOperand();
   }
-  if (auto h = qubit.getDefiningOp<HOp>();
-      h && isa_and_nonnull<AllocOp, ResetOp>(h.getOperand().getDefiningOp())) {
-    return State::Plus;
+  if (isa_and_nonnull<AllocOp, ResetOp>(qubit.getDefiningOp())) {
+    return plus ? State::Plus : State::Zero;
   }
   return State::Unknown;
+}
+
+// A Hadamard exchanges the two known states. Keep the gate and follow its wire.
+static bool followHadamards(Value& wire) {
+  bool swapped = false;
+  while (wire.hasOneUse()) {
+    auto h = dyn_cast<HOp>(*wire.user_begin());
+    if (!h) {
+      break;
+    }
+    swapped = !swapped;
+    wire = h.getResult();
+  }
+  return swapped;
+}
+
+static State swapBasis(State known) {
+  return known == State::Zero ? State::Plus : State::Zero;
 }
 
 static State getRedundantState(Value qubit,
@@ -87,8 +106,14 @@ static void simplifyBody(func::FuncOp function, const Context& context,
                          IRRewriter& rewriter) {
   DenseMap<Operation*, bool> speculatable;
   for (auto [argument, state] : context) {
-    auto qubit = function.getArgument(argument);
-    while (getRedundantState(qubit, speculatable) == state) {
+    Value qubit = function.getArgument(argument);
+    for (;;) {
+      if (followHadamards(qubit)) {
+        state = swapBasis(state);
+      }
+      if (getRedundantState(qubit, speculatable) != state) {
+        break;
+      }
       auto* gate = *qubit.user_begin();
       if (auto reset = dyn_cast<ResetOp>(gate)) {
         rewriter.replaceOp(reset, reset.getQubitIn());
@@ -141,9 +166,11 @@ protected:
       Context candidates;
       DenseMap<Operation*, bool> speculatable;
       for (auto [index, argument] : llvm::enumerate(callee.getArguments())) {
-        auto state = getRedundantState(argument, speculatable);
+        Value wire = argument;
+        const bool swapped = followHadamards(wire);
+        auto state = getRedundantState(wire, speculatable);
         if (state != State::Unknown) {
-          candidates.emplace_back(index, state);
+          candidates.emplace_back(index, swapped ? swapBasis(state) : state);
         }
       }
       if (candidates.empty()) {

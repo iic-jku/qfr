@@ -179,14 +179,15 @@ TEST_F(QCOContextSensitiveSpecializationTest, SpecializesForwardUnitaryCall) {
   auto parsed = parseModule(R"mlir(
     func.func private @gate(%q : !qco.qubit) -> !qco.qubit
         attributes {mqt.unitary} {
-      %z = qco.z %q : !qco.qubit
-      %h = qco.h %z : !qco.qubit
-      return %h : !qco.qubit
+      %h = qco.h %q : !qco.qubit
+      %z = qco.z %h : !qco.qubit
+      return %z : !qco.qubit
     }
     func.func @main() attributes {mqt.entry_point} {
       %a = qco.alloc : !qco.qubit
       %b = qco.alloc : !qco.qubit
-      %f = qco.call @gate(%a) : (!qco.qubit) -> !qco.qubit
+      %plus = qco.h %a : !qco.qubit
+      %f = qco.call @gate(%plus) : (!qco.qubit) -> !qco.qubit
       %i = qco.inv (%arg = %b) {
         %r = qco.call @gate(%arg) : (!qco.qubit) -> !qco.qubit
         qco.yield %r : !qco.qubit

@@ -794,12 +794,12 @@ def ContextSensitiveSpecialization
   let summary = "Elide gates using qubit states known at call sites";
   let description = [{
     An ordinary or unitary direct call can specialize its callee when an
-    argument comes from an allocation, a reset, or a Hadamard on a fresh or
-    reset qubit. Calls inside quantum modifiers are excluded. The copy
-    omits leading gates that preserve the known state exactly. Calls with
-    matching opportunities share a private copy. At most two copies of each
-    callee are made per pass invocation. Run symbol-dce to erase unused
-    private functions.
+    argument comes from an allocation or a reset. Hadamards exchange the
+    known zero and plus states on either side of the call. Calls inside quantum
+    modifiers are excluded. The copy omits gates that preserve the known state
+    exactly. Calls with matching opportunities share a private copy. At most
+    two copies of each callee are made per pass invocation. Run symbol-dce
+    to erase unused private functions.
   }];
 }
 
