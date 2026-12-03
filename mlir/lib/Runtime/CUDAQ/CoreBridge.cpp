@@ -15,7 +15,6 @@
 #include "qdmi/QDMI.hpp"
 #include "qdmi/common/Common.hpp"
 
-#include "CoreBridgeExport.h"
 #include "QDMIContext.h"
 #include "QDMIReadout.h"
 
@@ -64,9 +63,8 @@ static std::optional<QDMI_Program_Format> selectFormat(llvm::StringRef format) {
   return selected;
 }
 
-MQT_CUDAQ_QDMI_EXPORT void
-mqtCudaqQdmiExecuteV1(const MqtCudaqQdmiRequest* input, void* context,
-                      MqtCudaqQdmiReceiver receive) try {
+void mqtCudaqQdmiExecuteV1(const MqtCudaqQdmiRequest* input, void* context,
+                           MqtCudaqQdmiReceiver receive) try {
   const auto& request = *input;
   const auto selected = selectFormat(request.format);
   auto device = unwrap(qdmi::builtin_driver::openDevice(request.device));

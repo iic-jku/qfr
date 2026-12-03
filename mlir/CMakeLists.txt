@@ -71,6 +71,9 @@ add_dependencies(
   MLIROpenQASMTransformsIncGen)
 add_subdirectory(lib)
 add_subdirectory(tools)
+if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_subdirectory(lib/Runtime/CUDAQ)
+endif()
 
 # add test code
 if(BUILD_MQT_CORE_TESTS)
