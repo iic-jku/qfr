@@ -424,12 +424,15 @@ TEST_F(QCTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
 TEST_F(QCTest, BuilderReleasesHelperFunctionAllocations) {
   QCProgramBuilder builder(context.get());
   builder.initialize();
+  const auto outer = builder.allocQubit();
   auto helper = builder.createFunction("scratch", {}, [&](ValueRange) {
+    builder.dealloc(builder.allocQubit());
     builder.h(builder.allocQubit());
     builder.allocQubitRegister(2);
     return SmallVector<Value>{};
   });
   builder.call(helper, {});
+  builder.dealloc(outer);
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(moduleOp);
   // Verification proves every helper allocation is released in its block.
@@ -511,6 +514,20 @@ TEST_F(QCTest, BuilderRejectsDynamicAllocationOutsideFunctionEntryBlocks) {
         builder.scfIf(true, [&] { builder.allocQubitRegisterStorage(1); });
       },
       "Dynamic qubit allocation requires the entry block");
+}
+
+TEST_F(QCTest, BuilderRejectsFreeingEntryQubitsFromHelpers) {
+  EXPECT_DEATH(
+      {
+        QCProgramBuilder builder(context.get());
+        builder.initialize();
+        const auto qubit = builder.allocQubit();
+        builder.createFunction("helper", {}, [&](ValueRange) {
+          builder.dealloc(qubit);
+          return SmallVector<Value>{};
+        });
+      },
+      "Invalid qubit deallocation");
 }
 
 TEST_F(QCTest, BuilderRejectsOutOfBoundsClassicalRegisterIndices) {

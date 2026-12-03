@@ -23,8 +23,6 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/DenseSet.h"
-#include "llvm/ADT/SetVector.h"
 
 #include <cstdint>
 #include <string>
@@ -1360,19 +1358,15 @@ private:
 
   OwningOpRef<ModuleOp> moduleOp_;
 
-  // Keep the original order when deallocating the remaining qubits.
-  struct {
-    SmallVector<Value> order;
-    DenseSet<Value> live;
-  } allocatedQubits;
+  struct FunctionAllocations {
+    // Keep ordered slots so removing one qubit never shifts later allocations.
+    SmallVector<Value> qubits;
+    DenseMap<Value, size_t> liveQubits{};
+    SmallVector<Value> registers;
+    DenseMap<uint64_t, Value> staticQubits{};
+  } allocations;
 
-  void deallocateRemainingQubits();
-
-  /// Track allocated memrefs for automatic deallocation
-  SetVector<Value> allocatedQregs;
-
-  /// Reuse each statically addressed qubit.
-  DenseMap<uint64_t, Value> staticQubits;
+  void releaseFunctionAllocations();
 
   /// Check if the builder has been finalized
   void checkFinalized() const;

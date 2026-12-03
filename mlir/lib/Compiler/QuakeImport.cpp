@@ -11,6 +11,7 @@
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
+#include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 
 #include "Diagnostics.h"
@@ -113,6 +114,11 @@ public:
         builder_.storeClassicalBit(site.measurement, result, column++);
       }
     }
+    for (const auto& site : sites_) {
+      if (site.qubit) {
+        qc::DeallocOp::create(builder_, site.qubit);
+      }
+    }
     return builder_.finalize({result});
   }
 
@@ -161,9 +167,10 @@ private:
       if (auto count = width(op.getResult(0).getType())) {
         MutableArrayRef refs(referenceStorage_.Allocate<size_t>(*count),
                              *count);
+        sites_.reserve(sites_.size() + *count);
         for (auto& index : refs) {
           index = sites_.size();
-          sites_.push_back({builder_.allocQubit(), {}});
+          sites_.push_back({qc::AllocOp::create(builder_).getResult(), {}});
         }
         references_.try_emplace(op.getResult(0), refs);
         return success();
@@ -231,7 +238,8 @@ private:
         if (!sites_[index].qubit) {
           return op.emitOpError("deallocates a qubit more than once");
         }
-        builder_.dealloc(std::exchange(sites_[index].qubit, Value{}));
+        qc::DeallocOp::create(builder_,
+                              std::exchange(sites_[index].qubit, Value{}));
       }
       hasDeallocated_ = true;
       return success();
