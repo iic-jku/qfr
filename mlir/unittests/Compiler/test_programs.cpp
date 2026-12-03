@@ -1052,7 +1052,8 @@ TEST_F(CompilerPipelineTest, QuantumIPOPreservesCallsAndHoistsScratch) {
   auto program = QCOProgram::fromMLIRString(R"mlir(module {
     func.func private @helper(%a: !qco.qubit, %t: tensor<2x!qco.qubit>, %i: index)
         -> (!qco.qubit, tensor<2x!qco.qubit>) {
-      %a0 = qco.z %a : !qco.qubit
+      %basis = qco.h %a : !qco.qubit
+      %a0 = qco.z %basis : !qco.qubit
       %rest, %b = qtensor.extract %t[%i] : tensor<2x!qco.qubit>
       %b0 = qco.x %b : !qco.qubit
       %back = qtensor.insert %b0 into %rest[%i] : tensor<2x!qco.qubit>
@@ -1063,7 +1064,8 @@ TEST_F(CompilerPipelineTest, QuantumIPOPreservesCallsAndHoistsScratch) {
       return %out, %back : !qco.qubit, tensor<2x!qco.qubit>
     }
     func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
-      %a = qco.alloc : !qco.qubit
+      %zero = qco.alloc : !qco.qubit
+      %a = qco.h %zero : !qco.qubit
       %two = arith.constant 2 : index
       %i = arith.constant 1 : index
       %t = qtensor.alloc(%two) : tensor<2x!qco.qubit>
@@ -1085,6 +1087,7 @@ TEST_F(CompilerPipelineTest, QuantumIPOPreservesCallsAndHoistsScratch) {
   ASSERT_TRUE(succeeded(program->runPassPipeline("quantum-ipo")));
   auto counts = program->operationCounts();
   EXPECT_EQ(counts["func.call"], 1U);
+  EXPECT_EQ(counts["qco.h"], 0U);
   EXPECT_EQ(counts["qco.x"], 1U);
   EXPECT_EQ(counts["qco.z"], 0U);
   auto samples =
