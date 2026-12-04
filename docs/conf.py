@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -22,6 +24,7 @@ from pybtex.style.template import field, href
 if TYPE_CHECKING:
     from pybtex.database import Entry
     from pybtex.richtext import HRef
+    from sphinx.application import Sphinx
 
 sys.path.insert(0, str(Path(__file__).parent / "_ext"))
 
@@ -243,3 +246,24 @@ html_theme_options = {
         },
     ],
 }
+
+
+def check_html_links(app: Sphinx, exception: Exception | None) -> None:
+    """Check links in the finished site, including the published Doxygen pages."""
+    if exception is None and app.builder.name == "html":
+        checker = app.srcdir.parent / "scripts" / "check_docs_links.py"
+        subprocess.run([sys.executable, str(checker), app.outdir], check=True)  # ruff: ignore[subprocess-without-shell-equals-true]
+
+
+def setup(app: Sphinx) -> None:
+    """Prepare executable notebooks and check the final HTML."""
+    # Execute notebooks with the packaged devices, independently of host registry settings.
+    os.environ["MQT_CORE_QDMI_CONFIG_FILE"] = str(app.srcdir / "qdmi" / "packaged-devices.json")
+    os.environ.pop("MQT_CORE_QDMI_CONFIG_JSON", None)
+    os.environ.pop("MQT_CORE_QDMI_MANIFEST_DIRS", None)
+
+    _, example = (app.srcdir.parent / "README.md").read_text(encoding="utf-8").split("```python\n")
+    example_file = app.srcdir / "_build" / "readme_example.py"
+    example_file.parent.mkdir(parents=True, exist_ok=True)
+    example_file.write_text(example.split("\n```", maxsplit=1)[0] + "\n", encoding="utf-8")
+    app.connect("build-finished", check_html_links, priority=900)

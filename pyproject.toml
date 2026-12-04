@@ -218,7 +218,7 @@ version = ">=4.4.1"
 
 [tool.scikit-build.cmake.define]
 BUILD_MQT_CORE_BINDINGS = "ON"
-BUILD_MQT_CORE_DOCUMENTATION = { env = "BUILD_MQT_CORE_DOCUMENTATION", default = "OFF" }
+BUILD_MQT_CORE_DOCUMENTATION = { config-setting = "mqt.docs" }
 BUILD_MQT_CORE_TESTS = "OFF"
 BUILD_MQT_CORE_SHARED_LIBS = "ON"
 CMAKE_UNITY_BUILD = "ON"
@@ -264,7 +264,7 @@ components = [
 ]
 
 [[tool.scikit-build.overrides]]
-if.env.BUILD_MQT_CORE_DOCUMENTATION = true
+if.config-setting."mqt.docs" = true
 inherit.install.components = "append"
 install.components = [ "mqt-core_Development" ]
 
@@ -279,6 +279,10 @@ wheel.py-api = "cp315t"
 if.platform-system = "win32"
 if.env.VSINSTALLDIR = true
 cmake.args = [ "--preset=windows-clang" ]
+
+[tool.scikit-build.config-setting."mqt.docs"]
+type = "bool"
+default = false
 
 
 [tool.uv]
@@ -298,7 +302,6 @@ cache-keys = [
   { file = "mlir/tools/**/*" },
   { file = "vendor/**/*" },
   { file = "json/**/*" },
-  { env = "BUILD_MQT_CORE_DOCUMENTATION" },
   { env = "SKBUILD_CMAKE_ARGS" },
   { env = "SKBUILD_CMAKE_BUILD_TYPE" },
   { env = "CI" },
