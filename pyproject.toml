@@ -218,7 +218,6 @@ version = ">=4.4.1"
 
 [tool.scikit-build.cmake.define]
 BUILD_MQT_CORE_BINDINGS = "ON"
-BUILD_MQT_CORE_DOCUMENTATION = { config-setting = "mqt.docs" }
 BUILD_MQT_CORE_TESTS = "OFF"
 BUILD_MQT_CORE_SHARED_LIBS = "ON"
 CMAKE_UNITY_BUILD = "ON"
@@ -264,11 +263,6 @@ components = [
 ]
 
 [[tool.scikit-build.overrides]]
-if.config-setting."mqt.docs" = true
-inherit.install.components = "append"
-install.components = [ "mqt-core_Development" ]
-
-[[tool.scikit-build.overrides]]
 if.python-version = ">=3.15"
 if.abi-flags = "t"
 wheel.py-api = "cp315t"
@@ -279,10 +273,6 @@ wheel.py-api = "cp315t"
 if.platform-system = "win32"
 if.env.VSINSTALLDIR = true
 cmake.args = [ "--preset=windows-clang" ]
-
-[tool.scikit-build.config-setting."mqt.docs"]
-type = "bool"
-default = false
 
 
 [tool.uv]

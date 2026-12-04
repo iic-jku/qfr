@@ -221,7 +221,13 @@ def docs(session: nox.Session) -> None:
     mqt.nox.docs(
         session,
         build_isolation=False,
-        install_args=["--config-settings-package", "mqt-core:mqt.docs=true", "--reinstall-package", "mqt-core"],
+        install_args=[
+            "--config-settings-package",
+            "mqt-core:install.targets=mqt-core-install-docs",
+            # A cached wheel skips the build that generates the MLIR reference pages.
+            "--reinstall-package",
+            "mqt-core",
+        ],
         sphinx_args=["-E", "-W", "-d", "docs/_build/doctrees"],
     )
 
