@@ -151,21 +151,6 @@ if(PROJECT_IS_TOP_LEVEL)
       ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CleanMLIRDocs.cmake
     COMMENT "Copying and cleaning up generated MLIR documentation"
     VERBATIM)
-  if(SKBUILD)
-    # Stage the public C++ headers alongside the ordinary wheel components for Doxygen.
-    add_custom_target(
-      mqt-core-install-docs
-      COMMAND
-        ${CMAKE_COMMAND}
-        --install
-        .
-        --config
-        "$<CONFIG>"
-        --component
-        mqt-core_Development
-      DEPENDS mlir-doc
-      VERBATIM)
-  endif()
 endif()
 if(BUILD_MQT_CORE_DOCUMENTATION)
   if(PROJECT_IS_TOP_LEVEL)

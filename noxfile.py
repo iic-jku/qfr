@@ -223,7 +223,9 @@ def docs(session: nox.Session) -> None:
         build_isolation=False,
         install_args=[
             "--config-settings-package",
-            "mqt-core:install.targets=mqt-core-install-docs",
+            "mqt-core:install.targets=mlir-doc",
+            "--config-settings-package",
+            "mqt-core:install.components=mqt-core_Runtime;mqt-core_Python;mqt-core_Development;qdmi_Development",
             # A cached wheel skips the build that generates the MLIR reference pages.
             "--reinstall-package",
             "mqt-core",
