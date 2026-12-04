@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -50,6 +49,7 @@ templates_path = ["_templates"]
 extensions = [
     "autoapi.extension",
     "cpp_api",
+    "html_links",
     "myst_nb",
     "sphinx_copybutton",
     "sphinx_design",
@@ -248,15 +248,8 @@ html_theme_options = {
 }
 
 
-def check_html_links(app: Sphinx, exception: Exception | None) -> None:
-    """Check links in the finished site, including the published Doxygen pages."""
-    if exception is None and app.builder.name == "html":
-        checker = app.srcdir.parent / "scripts" / "check_docs_links.py"
-        subprocess.run([sys.executable, str(checker), app.outdir], check=True)  # ruff: ignore[subprocess-without-shell-equals-true]
-
-
 def setup(app: Sphinx) -> None:
-    """Prepare executable notebooks and check the final HTML."""
+    """Prepare executable notebooks."""
     # Execute notebooks with the packaged devices, independently of host registry settings.
     os.environ["MQT_CORE_QDMI_CONFIG_FILE"] = str(app.srcdir / "qdmi" / "packaged-devices.json")
     os.environ.pop("MQT_CORE_QDMI_CONFIG_JSON", None)
@@ -266,4 +259,3 @@ def setup(app: Sphinx) -> None:
     example_file = app.srcdir / "_build" / "readme_example.py"
     example_file.parent.mkdir(parents=True, exist_ok=True)
     example_file.write_text(example.split("\n```", maxsplit=1)[0] + "\n", encoding="utf-8")
-    app.connect("build-finished", check_html_links, priority=900)
