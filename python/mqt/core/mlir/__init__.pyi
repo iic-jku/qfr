@@ -931,11 +931,20 @@ class QCProgram(Program):
 
     @staticmethod
     def from_quake(source: str | bytes) -> QCProgram:
-        """Import specialized Quake MLIR before measurement combining.
+        """Import a specialized CUDA-Q kernel as a QC program.
 
-        Pass generic MLIR assembly as a string or UTF-8 bytes. For bytecode, use MLIR
-        bytecode version 4 when writing a CUDA-Q module so the importer can read its
-        operation attributes.
+        The kernel must have one straight-line entry point with statically sized qubit
+        allocations and terminal measurements. The result register contains the
+        measured qubits in allocation order. Importing the program does not require
+        CUDA-Q to be installed.
+
+        Args:
+            source: Generic Quake MLIR assembly as text or UTF-8 bytes, or MLIR
+                bytecode. Write CUDA-Q bytecode with ``desired_version=4`` to include
+                the operation attributes needed for import.
+
+        Returns:
+            The QC program, ready for compilation or conversion to another format.
         """
 
     @staticmethod

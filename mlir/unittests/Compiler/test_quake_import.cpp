@@ -74,8 +74,38 @@ module {
   auto combined = mlir::QCProgram::fromQuakeString(source, context);
   ASSERT_FALSE(static_cast<bool>(combined));
   EXPECT_NE(llvm::toString(combined.takeError())
-                .find("requires uncombined CUDA-Q terminal measurements"),
+                .find("expected one nonempty output_names map"),
             std::string::npos);
+}
+
+TEST(QuakeImport, ProjectsCombinedMeasurementInAllocationOrder) {
+  expectQuakeShots(R"mlir(
+module {
+  func.func @kernel() attributes {"cudaq-entrypoint", output_names = "[[[0,[2,\222\22]],[1,[0,\220\22]]]]"} {
+    %q = "quake.alloca"() : () -> !quake.veq<3>
+    %a = "quake.extract_ref"(%q) <{rawIndex = 0 : i64}> : (!quake.veq<3>) -> !quake.ref
+    "quake.x"(%a) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+    %m = "quake.mz"(%q) : (!quake.veq<3>) -> !cc.sequence<!cc.measure_handle>
+    return
+  }
+}
+)mlir",
+                   "10");
+}
+
+TEST(QuakeImport, MeasuresPositiveYEigenstate) {
+  expectQuakeShots(R"mlir(
+module {
+  func.func @kernel() attributes {"cudaq-entrypoint"} {
+    %q = "quake.alloca"() : () -> !quake.ref
+    "quake.h"(%q) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+    "quake.s"(%q) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+    %m = "quake.my"(%q) : (!quake.ref) -> !cc.measure_handle
+    return
+  }
+}
+)mlir",
+                   "0");
 }
 
 TEST(QuakeImport, PreservesControlledPhaseWithNegativePredicate) {

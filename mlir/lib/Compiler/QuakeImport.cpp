@@ -34,6 +34,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Allocator.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
 
@@ -105,6 +106,11 @@ public:
     if (measurementCount_ == 0) {
       return entry.emitOpError("requires at least one terminal measurement");
     }
+    if (auto names = entry->getAttr("output_names")) {
+      if (failed(selectCombinedOutputs(entry, dyn_cast<StringAttr>(names)))) {
+        return failure();
+      }
+    }
     auto result =
         builder_.allocClassicalBitRegister(measurementCount_, "result");
     // CUDA-Q's global result orders selected sites by allocation, not by mz.
@@ -130,6 +136,46 @@ private:
     Value qubit;
     Value measurement;
   };
+
+  // combine-measurements widens mz to the whole register and records the
+  // original [result, [qubit, name]] pairs in a single JSON output map.
+  LogicalResult selectCombinedOutputs(func::FuncOp entry, StringAttr names) {
+    auto json = llvm::json::parse(names ? names.getValue() : StringRef{});
+    if (!json) {
+      return entry.emitOpError("invalid output_names: ")
+             << llvm::toString(json.takeError());
+    }
+    const auto* maps = json->getAsArray();
+    const auto* outputs = maps != nullptr && maps->size() == 1
+                              ? maps->front().getAsArray()
+                              : nullptr;
+    if (outputs == nullptr || outputs->empty()) {
+      return entry.emitOpError("expected one nonempty output_names map");
+    }
+    llvm::SmallDenseSet<size_t> selected;
+    for (auto [ordinal, item] : llvm::enumerate(*outputs)) {
+      const auto* pair = item.getAsArray();
+      const auto* info = pair != nullptr && pair->size() == 2
+                             ? (*pair)[1].getAsArray()
+                             : nullptr;
+      auto index = info != nullptr && info->size() == 2
+                       ? info->front().getAsUINT64()
+                       : std::nullopt;
+      if (!index || *index >= sites_.size() || !sites_[*index].measurement ||
+          !selected.insert(*index).second ||
+          pair->front().getAsUINT64() != ordinal || !(*info)[1].getAsString()) {
+        return entry.emitOpError(
+            "invalid combined measurement in output_names");
+      }
+    }
+    for (auto [i, site] : llvm::enumerate(sites_)) {
+      if (!selected.contains(i)) {
+        site.measurement = {};
+      }
+    }
+    measurementCount_ = static_cast<int64_t>(outputs->size());
+    return success();
+  }
 
   FailureOr<ArrayRef<size_t>> sites(Operation& op, ValueRange values,
                                     Indices& combined) {
@@ -339,26 +385,26 @@ private:
         openControls.push_back(qubit);
       }
     }
-    const auto emit = [&](ValueRange targetsToEmit) {
-      builder_.withGateModifiers(
-          controlValues, targetsToEmit, openControls,
-          static_cast<bool>(adjoint), [&](ValueRange qubits) {
-            std::ignore = qc::emitStandardGate(builder_, builder_.getLoc(),
-                                               gate->gate, parameters, qubits);
-          });
-    };
-    if (broadcast) {
-      // Direct QC-to-QIR conversion expects a single gate per control region.
-      for (const auto index : *targets) {
-        emit(sites_[index].qubit);
-      }
-    } else if (phase) {
-      // Quake attaches global phase to a reference. QC does not need it.
-      emit({});
-    } else {
-      emit(llvm::map_to_vector(
-          *targets, [&](size_t index) { return sites_[index].qubit; }));
+    // Quake phase is exp(iθ) times the identity on its target. QC gphase
+    // represents that scalar directly, including inside a control region.
+    SmallVector<Value> targetValues;
+    if (!phase) {
+      targetValues = llvm::map_to_vector(
+          *targets, [&](size_t index) { return sites_[index].qubit; });
     }
+    builder_.withGateModifiers(
+        controlValues, targetValues, openControls, static_cast<bool>(adjoint),
+        [&](ValueRange qubits) {
+          const auto emit = [&](ValueRange operands) {
+            std::ignore = qc::emitStandardGate(
+                builder_, builder_.getLoc(), gate->gate, parameters, operands);
+          };
+          if (broadcast) {
+            llvm::for_each(qubits, [&](Value qubit) { emit(qubit); });
+          } else {
+            emit(qubits);
+          }
+        });
     return success();
   }
 
@@ -401,10 +447,6 @@ importQuake(llvm::SourceMgr& sourceMgr, MLIRContext* targetContext) {
       entry->hasAttr("mapping_reorder_idx")) {
     sourceModule->emitError(
         "expected one specialized, unmapped, void CUDA-Q entry point");
-    return diagnostics.takeError();
-  }
-  if (entry->hasAttr("output_names")) {
-    entry.emitOpError("requires uncombined CUDA-Q terminal measurements");
     return diagnostics.takeError();
   }
   auto converted = QuakeImporter(targetContext).run(entry);

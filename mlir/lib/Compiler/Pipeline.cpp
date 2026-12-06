@@ -85,6 +85,7 @@ namespace mlir {
 
 /// Lower quantum modifiers and convert QC to QIR.
 static void populateQCToQIRPipeline(OpPassManager& pm, QIRProfile profile) {
+  pm.addPass(mqt::createUnrollModifiers());
   pm.addPass(mqt::createLowerQuantumModifiers());
   if (profile == QIRProfile::Adaptive) {
     pm.addPass(mqt::createPromoteClassicalMemory());
