@@ -793,13 +793,24 @@ def ContextSensitiveSpecialization
     : Pass<"quantum-context-sensitive-specialization", "mlir::ModuleOp"> {
   let summary = "Elide gates using qubit states known at call sites";
   let description = [{
-    An ordinary or unitary direct call can specialize its callee when an
-    argument comes from an allocation or a reset. Hadamards exchange the
-    known zero and plus states on either side of the call. Calls inside quantum
-    modifiers are excluded. The copy omits gates that preserve the known state
-    exactly. Calls with matching opportunities share a private copy. At most
-    two copies of each callee are made per pass invocation. Run symbol-dce
-    to erase unused private functions.
+    Suppose a helper applies a Z gate to its first argument. If the caller
+    passes a freshly allocated qubit, Z leaves its state `|0⟩` unchanged.
+    The pass gives that call a private copy of the helper with Z removed.
+    Calls that pass an unknown state can still use the original helper.
+
+    The pass tracks the six eigenstates of the Pauli gates. For example, H
+    takes `|0⟩` to `|+⟩`, and S takes `|+⟩` to `|+i⟩`. A reset establishes
+    `|0⟩` again. The pass also follows qubits inserted into or extracted from
+    a tensor when it can identify the slot's contents. It removes a gate only
+    if the state and its phase agree before and after the gate. A control in
+    `|1⟩` can be dropped. A control in `|0⟩` can skip the whole operation
+    when it is safe to skip the body's classical computations as well.
+
+    Direct function and unitary calls can share a copy when the same argument
+    states permit the same edits. Each invocation creates at most two copies
+    per helper. Calls inside a controlled operation or a power of one can use
+    a copy. An inverse runs the gates in reverse order, and other powers need
+    the helper's action beyond a single forward application.
   }];
 }
 
