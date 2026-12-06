@@ -622,8 +622,8 @@ Expected<Operation::ParameterDomain> Operation::getParameterDomain() const {
         const auto status = api().device_query_operation_property(
             device_, operation_, 0, nullptr, 0, nullptr,
             QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN, size, value, sizeRet);
-        // A 1.4.0 driver or device may reject the new identifier on the size
-        // query.
+        // A 1.4.0 or earlier driver or device may reject the new identifier on
+        // the size query.
         return value == nullptr && status == QDMI_ERROR_INVALIDARGUMENT
                    ? static_cast<int>(QDMI_ERROR_NOTSUPPORTED)
                    : status;

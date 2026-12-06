@@ -619,14 +619,14 @@ requirements.
 
 MQT Core reads `QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN` to determine which
 parameter values a device supports for each operation in the native compiler and
-Qiskit targets. The domain applies to every valid placement. Each alternative
-gives one inclusive range per parameter, in parameter order and in the
-operation's units. A combination of values is valid if every value falls within
-its corresponding range in the same alternative.
+Qiskit targets. The domain applies to every valid placement. For each parameter,
+the device reports an inclusive range in the operation's units. It can report
+several groups of ranges. A combination of values is supported if all its
+parameters fall within the corresponding ranges of a single group.
 
 For example, an RZZ gate that supports angles from 0 to π/2 radians, inclusive,
-reports the bounds `[0, π/2]`. An RX gate that supports only −π/2 and π/2
-radians reports two alternatives, `[−π/2, −π/2]` and `[π/2, π/2]`.
+reports `[0, π/2]`. An RX gate that supports only −π/2 and π/2 radians reports
+`[−π/2, −π/2, π/2, π/2]`, with one pair of equal bounds for each angle.
 
 If a device does not report a parameter domain, MQT Core treats the operation's
 numeric parameters as unrestricted.

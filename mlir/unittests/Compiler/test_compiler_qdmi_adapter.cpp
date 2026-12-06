@@ -2312,7 +2312,7 @@ TEST(CompilerQDMIAdapterTest, SnapshotsOperationParameterDomains) {
   static thread_local QDMI_Operation constrained;
   static thread_local std::vector<double> endpoints;
   static thread_local int domainStatus;
-  domainStatus = QDMI_ERROR_INVALIDARGUMENT; // 1.4.0 device
+  domainStatus = QDMI_ERROR_INVALIDARGUMENT; // 1.4.0 or earlier device
   constrained = operation;
   query = api->device_session_query_operation_property;
   const auto restore = llvm::scope_exit(
