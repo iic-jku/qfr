@@ -21,7 +21,9 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Error.h"
@@ -31,11 +33,26 @@
 
 namespace {
 
-using QCOContextSensitiveSpecializationTest = ::mqt::test::IPOTestBase;
+class QCOContextSensitiveSpecializationTest : public ::mqt::test::IPOTestBase {
+protected:
+  static bool specialize(mlir::ModuleOp moduleOp) {
+    return succeeded(runStage(
+               moduleOp, mlir::qco::createContextSensitiveSpecialization())) &&
+           succeeded(mlir::qco::verifyLinearity(moduleOp));
+  }
+
+  mlir::OwningOpRef<mlir::ModuleOp> parseAndSpecialize(const char* source) {
+    auto parsed = parseModule(source);
+    if (!parsed || !specialize(*parsed)) {
+      return {};
+    }
+    return parsed;
+  }
+};
 
 TEST_F(QCOContextSensitiveSpecializationTest, SharesCopiesForMixedContexts) {
   using namespace mlir;
-  auto parsed = parseModule(R"mlir(
+  auto parsed = parseAndSpecialize(R"mlir(
     func.func private @helper(%a : !qco.qubit, %b : !qco.qubit)
         -> (!qco.qubit, !qco.qubit) {
       %zero = qco.reset %a : !qco.qubit
@@ -53,11 +70,13 @@ TEST_F(QCOContextSensitiveSpecializationTest, SharesCopiesForMixedContexts) {
       %q6 = qco.alloc : !qco.qubit
       %q7 = qco.alloc : !qco.qubit
       %p2 = qco.h %q2 : !qco.qubit
+      %t0 = qco.t %q0 : !qco.qubit
+      %t2 = qco.t %p2 : !qco.qubit
       %p3 = qco.h %q3 : !qco.qubit
       %p7 = qco.h %q7 : !qco.qubit
-      %a:2 = func.call @helper(%q0, %q1) :
+      %a:2 = func.call @helper(%t0, %q1) :
           (!qco.qubit, !qco.qubit) -> (!qco.qubit, !qco.qubit)
-      %b:2 = func.call @helper(%p2, %p3) :
+      %b:2 = func.call @helper(%t2, %p3) :
           (!qco.qubit, !qco.qubit) -> (!qco.qubit, !qco.qubit)
       %c:2 = func.call @helper(%q4, %q5) :
           (!qco.qubit, !qco.qubit) -> (!qco.qubit, !qco.qubit)
@@ -75,9 +94,6 @@ TEST_F(QCOContextSensitiveSpecializationTest, SharesCopiesForMixedContexts) {
     }
   )mlir");
   ASSERT_TRUE(parsed);
-  ASSERT_TRUE(succeeded(
-      runStage(parsed.get(), qco::createContextSensitiveSpecialization())));
-  ASSERT_TRUE(succeeded(qco::verifyLinearity(parsed.get())));
   SmallVector<func::FuncOp> callees;
   parsed->walk([&](func::CallOp call) {
     callees.push_back(parsed->lookupSymbol<func::FuncOp>(call.getCalleeAttr()));
@@ -155,9 +171,7 @@ TEST_F(QCOContextSensitiveSpecializationTest,
   ASSERT_TRUE(succeeded(expected));
   const auto expectedVector = llvm::cantFail(dd::getVector(*expected));
 
-  ASSERT_TRUE(succeeded(
-      runStage(*parsed, qco::createContextSensitiveSpecialization())));
-  ASSERT_TRUE(succeeded(qco::verifyLinearity(*parsed)));
+  ASSERT_TRUE(specialize(*parsed));
   auto call = *entry.getOps<func::CallOp>().begin();
   auto callee = parsed->lookupSymbol<func::FuncOp>(call.getCalleeAttr());
   ASSERT_TRUE(callee);
@@ -177,7 +191,7 @@ TEST_F(QCOContextSensitiveSpecializationTest,
 
 TEST_F(QCOContextSensitiveSpecializationTest, PreservesRZPhaseOnZero) {
   using namespace mlir;
-  auto parsed = parseModule(R"mlir(
+  auto parsed = parseAndSpecialize(R"mlir(
     func.func private @helper(%q : !qco.qubit, %phase : f64)
         -> !qco.qubit {
       %r = qco.rz(%phase) %q : !qco.qubit
@@ -192,15 +206,13 @@ TEST_F(QCOContextSensitiveSpecializationTest, PreservesRZPhaseOnZero) {
     }
   )mlir");
   ASSERT_TRUE(parsed);
-  ASSERT_TRUE(succeeded(
-      runStage(parsed.get(), qco::createContextSensitiveSpecialization())));
   parsed->walk(
       [&](func::CallOp call) { EXPECT_EQ(call.getCallee(), "helper"); });
 }
 
 TEST_F(QCOContextSensitiveSpecializationTest, PreservesEagerControlBody) {
   using namespace mlir;
-  auto parsed = parseModule(R"mlir(
+  auto parsed = parseAndSpecialize(R"mlir(
     func.func private @helper(%control : !qco.qubit, %target : !qco.qubit,
                               %divisor : i64) -> (!qco.qubit, !qco.qubit) {
       %c, %t = qco.ctrl(%control) targets(%arg = %target) {
@@ -227,8 +239,6 @@ TEST_F(QCOContextSensitiveSpecializationTest, PreservesEagerControlBody) {
     }
   )mlir");
   ASSERT_TRUE(parsed);
-  ASSERT_TRUE(succeeded(
-      runStage(parsed.get(), qco::createContextSensitiveSpecialization())));
   auto main = parsed->lookupSymbol<func::FuncOp>("main");
   auto call = main.getOps<func::CallOp>().begin();
   EXPECT_EQ((*call).getCallee(), "helper");
@@ -241,7 +251,7 @@ TEST_F(QCOContextSensitiveSpecializationTest, PreservesEagerControlBody) {
 
 TEST_F(QCOContextSensitiveSpecializationTest, RemovesOnlyKnownOneControls) {
   using namespace mlir;
-  auto parsed = parseModule(R"mlir(
+  auto parsed = parseAndSpecialize(R"mlir(
     func.func private @helper(%a : !qco.qubit, %b : !qco.qubit, %target : !qco.qubit)
         -> (!qco.qubit, !qco.qubit, !qco.qubit) {
       %c:2, %t = qco.ctrl(%a, %b) targets(%arg = %target) {
@@ -265,8 +275,6 @@ TEST_F(QCOContextSensitiveSpecializationTest, RemovesOnlyKnownOneControls) {
     }
   )mlir");
   ASSERT_TRUE(parsed);
-  ASSERT_TRUE(succeeded(
-      runStage(parsed.get(), qco::createContextSensitiveSpecialization())));
   auto call = *mlir::mqt::getEntryPoint(*parsed).getOps<func::CallOp>().begin();
   auto helper = parsed->lookupSymbol<func::FuncOp>(call.getCallee());
   ASSERT_TRUE(helper);
@@ -280,7 +288,7 @@ TEST_F(QCOContextSensitiveSpecializationTest, RemovesOnlyKnownOneControls) {
 
 TEST_F(QCOContextSensitiveSpecializationTest, SpecializesForwardUnitaryCall) {
   using namespace mlir;
-  auto parsed = parseModule(R"mlir(
+  auto parsed = parseAndSpecialize(R"mlir(
     func.func private @gate(%q : !qco.qubit) -> !qco.qubit
         attributes {mqt.unitary} {
       %z = qco.z %q : !qco.qubit
@@ -318,9 +326,6 @@ TEST_F(QCOContextSensitiveSpecializationTest, SpecializesForwardUnitaryCall) {
     }
   )mlir");
   ASSERT_TRUE(parsed);
-  ASSERT_TRUE(succeeded(
-      runStage(parsed.get(), qco::createContextSensitiveSpecialization())));
-  ASSERT_TRUE(succeeded(qco::verifyLinearity(*parsed)));
   auto entry = mlir::mqt::getEntryPoint(*parsed);
   auto directCall = *entry.getOps<qco::CallOp>().begin();
   auto specialized = parsed->lookupSymbol<func::FuncOp>(directCall.getCallee());
@@ -339,7 +344,7 @@ TEST_F(QCOContextSensitiveSpecializationTest, SpecializesForwardUnitaryCall) {
 
 TEST_F(QCOContextSensitiveSpecializationTest, FollowsReinsertedTensorSlots) {
   using namespace mlir;
-  auto parsed = parseModule(R"mlir(
+  auto parsed = parseAndSpecialize(R"mlir(
     func.func private @gate(%q : !qco.qubit) -> !qco.qubit
         attributes {mqt.unitary} {
       %r = qco.z %q : !qco.qubit
@@ -364,9 +369,6 @@ TEST_F(QCOContextSensitiveSpecializationTest, FollowsReinsertedTensorSlots) {
     }
   )mlir");
   ASSERT_TRUE(parsed);
-  ASSERT_TRUE(succeeded(
-      runStage(parsed.get(), qco::createContextSensitiveSpecialization())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(*parsed)));
   auto calls = mlir::mqt::getEntryPoint(*parsed).getOps<qco::CallOp>();
   auto call = calls.begin();
   auto specialized = parsed->lookupSymbol<func::FuncOp>((*call).getCallee());
@@ -378,7 +380,7 @@ TEST_F(QCOContextSensitiveSpecializationTest, FollowsReinsertedTensorSlots) {
 TEST_F(QCOContextSensitiveSpecializationTest,
        FollowsExactDynamicSlotsAndConservativelyHandlesAliases) {
   using namespace mlir;
-  auto parsed = parseModule(R"mlir(
+  auto parsed = parseAndSpecialize(R"mlir(
     func.func private @gate(%q : !qco.qubit) -> !qco.qubit {
       %r = qco.z %q : !qco.qubit
       return %r : !qco.qubit
@@ -406,9 +408,6 @@ TEST_F(QCOContextSensitiveSpecializationTest,
     }
   )mlir");
   ASSERT_TRUE(parsed);
-  ASSERT_TRUE(succeeded(
-      runStage(parsed.get(), qco::createContextSensitiveSpecialization())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(*parsed)));
   auto main = parsed->lookupSymbol<func::FuncOp>("main");
   auto calls = main.getOps<func::CallOp>();
   auto call = calls.begin();
@@ -420,7 +419,7 @@ TEST_F(QCOContextSensitiveSpecializationTest,
 
 TEST_F(QCOContextSensitiveSpecializationTest, KeepsPhysicalSitesUnique) {
   using namespace mlir;
-  auto parsed = parseModule(R"mlir(
+  auto parsed = parseAndSpecialize(R"mlir(
     func.func private @gate(%q : !qco.qubit) -> !qco.qubit {
       %site = qco.static 0 : !qco.qubit
       qco.sink %site : !qco.qubit
@@ -435,14 +434,13 @@ TEST_F(QCOContextSensitiveSpecializationTest, KeepsPhysicalSitesUnique) {
     }
   )mlir");
   ASSERT_TRUE(parsed);
-  ASSERT_TRUE(succeeded(
-      runStage(*parsed, qco::createContextSensitiveSpecialization())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(*parsed)));
+  auto caller = parsed->lookupSymbol<func::FuncOp>("caller");
+  EXPECT_EQ((*caller.getOps<func::CallOp>().begin()).getCallee(), "gate");
 }
 
 TEST_F(QCOContextSensitiveSpecializationTest, HandlesCyclicTensorGraphs) {
   using namespace mlir;
-  auto parsed = parseModule(R"mlir(
+  auto parsed = parseAndSpecialize(R"mlir(
     func.func private @gate(%q : !qco.qubit) -> !qco.qubit {
       %z = qco.z %q : !qco.qubit
       return %z : !qco.qubit
@@ -453,8 +451,6 @@ TEST_F(QCOContextSensitiveSpecializationTest, HandlesCyclicTensorGraphs) {
     %out = func.call @gate(%q) : (!qco.qubit) -> !qco.qubit
   )mlir");
   ASSERT_TRUE(parsed);
-  ASSERT_TRUE(succeeded(
-      runStage(*parsed, qco::createContextSensitiveSpecialization())));
   EXPECT_EQ((*parsed->getOps<func::CallOp>().begin()).getCallee(), "gate");
 }
 

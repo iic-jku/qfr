@@ -23,34 +23,31 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallVector.h"
 
 #include <cstddef>
 #include <cstdint>
 
 namespace mlir::qco {
 
-/// Infer state at a call operand from the caller's unchanged quantum history.
+/// Check whether a caller supplies the input state needed for an edit.
 class CallerQubitStates {
 public:
-  [[nodiscard]] KnownQubitState get(Value qubit) {
+  // Pull the requested final states back through the same gate at once.
+  // Stop as soon as none of them has a tracked predecessor.
+  [[nodiscard]] KnownQubitState match(Value qubit, QubitStateMap needed) {
     using State = KnownQubitState;
-    if (isa_and_nonnull<AllocOp, ResetOp>(qubit.getDefiningOp())) {
-      return State::Zero;
-    }
-    SmallVector<const QubitStateTransition*, 4> transitions;
     while (qubit) {
       auto* defining = qubit.getDefiningOp();
       if (isa_and_nonnull<AllocOp, ResetOp, qtensor::AllocOp>(defining)) {
-        auto state = State::Zero;
-        for (const auto* transition : llvm::reverse(transitions)) {
-          state = transition->forward(state);
-        }
-        return state;
+        auto* it = llvm::find(needed, State::Zero);
+        return it == needed.end() ? State::Unknown
+                                  : static_cast<State>(it - needed.begin());
       }
-      if (const auto* transition = getQubitStateTransition(defining)) {
-        transitions.push_back(transition);
-        // All transitions describe single-qubit gates with the qubit first.
+      if (const auto* gate = getQubitStateTransition(defining)) {
+        needed = compose(needed, gate->inputs);
+        if (needed == QubitStateMap{}) {
+          break;
+        }
         qubit = defining->getOperand(0);
       } else if (auto extract =
                      dyn_cast_or_null<qtensor::ExtractOp>(defining)) {
@@ -102,17 +99,10 @@ private:
       }
     }
 
-    indexSlots(root);
-    return slotSources_.lookup(extract.getResult());
-  }
-
-  // Index each linear tensor chain once. A write through a dynamic index
-  // may change any constant slot, so discard the earlier contents.
-  void indexSlots(Value root) {
+    // Index the complete linear chain once, including subsequent extracts.
     auto fromElements = root.getDefiningOp<qtensor::FromElementsOp>();
-    const bool fresh = root.getDefiningOp<qtensor::AllocOp>() != nullptr;
+    Value fresh = root.getDefiningOp<qtensor::AllocOp>() ? root : Value{};
     llvm::SmallDenseMap<int64_t, Value, 4> slots;
-    bool originalSlotsKnown = true;
     qtensor::InsertOp lastDynamicInsert;
     for (auto tensor = root;;) {
       auto* user = *tensor.user_begin();
@@ -122,36 +112,35 @@ private:
           lastDynamicInsert = {};
         } else {
           slots.clear();
-          originalSlotsKnown = false;
+          fresh = {};
+          fromElements = {};
           lastDynamicInsert = insert;
         }
         tensor = insert.getResult();
         continue;
       }
-      auto extract = dyn_cast<qtensor::ExtractOp>(user);
-      if (!extract) {
+      auto next = dyn_cast<qtensor::ExtractOp>(user);
+      if (!next) {
         break;
       }
       Value source;
-      if (auto index = getConstantIntValue(extract.getIndex())) {
-        if (auto slot = slots.find(*index); slot != slots.end()) {
-          source = slot->second;
-        } else if (originalSlotsKnown) {
-          if (fresh) {
-            source = root;
-          } else if (fromElements) {
-            source = fromElements.getElements()[static_cast<size_t>(*index)];
-          }
+      if (auto index = getConstantIntValue(next.getIndex())) {
+        source = slots.lookup(*index);
+        if (!source) {
+          source = fromElements
+                       ? fromElements.getElements()[static_cast<size_t>(*index)]
+                       : fresh;
         }
       } else if (lastDynamicInsert &&
-                 lastDynamicInsert.getIndex() == extract.getIndex()) {
+                 lastDynamicInsert.getIndex() == next.getIndex()) {
         source = lastDynamicInsert.getScalar();
-      } else if (fresh && originalSlotsKnown && slots.empty()) {
-        source = root;
+      } else if (slots.empty()) {
+        source = fresh;
       }
-      slotSources_.try_emplace(extract.getResult(), source);
-      tensor = extract.getOutTensor();
+      slotSources_.try_emplace(next.getResult(), source);
+      tensor = next.getOutTensor();
     }
+    return slotSources_.lookup(extract.getResult());
   }
 
   DenseMap<Value, Value> slotSources_;

@@ -17,6 +17,7 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
@@ -31,6 +32,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallBitVector.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -45,102 +47,102 @@ namespace mlir::qco {
 namespace {
 
 using State = KnownQubitState;
-using Fact = std::pair<uint32_t, State>;
-using Context = SmallVector<Fact>;
 
 struct Edit {
   Operation* gate;
-  // A known-one control can be removed while keeping the body.
+  State input;
   std::optional<uint32_t> enabledControl;
 };
 
-} // namespace
+struct Argument {
+  explicit Argument(BlockArgument arg)
+      : index(arg.getArgNumber()), wire_(arg) {}
 
-// Barriers preserve each input state. A SWAP exchanges the two states.
-static Value getRoutedResult(OpOperand& use) {
-  auto* op = use.getOwner();
-  if (isa<BarrierOp>(op)) {
-    return op->getResult(use.getOperandNumber());
-  }
-  if (isa<SWAPOp>(op)) {
-    return op->getResult(1U - use.getOperandNumber());
-  }
-  return {};
-}
+  uint32_t index;
+  SmallVector<Edit, 1> edits;
 
-// A callee with no state-dependent rewrite needs no call-site analysis.
-static bool hasOpportunity(Value wire) {
-  for (;;) {
-    auto& use = *wire.use_begin();
-    auto* gate = use.getOwner();
-    if (auto ctrl = dyn_cast<CtrlOp>(gate)) {
-      return use.getOperandNumber() < ctrl.getNumControls();
-    }
-    const auto* transition = getQubitStateTransition(gate);
-    if (transition == nullptr) {
-      if (auto result = getRoutedResult(use)) {
-        wire = result;
-        continue;
-      }
-      return isa<ResetOp>(gate);
-    }
-    if (transition->identity != State::Unknown) {
-      return true;
-    }
-    wire = gate->getResult(0);
-  }
-}
-
-// Stop at the first opportunity when testing an input state. Collect the
-// complete edits only for a copy that will actually be used.
-static bool findEdits(Value wire, State state,
-                      DenseMap<Operation*, bool>& speculatable,
-                      SmallVectorImpl<Edit>* edits = nullptr) {
-  while (state != State::Unknown) {
-    auto& use = *wire.use_begin();
-    auto* gate = use.getOwner();
-    std::optional<uint32_t> enabled;
-    bool remove = false;
-    if (auto ctrl = dyn_cast<CtrlOp>(gate)) {
-      auto index = use.getOperandNumber();
-      if (index >= ctrl.getNumControls() ||
-          (state != State::Zero && state != State::One)) {
-        break;
-      }
-      if (state == State::One) {
-        enabled = index;
-      } else {
-        auto [it, inserted] = speculatable.try_emplace(gate);
-        if (inserted) {
-          it->second = isSpeculatable(ctrl);
+  // Pause at the first possible edit until a direct caller needs the full plan.
+  void analyze(DenseMap<Operation*, bool>& speculatable,
+               bool firstOnly = false) {
+    using enum KnownQubitState;
+    while (wire_ && origins_ != QubitStateMap{}) {
+      auto& use = *wire_.use_begin();
+      auto* op = use.getOwner();
+      if (const auto* gate = getQubitStateTransition(op)) {
+        record(op, gate->identity);
+        origins_ = compose(gate->inputs, origins_);
+        wire_ = op->getResult(0);
+      } else if (auto ctrl = dyn_cast<CtrlOp>(op);
+                 ctrl && use.getOperandNumber() < ctrl.getNumControls()) {
+        auto control = use.getOperandNumber();
+        record(op, One, control);
+        if (origins_[static_cast<size_t>(Zero)] != Unknown) {
+          auto [it, inserted] = speculatable.try_emplace(op);
+          if (inserted) {
+            it->second = isSpeculatable(ctrl);
+          }
+          if (it->second) {
+            record(op, Zero);
+          }
         }
-        remove = it->second;
+        std::fill(origins_.begin() + static_cast<size_t>(Plus), origins_.end(),
+                  Unknown);
+        wire_ = ctrl.getControlsOut()[control];
+      } else if (isa<ResetOp>(op)) {
+        record(op, Zero);
+        std::fill(origins_.begin() + static_cast<size_t>(One), origins_.end(),
+                  Unknown);
+        wire_ = op->getResult(0);
+      } else if (isa<BarrierOp, SWAPOp>(op)) {
+        auto i = use.getOperandNumber();
+        wire_ = op->getResult(isa<SWAPOp>(op) ? 1U - i : i);
+      } else {
+        wire_ = {};
       }
-      wire = ctrl.getControlsOut()[index];
-    } else if (isa<ResetOp>(gate)) {
-      if (state != State::Zero) {
-        break;
+      if (firstOnly && !edits.empty()) {
+        if ((*wire_.user_begin())->hasTrait<OpTrait::IsTerminator>()) {
+          wire_ = {};
+        }
+        return;
       }
-      remove = true;
-      wire = gate->getResult(0);
-    } else if (const auto* transition = getQubitStateTransition(gate)) {
-      remove = transition->identity == state;
-      state = transition->forward(state);
-      wire = gate->getResult(0);
-    } else if (auto result = getRoutedResult(use)) {
-      wire = result;
-    } else {
-      break;
     }
-    if (remove || enabled) {
-      if (edits == nullptr) {
-        return true;
+    wire_ = {};
+  }
+
+  State match(Value operand, CallerQubitStates& states,
+              DenseMap<Operation*, bool>& speculatable) {
+    // A later edit can only depend on an input still tracked at the pause.
+    auto demand = wanted_;
+    if (wire_) {
+      for (auto input : origins_) {
+        demand[static_cast<size_t>(input)] = input;
       }
-      edits->push_back({gate, enabled});
+    }
+    auto state = states.match(operand, demand);
+    if (wire_ && state != State::Unknown) {
+      analyze(speculatable);
+    }
+    return wanted_[static_cast<size_t>(state)];
+  }
+
+private:
+  Value wire_;
+  QubitStateMap wanted_{};
+  // For each state at wire_, the argument state that would produce it.
+  QubitStateMap origins_ = ALL_STATES;
+
+  void record(Operation* op, State state,
+              std::optional<uint32_t> enabled = {}) {
+    auto input = origins_[static_cast<size_t>(state)];
+    if (input != State::Unknown) {
+      edits.push_back({op, input, enabled});
+      wanted_[static_cast<size_t>(input)] = input;
     }
   }
-  return false;
-}
+};
+
+using Context = SmallVector<std::pair<const Argument*, State>>;
+} // namespace
 
 // Keep the body and its eager classical computations when controls are on.
 static void removeEnabledControls(CtrlOp ctrl,
@@ -176,33 +178,36 @@ static void removeEnabledControls(CtrlOp ctrl,
 }
 
 static func::FuncOp specialize(func::FuncOp callee, const Context& context,
-                               SymbolTable& symbols) {
-  auto copy = callee.clone();
+                               std::optional<SymbolTable>& symbols) {
+  IRMapping mapping;
+  auto copy = callee.clone(mapping);
   copy.setPrivate();
-  symbols.insert(copy);
-  SmallVector<Edit> edits;
-  DenseMap<Operation*, bool> speculatable;
-  for (auto [index, state] : context) {
-    findEdits(copy.getArgument(index), state, speculatable, &edits);
+  if (!symbols) {
+    symbols.emplace(callee->getParentOp());
   }
-
+  symbols->insert(copy);
   IRRewriter rewriter(copy.getContext());
-  // A scalar gate has only one input. Several arguments can simplify the same
-  // control, so combine those edits and give a disabled control precedence.
+  // Multiple arguments can simplify one control. A disabled control wins.
   llvm::MapVector<Operation*, llvm::SmallBitVector> pending;
-  for (auto [gate, enabled] : edits) {
-    auto ctrl = dyn_cast<CtrlOp>(gate);
-    if (!ctrl) {
-      rewriter.replaceOp(gate, gate->getOperand(0));
-      continue;
-    }
-    auto& controls =
-        pending.try_emplace(gate, enabled ? ctrl.getNumControls() : 0)
-            .first->second;
-    if (!enabled) {
-      controls.clear();
-    } else if (!controls.empty()) {
-      controls.set(*enabled);
+  for (auto [arg, state] : context) {
+    for (auto [original, input, enabled] : arg->edits) {
+      if (input != state) {
+        continue;
+      }
+      auto* gate = mapping.lookup(original);
+      auto ctrl = dyn_cast<CtrlOp>(gate);
+      if (!ctrl) {
+        rewriter.replaceOp(gate, gate->getOperand(0));
+        continue;
+      }
+      auto& controls =
+          pending.try_emplace(gate, enabled ? ctrl.getNumControls() : 0)
+              .first->second;
+      if (!enabled) {
+        controls.clear();
+      } else if (!controls.empty()) {
+        controls.set(*enabled);
+      }
     }
   }
   for (auto& [gate, controls] : pending) {
@@ -218,42 +223,24 @@ static func::FuncOp specialize(func::FuncOp callee, const Context& context,
 
 namespace {
 
-struct Candidate {
-  BlockArgument argument;
-  uint8_t tested = 0;
-  uint8_t useful = 0;
-
-  bool accepts(State state, DenseMap<Operation*, bool>& speculatable) {
-    if (state == State::Unknown) {
-      return false;
-    }
-    const auto bit = static_cast<uint8_t>(1U << static_cast<uint8_t>(state));
-    if ((tested & bit) == 0) {
-      tested |= bit;
-      if (findEdits(argument, state, speculatable)) {
-        useful |= bit;
-      }
-    }
-    return (useful & bit) != 0;
-  }
-};
-
 struct Callee {
+  explicit Callee(func::FuncOp fn) : function(fn) {}
   func::FuncOp function;
-  SmallVector<Candidate> arguments;
+  SmallVector<Argument> arguments;
   SmallVector<CallOpInterface> calls;
 
-  void specializeCalls(CallerQubitStates& states, SymbolTable& symbols) {
-    DenseMap<Operation*, bool> speculatable;
+  DenseMap<Operation*, bool> speculatable;
+
+  void specializeCalls(CallerQubitStates& states,
+                       std::optional<SymbolTable>& symbols) {
     SmallVector<std::pair<Context, func::FuncOp>, 2> copies;
     for (auto call : calls) {
       Context context;
       auto operands = call.getArgOperands();
       for (auto& arg : arguments) {
-        auto index = arg.argument.getArgNumber();
-        auto state = states.get(operands[index]);
-        if (arg.accepts(state, speculatable)) {
-          context.emplace_back(index, state);
+        auto state = arg.match(operands[arg.index], states, speculatable);
+        if (state != State::Unknown) {
+          context.emplace_back(&arg, state);
         }
       }
       if (context.empty()) {
@@ -291,40 +278,47 @@ static Callees findCallees(ModuleOp moduleOp) {
     if (fn.isExternal() || mqt::isEntryPoint(fn)) {
       continue;
     }
-    SmallVector<Candidate> arguments;
+    Callee callee(fn);
     for (auto arg : fn.getArguments()) {
-      if (isa<QubitType>(arg.getType()) && hasOpportunity(arg)) {
-        arguments.push_back({arg});
+      if (isa<QubitType>(arg.getType())) {
+        Argument plan(arg);
+        plan.analyze(callee.speculatable, true);
+        if (!plan.edits.empty()) {
+          callee.arguments.push_back(std::move(plan));
+        }
       }
     }
-    if (!arguments.empty()) {
-      callees.insert({fn.getSymNameAttr(), {fn, std::move(arguments), {}}});
+    if (!callee.arguments.empty()) {
+      callees.insert({fn.getSymNameAttr(), std::move(callee)});
     }
   }
   return callees;
 }
 
-static void collectForwardCalls(ModuleOp moduleOp, Callees& callees) {
-  moduleOp.walk<WalkOrder::PreOrder>([&](Operation* op) {
-    if (op->getNumRegions() != 0 && op != moduleOp.getOperation()) {
-      if (op->hasTrait<OpTrait::SymbolTable>() || isa<InvOp>(op)) {
-        return WalkResult::skip();
-      }
-      if (auto power = dyn_cast<PowOp>(op);
-          power && power.getExponentValue() != 1.) {
-        return WalkResult::skip();
+static void collectForwardCalls(Region& region, Callees& callees) {
+  for (auto& block : region) {
+    for (auto& op : block) {
+      auto id = op.getName().getTypeID();
+      if (id == TypeID::get<func::CallOp>() || id == TypeID::get<CallOp>()) {
+        auto call = cast<CallOpInterface>(op);
+        auto name =
+            cast<SymbolRefAttr>(call.getCallableForCallee()).getRootReference();
+        if (auto* it = callees.find(name); it != callees.end()) {
+          it->second.calls.push_back(call);
+        }
+      } else if (op.getNumRegions() != 0 &&
+                 !op.hasTrait<OpTrait::SymbolTable>() &&
+                 id != TypeID::get<InvOp>()) {
+        if (auto power = dyn_cast<PowOp>(op);
+            power && power.getExponentValue() != 1.) {
+          continue;
+        }
+        for (auto& child : op.getRegions()) {
+          collectForwardCalls(child, callees);
+        }
       }
     }
-    if (isa<func::CallOp, CallOp>(op)) {
-      auto call = cast<CallOpInterface>(op);
-      auto name =
-          cast<SymbolRefAttr>(call.getCallableForCallee()).getRootReference();
-      if (auto* it = callees.find(name); it != callees.end()) {
-        it->second.calls.push_back(call);
-      }
-    }
-    return WalkResult::advance();
-  });
+  }
 }
 
 namespace {
@@ -337,15 +331,16 @@ protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
     auto callees = findCallees(moduleOp);
-    if (callees.empty()) {
-      markAllAnalysesPreserved();
-      return;
+    std::optional<SymbolTable> symbols;
+    if (!callees.empty()) {
+      collectForwardCalls(moduleOp.getRegion(), callees);
+      CallerQubitStates states;
+      for (auto& entry : callees) {
+        entry.second.specializeCalls(states, symbols);
+      }
     }
-    collectForwardCalls(moduleOp, callees);
-    SymbolTable symbols(moduleOp);
-    CallerQubitStates states;
-    for (auto& entry : callees) {
-      entry.second.specializeCalls(states, symbols);
+    if (!symbols) {
+      markAllAnalysesPreserved();
     }
   }
 };

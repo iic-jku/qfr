@@ -34,60 +34,72 @@ enum class KnownQubitState : uint8_t {
   MinusI,
 };
 
-/// A gate's action on the six Pauli eigenstates, up to global phase.
+using QubitStateMap =
+    std::array<KnownQubitState,
+               static_cast<size_t>(KnownQubitState::MinusI) + 1>;
+
+inline constexpr QubitStateMap ALL_STATES{
+    KnownQubitState::Unknown, KnownQubitState::Zero,  KnownQubitState::One,
+    KnownQubitState::Plus,    KnownQubitState::Minus, KnownQubitState::PlusI,
+    KnownQubitState::MinusI,
+};
+
+[[nodiscard]] inline QubitStateMap compose(QubitStateMap states,
+                                           const QubitStateMap& predecessors) {
+  for (auto& state : states) {
+    state = predecessors[static_cast<size_t>(state)];
+  }
+  return states;
+}
+
+/// Input states that yield the positive Z, X and Y eigenstates. A unitary
+/// maps the orthogonal input on each axis to the orthogonal output.
 struct QubitStateTransition {
   using State = KnownQubitState;
-  std::array<State, static_cast<size_t>(State::MinusI) + 1> images;
-  // A +1 eigenvalue also preserves phase when the gate is controlled.
-  State identity = State::Unknown;
+  constexpr QubitStateTransition(State z, State x, State y,
+                                 State fixed = State::Unknown)
+      : inputs{State::Unknown, z, opposite(z), x, opposite(x), y, opposite(y)},
+        identity(fixed) {}
 
-  [[nodiscard]] State forward(State input) const {
-    return images[static_cast<size_t>(input)];
+  QubitStateMap inputs;
+  // A +1 eigenvalue also preserves phase under coherent control.
+  State identity;
+
+private:
+  static constexpr State opposite(State state) {
+    using enum KnownQubitState;
+    constexpr QubitStateMap oppositeStates{
+        Unknown, One, Zero, Minus, Plus, MinusI, PlusI,
+    };
+    return oppositeStates[static_cast<size_t>(state)];
   }
 };
 
-/// Get the tracked action of a single-qubit gate.
 [[nodiscard]] inline const QubitStateTransition*
 getQubitStateTransition(Operation* operation) {
   if (operation == nullptr) {
     return nullptr;
   }
-
   using enum KnownQubitState;
-  // Columns give the images of Unknown, |0>, |1>, |+>, |->, |+i>, and |-i>.
   // A rotation through an arbitrary angle preserves the rays on its own axis.
-  static constexpr QubitStateTransition PHASE(
-      {Unknown, Zero, One, Unknown, Unknown, Unknown, Unknown}, Zero);
+  static constexpr QubitStateTransition PHASE{Zero, Unknown, Unknown, Zero};
   using GateTable = llvm::SmallDenseMap<TypeID, QubitStateTransition, 32>;
-  using Gate = GateTable::value_type;
   static const GateTable GATES{
-      Gate(TypeID::get<HOp>(),
-           {{Unknown, Plus, Minus, Zero, One, MinusI, PlusI}}),
-      Gate(TypeID::get<XOp>(),
-           {{Unknown, One, Zero, Plus, Minus, MinusI, PlusI}, Plus}),
-      Gate(TypeID::get<YOp>(),
-           {{Unknown, One, Zero, Minus, Plus, PlusI, MinusI}, PlusI}),
-      Gate(TypeID::get<ZOp>(),
-           {{Unknown, Zero, One, Minus, Plus, MinusI, PlusI}, Zero}),
-      Gate(TypeID::get<SOp>(),
-           {{Unknown, Zero, One, PlusI, MinusI, Minus, Plus}, Zero}),
-      Gate(TypeID::get<SdgOp>(),
-           {{Unknown, Zero, One, MinusI, PlusI, Plus, Minus}, Zero}),
-      Gate(TypeID::get<SXOp>(),
-           {{Unknown, MinusI, PlusI, Plus, Minus, Zero, One}, Plus}),
-      Gate(TypeID::get<SXdgOp>(),
-           {{Unknown, PlusI, MinusI, Plus, Minus, One, Zero}, Plus}),
-      Gate(TypeID::get<IdOp>(),
-           {{Unknown, Zero, One, Plus, Minus, PlusI, MinusI}}),
-      Gate(TypeID::get<RXOp>(),
-           {{Unknown, Unknown, Unknown, Plus, Minus, Unknown, Unknown}}),
-      Gate(TypeID::get<RYOp>(),
-           {{Unknown, Unknown, Unknown, Unknown, Unknown, PlusI, MinusI}}),
-      Gate(TypeID::get<RZOp>(),
-           {{Unknown, Zero, One, Unknown, Unknown, Unknown, Unknown}}),
-      Gate(TypeID::get<TOp>(), PHASE),
-      Gate(TypeID::get<TdgOp>(), PHASE),
-      Gate(TypeID::get<POp>(), PHASE),
+      {TypeID::get<HOp>(), {Plus, Zero, MinusI}},
+      {TypeID::get<XOp>(), {One, Plus, MinusI, Plus}},
+      {TypeID::get<YOp>(), {One, Minus, PlusI, PlusI}},
+      {TypeID::get<ZOp>(), {Zero, Minus, MinusI, Zero}},
+      {TypeID::get<SOp>(), {Zero, MinusI, Plus, Zero}},
+      {TypeID::get<SdgOp>(), {Zero, PlusI, Minus, Zero}},
+      {TypeID::get<SXOp>(), {PlusI, Plus, One, Plus}},
+      {TypeID::get<SXdgOp>(), {MinusI, Plus, Zero, Plus}},
+      {TypeID::get<IdOp>(), {Zero, Plus, PlusI}},
+      {TypeID::get<RXOp>(), {Unknown, Plus, Unknown}},
+      {TypeID::get<RYOp>(), {Unknown, Unknown, PlusI}},
+      {TypeID::get<RZOp>(), {Zero, Unknown, Unknown}},
+      {TypeID::get<TOp>(), PHASE},
+      {TypeID::get<TdgOp>(), PHASE},
+      {TypeID::get<POp>(), PHASE},
   };
   auto it = GATES.find(operation->getName().getTypeID());
   return it == GATES.end() ? nullptr : &it->second;
