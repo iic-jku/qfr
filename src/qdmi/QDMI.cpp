@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -614,6 +615,52 @@ Operation::getParametersNum(const std::vector<Site>& sites,
                             const std::vector<double>& params) const {
   return queryProperty<size_t>(QDMI_OPERATION_PROPERTY_PARAMETERSNUM, sites,
                                params);
+}
+Expected<Operation::ParameterDomain> Operation::getParameterDomain() const {
+  auto endpoints = queryBuffer<std::vector<double>>(
+      [&](size_t size, void* value, size_t* sizeRet) {
+        const auto status = api().device_query_operation_property(
+            device_, operation_, 0, nullptr, 0, nullptr,
+            QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN, size, value, sizeRet);
+        // A 1.4.0 or earlier driver or device may reject the new identifier on
+        // the size query.
+        return value == nullptr && status == QDMI_ERROR_INVALIDARGUMENT
+                   ? static_cast<int>(QDMI_ERROR_NOTSUPPORTED)
+                   : status;
+      },
+      "Sizing operation parameter domain",
+      "Reading operation parameter domain");
+  if (!endpoints) {
+    return endpoints.takeError();
+  }
+  if (!*endpoints) {
+    return ParameterDomain{};
+  }
+  auto count = getParametersNum();
+  if (!count) {
+    return count.takeError();
+  }
+  const auto& data = **endpoints;
+  if (data.empty() || *count == 0 || data.size() % 2 != 0 ||
+      data.size() / 2 % *count != 0) {
+    return makeError(QDMI_ERROR_INVALIDARGUMENT,
+                     "Incomplete operation parameter domain");
+  }
+  ParameterDomain result;
+  for (size_t offset = 0; offset < data.size();) {
+    auto& row = result.emplace_back();
+    row.reserve(*count);
+    for (size_t i = 0; i < *count; ++i) {
+      const auto lo = data.at(offset++);
+      const auto hi = data.at(offset++);
+      if (!std::isfinite(lo) || !std::isfinite(hi) || lo > hi) {
+        return makeError(QDMI_ERROR_INVALIDARGUMENT,
+                         "Invalid operation parameter range");
+      }
+      row.emplace_back(lo, hi);
+    }
+  }
+  return result;
 }
 Expected<std::optional<uint64_t>>
 Operation::getDuration(const std::vector<Site>& sites,

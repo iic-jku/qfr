@@ -1253,6 +1253,15 @@ public:
   getParametersNum(const std::vector<Site>& sites = {},
                    const std::vector<double>& params = {}) const;
 
+  /// Each alternative gives one inclusive (lower, upper) range per parameter,
+  /// in parameter order.
+  using ParameterDomain = std::vector<std::vector<std::pair<double, double>>>;
+
+  /// Return the operation's parameter domain. An empty result means its numeric
+  /// parameters are unrestricted.
+  /// @see QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN
+  [[nodiscard]] llvm::Expected<ParameterDomain> getParameterDomain() const;
+
   /// @see QDMI_OPERATION_PROPERTY_DURATION
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
   getDuration(const std::vector<Site>& sites = {},

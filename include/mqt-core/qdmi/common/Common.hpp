@@ -465,6 +465,8 @@ constexpr auto toString(const QDMI_Operation_Property prop) -> const char* {
     return "SITES";
   case QDMI_OPERATION_PROPERTY_MEANSHUTTLINGSPEED:
     return "MEAN SHUTTLING SPEED";
+  case QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN:
+    return "PARAMETER DOMAIN";
   case QDMI_OPERATION_PROPERTY_MAX:
     return "MAX";
   case QDMI_OPERATION_PROPERTY_CUSTOM1:

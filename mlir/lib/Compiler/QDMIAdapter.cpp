@@ -112,70 +112,6 @@ hasArbitraryPositiveControlsMetadata(const qdmi::Operation& operation) {
   return metadataText(*metadata) == ARBITRARY_POSITIVE_CONTROLS_METADATA;
 }
 
-Expected<SmallVector<OperationParameterConstraints, 1>>
-parseOperationParameterConstraints(StringRef text, size_t numParameters) {
-  text = metadataText(text);
-  constexpr StringLiteral schema = "mqt.operation-parameters.v1";
-  if (!text.contains(schema)) {
-    return SmallVector<OperationParameterConstraints, 1>{};
-  }
-  const auto invalid = [] {
-    return createStringError("Invalid mqt.operation-parameters.v1 metadata");
-  };
-  auto parsed = llvm::json::parse(text);
-  if (!parsed) {
-    return parsed.takeError();
-  }
-  const auto* object = parsed->getAsObject();
-  if (object == nullptr || object->getString("schema") != schema) {
-    return SmallVector<OperationParameterConstraints, 1>{};
-  }
-  const auto* alternatives = object->getArray("alternatives");
-  if (alternatives == nullptr || alternatives->empty()) {
-    return invalid();
-  }
-  SmallVector<OperationParameterConstraints, 1> result;
-  result.reserve(alternatives->size());
-  for (const auto& alternative : *alternatives) {
-    const auto* fields = alternative.getAsObject();
-    if (fields == nullptr) {
-      return invalid();
-    }
-    OperationParameterConstraints constraints;
-    for (const auto* key : {"fixed", "bounds"}) {
-      const auto* value = fields->get(key);
-      if (value == nullptr) {
-        continue;
-      }
-      const auto* values = value->getAsArray();
-      if (values == nullptr || values->size() != numParameters) {
-        return invalid();
-      }
-      for (const auto& parameter : *values) {
-        if (StringRef(key) == "fixed") {
-          const auto fixed = parameter.getAsNumber();
-          if (!fixed && !parameter.getAsNull()) {
-            return invalid();
-          }
-          constraints.fixed.push_back(fixed);
-        } else if (parameter.getAsNull()) {
-          constraints.bounds.emplace_back();
-        } else {
-          const auto* bounds = parameter.getAsArray();
-          if (bounds == nullptr || bounds->size() != 2 ||
-              !(*bounds)[0].getAsNumber() || !(*bounds)[1].getAsNumber()) {
-            return invalid();
-          }
-          constraints.bounds.emplace_back(std::pair{
-              *(*bounds)[0].getAsNumber(), *(*bounds)[1].getAsNumber()});
-        }
-      }
-    }
-    result.push_back(std::move(constraints));
-  }
-  return result;
-}
-
 [[nodiscard]] static Error requireAdapterInput(bool condition,
                                                const llvm::Twine& message) {
   if (!condition) {
@@ -442,30 +378,32 @@ snapshotOperations(const std::vector<qdmi::Operation>& operations,
     if (!numParameters) {
       return numParameters.takeError();
     }
-    auto metadata = operation.queryCustomProperty<std::vector<std::byte>>(
-        qdmi::CustomProperty::Custom2);
-    if (!metadata) {
-      return metadata.takeError();
+    auto domain = operation.getParameterDomain();
+    if (!domain) {
+      return domain.takeError();
     }
-    auto constraints = parseOperationParameterConstraints(
-        *metadata
-            ? StringRef(reinterpret_cast<const char*>((*metadata)->data()),
-                        (*metadata)->size())
-            : StringRef(),
-        *numParameters);
-    if (!constraints) {
-      return constraints.takeError();
+    if (domain->empty()) {
+      domain->emplace_back();
     }
-    if (constraints->empty()) {
-      constraints->emplace_back();
-    }
-    for (auto& alternative : *constraints) {
+    for (const auto& alternative : *domain) {
+      std::vector<std::optional<double>> fixed(alternative.size());
+      std::vector<
+          std::optional<CompilerTarget::OperationCapability::ParameterBounds>>
+          bounds(alternative.size());
+      for (const auto [i, interval] : llvm::enumerate(alternative)) {
+        const auto [lo, hi] = interval;
+        if (lo == hi) {
+          fixed.at(i) = lo;
+        } else if (lo != std::numeric_limits<double>::lowest() ||
+                   hi != std::numeric_limits<double>::max()) {
+          bounds.at(i) = interval;
+        }
+      }
       auto targetOperation = CompilerTarget::OperationCapability::create(
           operationName, targetArity, *numParameters, siteTuples,
           includeCalibration ? duration : std::nullopt,
-          includeCalibration ? fidelity : std::nullopt,
-          std::move(alternative.fixed), std::nullopt,
-          std::move(alternative.bounds));
+          includeCalibration ? fidelity : std::nullopt, std::move(fixed),
+          std::nullopt, std::move(bounds));
       if (!targetOperation) {
         return targetOperation.takeError();
       }

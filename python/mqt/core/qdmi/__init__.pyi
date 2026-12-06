@@ -506,6 +506,9 @@ class Device:
         def parameters_num(self, sites: Sequence[Device.Site] = ..., params: Sequence[float] = ...) -> int:
             """Returns the number of parameters the operation has."""
 
+        def parameter_domain(self) -> list[list[tuple[float, float]]]:
+            """Return the operation's parameter domain. An empty list means its numeric parameters are unrestricted."""
+
         def duration(self, sites: Sequence[Device.Site] = ..., params: Sequence[float] = ...) -> int | None:
             """Returns the duration of the operation."""
 

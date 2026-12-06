@@ -615,44 +615,21 @@ requirements.
 
 ## Metadata for device implementers
 
-The following extensions let a device library report restrictions that the
-compiler needs when preparing programs. They are MQT-specific conventions using
-QDMI custom properties.
+### Operation parameter domains
 
-### Temporary QDMI parameter metadata
+MQT Core reads `QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN` to determine which
+parameter values a device supports for each operation in the native compiler and
+Qiskit targets. The domain applies to every valid placement. For each parameter,
+the device reports an inclusive range in the operation's units. It can report
+several groups of ranges. A combination of values is supported if all its
+parameters fall within the corresponding ranges of a single group.
 
-Providers can report parameter constraints as a NUL-terminated UTF-8 JSON string
-in `QDMI_OPERATION_PROPERTY_CUSTOM2`, queried without sites or parameter values.
-This versioned metadata format is temporary and is
-**not part of the QDMI standard**. MQT Core reads it for native compiler targets
-and the generic Qiskit backend.
+For example, an RZZ gate that supports angles from 0 to π/2 radians, inclusive,
+reports `[0, π/2]`. An RX gate that supports only −π/2 and π/2 radians reports
+`[−π/2, −π/2, π/2, π/2]`, with one pair of equal bounds for each angle.
 
-For example, an RX operation restricted to two angles reports:
-
-```json
-{
-  "schema": "mqt.operation-parameters.v1",
-  "alternatives": [
-    { "fixed": [1.5707963267948966] },
-    { "fixed": [-1.5707963267948966] }
-  ]
-}
-```
-
-A bounded RZZ operation instead uses
-`"alternatives": [{"bounds": [[0, 1.5707963267948966]]}]` with the same schema.
-Alternatives form a union; `fixed` and `bounds` within one alternative both
-apply. Each supplied array has exactly `PARAMETERSNUM` entries in the
-operation's parameter order. `null` leaves that parameter unconstrained, and an
-omitted array imposes no restriction. Numeric values must be finite and use the
-native operation's units (radians for RX and RZZ). Bounds are inclusive, ordered
-pairs; a fixed value must also satisfy its bounds. The constraints apply to
-every reported placement and do not express relations between parameters.
-
-Absent properties and unknown schemas are ignored. Malformed metadata with the
-recognized schema is rejected before compilation or submission. Standardization
-of parameter constraints is tracked in
-[QDMI issue #601](https://github.com/Munich-Quantum-Software-Stack/QDMI/issues/601).
+If a device does not report a parameter domain, MQT Core treats the operation's
+numeric parameters as unrestricted.
 
 ### Temporary QDMI execution capabilities
 

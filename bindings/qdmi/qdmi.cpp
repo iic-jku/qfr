@@ -877,6 +877,12 @@ when the custom slot is unsupported.)pb");
                 "params"_a.sig("...") = std::vector<double>{},
                 "Returns the number of parameters the operation has.");
 
+  operation.def("parameter_domain",
+                bindResult(&qdmi::Operation::getParameterDomain),
+                nb::call_guard<nb::gil_scoped_release>(),
+                "Return the operation's parameter domain. An empty list means "
+                "its numeric parameters are unrestricted.");
+
   operation.def("duration", bindResult(&qdmi::Operation::getDuration),
                 nb::call_guard<nb::gil_scoped_release>(),
                 "sites"_a.sig("...") = std::vector<qdmi::Site>{},

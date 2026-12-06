@@ -241,4 +241,3 @@ capabilities; hardware-only SC models do not accept programs for execution.
 | Device `CUSTOM2`    | `mqt.compiler-target.v1:all-to-all-homogeneous`      |
 | Device `CUSTOM3`    | `mqt.payload-capabilities.v1` JSON                   |
 | Operation `CUSTOM1` | `mqt.compiler-target.v1:arbitrary-positive-controls` |
-| Operation `CUSTOM2` | `mqt.operation-parameters.v1` JSON                   |

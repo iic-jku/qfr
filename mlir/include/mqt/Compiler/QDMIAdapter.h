@@ -18,7 +18,6 @@
 #include "qdmi/common/Common.hpp"
 
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
@@ -41,22 +40,6 @@ namespace mlir {
 /// must acquire the Python GIL itself.
 using QPYExporter = llvm::Expected<std::string> (*)(QCProgram);
 void setQPYExporter(QPYExporter exporter);
-
-/// One alternative in the temporary operation-parameter metadata contract.
-struct OperationParameterConstraints {
-  std::vector<std::optional<double>> fixed;
-  std::vector<
-      std::optional<CompilerTarget::OperationCapability::ParameterBounds>>
-      bounds;
-};
-
-/// Parse the temporary operation CUSTOM2 metadata for the given arity.
-///
-/// Empty means absent or foreign metadata. Recognized malformed metadata fails.
-/// Remove this compatibility contract when QDMI standardizes parameter domains.
-[[nodiscard]] llvm::Expected<
-    llvm::SmallVector<OperationParameterConstraints, 1>>
-parseOperationParameterConstraints(llvm::StringRef text, size_t numParameters);
 
 /// Snapshot a circuit-model QDMI device as an MQT compiler target.
 ///

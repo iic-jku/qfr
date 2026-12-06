@@ -45,6 +45,7 @@
 #include <complex>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numbers>
@@ -2297,7 +2298,7 @@ TEST(CompilerQDMIAdapterTest, ExcludesUnsupportedIQMDynamicPrimitives) {
       llvm::errorToBool(mlir::compilerTargetFromDevice(device).takeError()));
 }
 
-TEST(CompilerQDMIAdapterTest, SnapshotsVersionedParameterConstraints) {
+TEST(CompilerQDMIAdapterTest, SnapshotsOperationParameterDomains) {
   const auto device =
       llvm::cantFail(qdmi::Session::openDevice("mqt.sc.default"));
   const auto operations = llvm::cantFail(device.getOperations());
@@ -2309,7 +2310,9 @@ TEST(CompilerQDMIAdapterTest, SnapshotsVersionedParameterConstraints) {
   static thread_local decltype(QDMI_device_session_query_operation_property)*
       query;
   static thread_local QDMI_Operation constrained;
-  static thread_local std::string metadata;
+  static thread_local std::vector<double> endpoints;
+  static thread_local int domainStatus;
+  domainStatus = QDMI_ERROR_INVALIDARGUMENT; // 1.4.0 or earlier device
   constrained = operation;
   query = api->device_session_query_operation_property;
   const auto restore = llvm::scope_exit(
@@ -2319,65 +2322,46 @@ TEST(CompilerQDMIAdapterTest, SnapshotsVersionedParameterConstraints) {
          const QDMI_Site* sites, size_t numParams, const double* params,
          QDMI_Operation_Property property, size_t size, void* value,
          size_t* sizeRet) -> int {
-    if (handle != constrained || property != QDMI_OPERATION_PROPERTY_CUSTOM2) {
+    if (handle != constrained ||
+        property != QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN) {
       return query(session, handle, numSites, sites, numParams, params,
                    property, size, value, sizeRet);
     }
-    if (metadata == "query-error") {
-      return QDMI_ERROR_FATAL;
+    if (domainStatus != QDMI_SUCCESS) {
+      return domainStatus;
     }
-    if (sizeRet) {
-      *sizeRet = metadata.size() + 1;
-    }
-    if (value) {
-      if (size < metadata.size() + 1) {
-        return QDMI_ERROR_INVALIDARGUMENT;
+    const auto bytes = endpoints.size() * sizeof(double);
+    if (value != nullptr) {
+      if (size < bytes) {
+        return static_cast<int>(QDMI_ERROR_INVALIDARGUMENT);
       }
-      std::memcpy(value, metadata.c_str(), metadata.size() + 1);
+      std::memcpy(value, endpoints.data(), bytes);
     }
-    return QDMI_SUCCESS;
+    if (sizeRet != nullptr) {
+      *sizeRet = bytes;
+    }
+    return static_cast<int>(QDMI_SUCCESS);
   };
-  metadata =
-      R"({"schema":"mqt.operation-parameters.v1","alternatives":[{"fixed":[1,null],"bounds":[null,[-3,3]]},{"fixed":[-1,null]}]})";
-  const auto target = llvm::cantFail(mlir::compilerTargetFromDevice(device));
-  EXPECT_EQ(target.operations().size(), 4);
-  EXPECT_TRUE(target.supportsOperation("r", 1, 2, std::nullopt, {1., 0.}));
-  EXPECT_TRUE(target.supportsOperation("r", 1, 2, std::nullopt, {-1., 0.}));
-  EXPECT_FALSE(target.supportsOperation("r", 1, 2, std::nullopt, {1., 4.}));
-  EXPECT_FALSE(target.supportsOperation("r", 1, 2, std::nullopt, {0.5, 0.}));
-  for (
-      const auto* invalid : {
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[]})",
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[{"fixed":[1]}]})",
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[null]})",
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[{"fixed":["invalid",null]}]})",
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[{"bounds":[[0],null]}]})",
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[{"bounds":[[1,0],null]}]})",
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[{"fixed":[2,null],"bounds":[[0,1],null]}]})",
-      }) {
-    metadata = invalid;
-    EXPECT_TRUE(
-        llvm::errorToBool(mlir::compilerTargetFromDevice(device).takeError()));
+  EXPECT_TRUE(llvm::cantFail(operation.getParameterDomain()).empty());
+  domainStatus = QDMI_ERROR_NOTSUPPORTED;
+  EXPECT_TRUE(llvm::cantFail(operation.getParameterDomain()).empty());
+  domainStatus = QDMI_ERROR_FATAL;
+  EXPECT_TRUE(llvm::errorToBool(operation.getParameterDomain().takeError()));
+  domainStatus = QDMI_SUCCESS;
+  endpoints = {1., 1., -3., 3., -1., -1., 0., 0.};
+  const auto standard = llvm::cantFail(mlir::compilerTargetFromDevice(device));
+  EXPECT_TRUE(standard.supportsOperation("r", 1, 2, std::nullopt, {1., 2.}));
+  EXPECT_TRUE(standard.supportsOperation("r", 1, 2, std::nullopt, {-1., 0.}));
+  EXPECT_FALSE(standard.supportsOperation("r", 1, 2, std::nullopt, {-1., 2.}));
+  for (const auto& malformed : std::vector<std::vector<double>>{
+           {},
+           {0., 1.},
+           {1., 0., 0., 1.},
+           {0., 1., 0., std::numeric_limits<double>::infinity()},
+       }) {
+    endpoints = malformed;
+    EXPECT_TRUE(llvm::errorToBool(operation.getParameterDomain().takeError()));
   }
-  metadata = R"({"schema":"unrelated","alternatives":[]})";
-  EXPECT_TRUE(llvm::cantFail(mlir::parseOperationParameterConstraints(
-                                 llvm::StringRef(metadata), 2))
-                  .empty());
-  metadata = R"({"schema":"other","note":"mqt.operation-parameters.v1"})";
-  EXPECT_TRUE(llvm::cantFail(mlir::parseOperationParameterConstraints(
-                                 llvm::StringRef(metadata), 2))
-                  .empty());
-  metadata = R"({"schema":"mqt.operation-parameters.v1")";
-  EXPECT_TRUE(llvm::errorToBool(
-      mlir::parseOperationParameterConstraints(metadata, 2).takeError()));
-  EXPECT_TRUE(llvm::errorToBool(
-      mlir::parseOperationParameterConstraints(llvm::StringRef(metadata), 2)
-          .takeError()));
-  EXPECT_TRUE(
-      llvm::errorToBool(mlir::compilerTargetFromDevice(device).takeError()));
-  metadata = "query-error";
-  EXPECT_TRUE(
-      llvm::errorToBool(mlir::compilerTargetFromDevice(device).takeError()));
 }
 
 TEST(CompilerQDMIAdapterTest, SerializesNativeIQMMoveWithReadoutLayout) {
