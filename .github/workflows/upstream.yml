@@ -47,8 +47,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The image installs its nightly CUDA-Q extension in the system Python.
       - run: apt-get update -qq && apt-get install -y --no-install-recommends g++ python3-dev xz-utils
-      - run: uv run --python /usr/bin/python3 --script noxfile.py -s cudaq-dev
+      - run: uvx nox -s cudaq-dev
 
   catalyst-upstream-tests:
     name: 🐍⚛️ Catalyst development

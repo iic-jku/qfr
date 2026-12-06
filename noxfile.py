@@ -134,7 +134,7 @@ def cudaq_compat(session: nox.Session) -> None:
     )
 
 
-@nox.session(name="cudaq-dev", python="3.12", venv_params=["--system-site-packages"], default=False)
+@nox.session(name="cudaq-dev", python="/usr/bin/python3", venv_params=["--system-site-packages"], default=False)
 def cudaq_dev(session: nox.Session) -> None:
     """Test the QDMI target with the CUDA-Q installed in NVIDIA's nightly image."""
     session.run("python", "-c", "import cudaq; print(cudaq.__version__)")

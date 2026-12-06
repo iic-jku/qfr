@@ -21,40 +21,42 @@ extern "C" {
 typedef struct {
   const char* data;
   size_t size;
-} MqtCudaqQdmiBuffer;
+} MQT_CUDAQ_Buffer;
 
 typedef struct {
   const char* device;
   const char* format;
   const char* custom[5];
-  const MqtCudaqQdmiBuffer* programs;
+  const MQT_CUDAQ_Buffer* programs;
   size_t programCount;
   size_t shots;
-} MqtCudaqQdmiRequest;
+} MQT_CUDAQ_Request;
 
 typedef struct {
   const char* bits;
   size_t count;
-} MqtCudaqQdmiOutcome;
+} MQT_CUDAQ_Outcome;
 
 typedef struct {
   const void* outcomes;
   size_t outcomeCount;
-  MqtCudaqQdmiOutcome (*getOutcome)(const void* outcomes, size_t index);
+  MQT_CUDAQ_Outcome (*getOutcome)(const void* outcomes, size_t index);
   const size_t* order;
   size_t orderSize;
-} MqtCudaqQdmiReadout;
+} MQT_CUDAQ_Readout;
 
-/// Borrowed logical counts and optional ordered outcome indices for a program,
-/// or an error when readout is null. The receiver returns zero to stop.
-typedef int (*MqtCudaqQdmiReceiver)(void* context, size_t programIndex,
-                                    const MqtCudaqQdmiReadout* readout,
-                                    const char* error);
+/// Receive borrowed measurement results for one program.
+///
+/// A null readout carries an error. Return zero to stop collection.
+typedef int (*MQT_CUDAQ_Receiver)(void* context, size_t programIndex,
+                                  const MQT_CUDAQ_Readout* readout,
+                                  const char* error);
 
-/// Execute specialized Quake MLIR. Inputs are borrowed for the call.
-/// The synchronous receiver may copy any results it retains.
-void mqtCudaqQdmiExecuteV1(const MqtCudaqQdmiRequest* input, void* context,
-                           MqtCudaqQdmiReceiver receive);
+/// Execute specialized Quake MLIR.
+///
+/// Inputs are borrowed for the call. The receiver must copy results it retains.
+void executeMQTCUDAQRequestV1(const MQT_CUDAQ_Request* input, void* context,
+                              MQT_CUDAQ_Receiver receive);
 #ifdef __cplusplus
 }
 #endif

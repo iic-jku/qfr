@@ -63,8 +63,8 @@ static std::optional<QDMI_Program_Format> selectFormat(llvm::StringRef format) {
   return selected;
 }
 
-void mqtCudaqQdmiExecuteV1(const MqtCudaqQdmiRequest* input, void* context,
-                           MqtCudaqQdmiReceiver receive) try {
+void executeMQTCUDAQRequestV1(const MQT_CUDAQ_Request* input, void* context,
+                              MQT_CUDAQ_Receiver receive) try {
   const auto& request = *input;
   const auto selected = selectFormat(request.format);
   auto device = unwrap(qdmi::builtin_driver::openDevice(request.device));
@@ -145,7 +145,7 @@ void mqtCudaqQdmiExecuteV1(const MqtCudaqQdmiRequest* input, void* context,
       const auto result =
           mqt::runtime::readout(job, *program.resultWidth(), request.shots, j,
                                 program.resultLayout(), true);
-      const MqtCudaqQdmiReadout readout{
+      const MQT_CUDAQ_Readout readout{
           .outcomes = &result,
           .outcomeCount = result.outcomes.size(),
           .getOutcome =
@@ -153,7 +153,7 @@ void mqtCudaqQdmiExecuteV1(const MqtCudaqQdmiRequest* input, void* context,
                 const auto& [bits, count] =
                     static_cast<const mqt::runtime::Readout*>(outcomes)
                         ->outcomes[index];
-                return MqtCudaqQdmiOutcome{
+                return MQT_CUDAQ_Outcome{
                     .bits = bits.c_str(),
                     .count = count,
                 };

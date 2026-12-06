@@ -82,7 +82,7 @@ repos:
       - id: disallow-caps
         name: Disallow improper capitalization
         language: pygrep
-        entry: \b(Nanobind|Numpy|Cmake|CCache|Github|PyTest|Mqt|Tum)\b
+        entry: \b(Nanobind|Numpy|Cmake|CCache|Github|PyTest|Tum)\b|\b(Mqt|Cudaq|Qdmi)(?=\b|[A-Z])
         exclude: ^(\.pre-commit-config\.yaml|vendor/)
         priority: 0
       - id: disallow-const-mlir-handles
