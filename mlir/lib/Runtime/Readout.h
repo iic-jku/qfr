@@ -33,12 +33,14 @@ struct Readout {
   llvm::SmallVector<size_t> order;
 };
 
-/// Decode distinct raw outcomes once in the requested order, merging equal
-/// logical outcomes.
+/// Decode distinct raw outcomes once, merging equal logical outcomes.
+///
+/// Retain per-shot outcome indices for consumers that need sample order.
 [[nodiscard]] llvm::Expected<Readout>
-decodeOrderedShots(const llvm::iterator_range<llvm::SplittingIterator>& rows,
-                   size_t rowCount, std::optional<size_t> width, size_t shots,
-                   const std::optional<mlir::ResultLayout>& layout,
-                   mlir::Endianness endianness = mlir::Endianness::MSB);
+decodePackedReadout(const llvm::iterator_range<llvm::SplittingIterator>& rows,
+                    size_t rowCount, std::optional<size_t> width, size_t shots,
+                    const std::optional<mlir::ResultLayout>& layout,
+                    mlir::Endianness endianness = mlir::Endianness::MSB,
+                    bool retainOrder = true);
 
 } // namespace mqt::runtime

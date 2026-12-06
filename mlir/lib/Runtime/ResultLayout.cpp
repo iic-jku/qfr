@@ -144,16 +144,18 @@ decodeShots(std::vector<std::string> samples, std::optional<size_t> width,
 namespace mqt::runtime {
 
 llvm::Expected<Readout>
-decodeOrderedShots(const llvm::iterator_range<llvm::SplittingIterator>& rows,
-                   size_t rowCount, std::optional<size_t> width, size_t shots,
-                   const std::optional<mlir::ResultLayout>& layout,
-                   mlir::Endianness endianness) {
+decodePackedReadout(const llvm::iterator_range<llvm::SplittingIterator>& rows,
+                    size_t rowCount, std::optional<size_t> width, size_t shots,
+                    const std::optional<mlir::ResultLayout>& layout,
+                    mlir::Endianness endianness, bool retainOrder) {
   if (rowCount != shots) {
     return llvm::createStringError(
         "Invalid QDMI SHOTS result: incorrect shot total");
   }
   Readout result;
-  result.order.reserve(shots);
+  if (retainOrder) {
+    result.order.reserve(shots);
+  }
   llvm::DenseMap<llvm::StringRef, size_t> rawIndices;
   llvm::StringMap<size_t> logicalIndices;
   for (const auto bits : rows) {
@@ -171,7 +173,9 @@ decodeOrderedShots(const llvm::iterator_range<llvm::SplittingIterator>& rows,
       }
     }
     ++result.outcomes[raw->second].second;
-    result.order.push_back(raw->second);
+    if (retainOrder) {
+      result.order.push_back(raw->second);
+    }
   }
   return result;
 }

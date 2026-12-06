@@ -66,8 +66,9 @@ Readout readout(const qdmi::Job& job, size_t width, size_t shots,
       if (values->count == 0) {
         return result;
       }
-      return unwrap(decodeOrderedShots(values->rows(), values->count, width,
-                                       shots, layout, mlir::Endianness::LSB));
+      return unwrap(decodePackedReadout(values->rows(), values->count, width,
+                                        shots, layout, mlir::Endianness::LSB,
+                                        samples));
     }
     auto counts = job.getCounts(programIndex);
     if (!counts) {
