@@ -68,11 +68,17 @@ void hoistSupportingOpsBefore(Block& body, Operation* keep, Operation* target,
 }
 
 void inlineModifierBody(Operation* operation, Block& body,
-                        ValueRange blockArgReplacements,
-                        RewriterBase& rewriter) {
+                        ValueRange blockArgReplacements, RewriterBase& rewriter,
+                        ValueRange passthrough) {
   auto* terminator = body.getTerminator();
   rewriter.inlineBlockBefore(&body, operation, blockArgReplacements);
-  rewriter.replaceOp(operation, terminator->getOperands());
+  if (passthrough.empty()) {
+    rewriter.replaceOp(operation, terminator->getOperands());
+  } else {
+    SmallVector<Value> results(passthrough);
+    llvm::append_range(results, terminator->getOperands());
+    rewriter.replaceOp(operation, results);
+  }
   rewriter.eraseOp(terminator);
 }
 
