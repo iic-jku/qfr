@@ -17,12 +17,11 @@
 
 #include <cmath>
 #include <cstddef>
-#include <numbers>
 #include <string_view>
 
 namespace mqt::bench::detail {
 
-inline constexpr double HALF_PI = std::numbers::pi / 2.;
+/// Return the good-state probability for a Grover angle in radians.
 inline double amplitudeAt(double angle) {
   const auto sine = std::sin(angle);
   return sine * sine;
@@ -30,7 +29,12 @@ inline double amplitudeAt(double angle) {
 
 /// Validate the preparation and sort its good states for lookup.
 llvm::Error normalizeQAEProblem(QAEProblem& problem);
+
+/// Return the probability of one outcome after the given Grover iterations.
 double amplifiedOutcomeProbability(const QAEProblem& problem, size_t iterations,
                                    std::string_view outcome);
+
+/// Count shots whose outcomes belong to the sorted set of good states.
 size_t countGoodShots(const QAEProblem& problem, const Counts& counts);
+
 } // namespace mqt::bench::detail

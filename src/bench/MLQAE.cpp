@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <system_error>
 #include <utility>
@@ -79,8 +80,8 @@ double fitLikelihood(std::vector<LikelihoodTerm>& terms) {
       }
       double slope = 0.;
       for (const auto& t : terms) {
-        const auto tangent =
-            std::tan(detail::HALF_PI * std::remainder(mid * t.frequency, 2.));
+        const auto tangent = std::tan((std::numbers::pi / 2.) *
+                                      std::remainder(mid * t.frequency, 2.));
         if (t.good != 0) {
           slope += t.frequency * static_cast<double>(t.good) / tangent;
         }
@@ -99,7 +100,7 @@ double fitLikelihood(std::vector<LikelihoodTerm>& terms) {
     double loss = 0.;
     for (auto& t : terms) {
       const auto angle =
-          detail::HALF_PI * std::remainder(candidate * t.frequency, 2.);
+          (std::numbers::pi / 2.) * std::remainder(candidate * t.frequency, 2.);
       const auto total = static_cast<double>(t.total);
       const auto sine = std::sin(angle);
       const auto cosine = std::cos(angle);
@@ -115,7 +116,7 @@ double fitLikelihood(std::vector<LikelihoodTerm>& terms) {
     }
     left = right;
   }
-  return detail::amplitudeAt(detail::HALF_PI * bestAngle);
+  return detail::amplitudeAt((std::numbers::pi / 2.) * bestAngle);
 }
 
 } // namespace

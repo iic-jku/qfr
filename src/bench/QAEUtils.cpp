@@ -84,4 +84,5 @@ size_t countGoodShots(const QAEProblem& problem, const Counts& counts) {
   }
   return good;
 }
+
 } // namespace mqt::bench::detail

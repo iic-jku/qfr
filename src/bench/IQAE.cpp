@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <system_error>
 #include <utility>
@@ -28,27 +29,33 @@
 namespace mqt::bench {
 
 namespace {
+
 // Allow for rounding in the count ratio, inverse rotation and squared sine
 // before intersecting intervals or testing their width.
 constexpr double ROUNDING_MARGIN = 8. * std::numeric_limits<double>::epsilon();
+
 } // namespace
 
 IQAEEstimation::IQAEEstimation(QAE round, double epsilon, double logBound,
                                size_t maxBatches)
     : round_(std::move(round)), epsilon_(epsilon), logBound_(logBound),
-      remaining_(maxBatches), high_(detail::HALF_PI) {}
+      remaining_(maxBatches), high_(std::numbers::pi / 2.) {}
 
 llvm::Expected<IQAEEstimation> IQAEEstimation::create(QAEProblem problem,
                                                       double epsilon,
                                                       double confidence,
                                                       size_t maxBatches) {
-  if (!std::isfinite(epsilon) || epsilon <= 0. || epsilon >= 0.5 ||
-      !std::isfinite(confidence) || confidence <= 0. || confidence >= 1. ||
-      maxBatches == 0) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "IQAE requires 0 < epsilon < 0.5, 0 < confidence < 1, and a positive "
-        "batch budget");
+  if (!std::isfinite(epsilon) || epsilon <= 0. || epsilon >= 0.5) {
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "iQAE requires 0 < epsilon < 0.5");
+  }
+  if (!std::isfinite(confidence) || confidence <= 0. || confidence >= 1.) {
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "iQAE requires 0 < confidence < 1");
+  }
+  if (maxBatches == 0) {
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "iQAE requires a positive batch budget");
   }
   // Budget one Hoeffding interval for every possible start and length of a
   // sequence of batches at a fixed power, including repeated looks at its
@@ -80,7 +87,7 @@ llvm::Expected<std::pair<double, double>>
 IQAEEstimation::observe(const Counts& counts) {
   if (remaining_ == 0) {
     return llvm::createStringError(std::errc::invalid_argument,
-                                   "IQAE has no pending round");
+                                   "iQAE has no pending round");
   }
   auto shots = detail::validateCounts(counts, round_.output().width);
   if (!shots) {
@@ -89,11 +96,11 @@ IQAEEstimation::observe(const Counts& counts) {
   if (batchSize_ != 0 && *shots != batchSize_) {
     return llvm::createStringError(
         std::errc::invalid_argument,
-        "IQAE requires the same shot count in each batch");
+        "iQAE requires the same shot count in each batch");
   }
   if (*shots > std::numeric_limits<size_t>::max() - total_) {
     return llvm::createStringError(std::errc::value_too_large,
-                                   "pooled IQAE shot count exceeds size_t");
+                                   "pooled iQAE shot count exceeds size_t");
   }
   const auto total = total_ + *shots;
   const auto good =
@@ -106,8 +113,9 @@ IQAEEstimation::observe(const Counts& counts) {
   const auto unamplify = [&](double probability) {
     const auto angle =
         std::atan2(std::sqrt(probability), std::sqrt(1. - probability));
-    const auto offset = lobe_ % 2 == 0 ? angle : detail::HALF_PI - angle;
-    return std::fma(static_cast<double>(lobe_), detail::HALF_PI, offset) /
+    const auto offset =
+        lobe_ % 2 == 0 ? angle : (std::numbers::pi / 2.) - angle;
+    return std::fma(static_cast<double>(lobe_), std::numbers::pi / 2., offset) /
            static_cast<double>(frequency);
   };
   const auto [lower, upper] = std::minmax({
@@ -120,7 +128,7 @@ IQAEEstimation::observe(const Counts& counts) {
     remaining_ = 0;
     return llvm::createStringError(
         std::errc::invalid_argument,
-        "IQAE observations give disjoint confidence intervals");
+        "iQAE observations give disjoint confidence intervals");
   }
 
   low_ = low;
@@ -134,7 +142,7 @@ IQAEEstimation::observe(const Counts& counts) {
   }
   if (remaining_ == 0) {
     return llvm::createStringError(std::errc::result_out_of_range,
-                                   "IQAE exhausted its batch budget before "
+                                   "iQAE exhausted its batch budget before "
                                    "reaching the requested accuracy");
   }
   total_ = total;
@@ -143,16 +151,18 @@ IQAEEstimation::observe(const Counts& counts) {
   // and keeps the amplified interval on one monotone branch of sin².
   constexpr auto maxFrequency =
       (2 * static_cast<int64_t>(QAEOptions::MAX_ITERATIONS)) + 1;
-  auto candidate = static_cast<int64_t>(std::min(
-      static_cast<double>(maxFrequency), detail::HALF_PI / (high - low)));
+  auto candidate =
+      static_cast<int64_t>(std::min(static_cast<double>(maxFrequency),
+                                    (std::numbers::pi / 2.) / (high - low)));
   if (candidate % 2 == 0) {
     --candidate;
   }
   for (; candidate >= 2 * frequency; candidate -= 2) {
     const auto scale = static_cast<double>(candidate);
     const auto branch =
-        static_cast<int64_t>(std::floor(scale * low / detail::HALF_PI));
-    if (scale * high <= static_cast<double>(branch + 1) * detail::HALF_PI) {
+        static_cast<int64_t>(std::floor(scale * low / (std::numbers::pi / 2.)));
+    if (scale * high <=
+        static_cast<double>(branch + 1) * (std::numbers::pi / 2.)) {
       round_.options_.iterations = static_cast<size_t>(candidate / 2);
       lobe_ = branch;
       good_ = 0;
