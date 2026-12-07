@@ -180,6 +180,7 @@ nitpick_ignore_regex = [
     ("py:class", r"_(CompilerInput|CompilerInputT|CompilerTarget|CompilerOutput|CompileOptions|ProgramT|SourceT)"),
     ("py:(class|obj)", r"_TargetResult(?:T_co)?"),
     ("py:class", r"qiskit\.result\.models\.ExperimentResult"),
+    ("py:class", r"cudaq\._experimental\.CustomTarget"),
     (
         "py:class",
         r"Annotated\[numpy\.typing\.NDArray\[numpy\.(?:complex128|float64)\], \{.*\}\]",

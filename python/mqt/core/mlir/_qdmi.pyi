@@ -44,7 +44,9 @@ class Readout:
 class Context:
     """Retain a QDMI device and target snapshot."""
 
-    def __init__(self, device: mqt.core.qdmi.Device) -> None:
+    def __init__(
+        self, device: mqt.core.qdmi.Device, *, program_format: mqt.core.qdmi.ProgramFormat | None = None
+    ) -> None:
         """Create an execution context from an open device."""
 
     @property

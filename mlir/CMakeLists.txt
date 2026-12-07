@@ -71,6 +71,14 @@ add_dependencies(
   MLIROpenQASMTransformsIncGen)
 add_subdirectory(lib)
 add_subdirectory(tools)
+# CUDA-Q ships for Linux x86_64/aarch64 and Apple Silicon.
+if(
+  (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|aarch64)$") OR
+  (CMAKE_SYSTEM_NAME STREQUAL "Darwin"
+       AND (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"
+            OR (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64"))))
+  add_subdirectory(lib/Runtime/CUDAQ)
+endif()
 
 # add test code
 if(BUILD_MQT_CORE_TESTS)

@@ -105,6 +105,12 @@ catalyst = [
   platform_machine=='aarch64')) or (sys_platform=='darwin' and platform_machine=='arm64'))\
   """,
 ]
+cudaq = [
+  """\
+  cudaq>=0.17,<1; python_version<'3.15' and ((sys_platform=='linux' and (platform_machine=='x86_64' or \
+  platform_machine=='aarch64')) or (sys_platform=='darwin' and platform_machine=='arm64'))\
+  """,
+]
 pennylane = [
   "numpy>=2",
   "numpy>=2.1; python_version>='3.13'",
@@ -220,6 +226,7 @@ version = ">=1.10"
 
 [tool.scikit-build.sdist]
 
+include = [ "mlir/lib/**" ]
 exclude = [
   "**/.github",
   "**/doc",
@@ -229,6 +236,8 @@ exclude = [
   "**/plots",
   "**/test",
   "**/tests",
+  "/CMakeUserPresets.json",
+  "/vendor/cudaq/stubs",
 ]
 
 [tool.scikit-build.wheel]
@@ -450,6 +459,10 @@ olt = "olt"
 exclude = [
   "docs/**",
 ]
+
+[tool.ty.environment]
+# MQT Core's stubs describe the CUDA-Q endpoint on platforms without CUDA-Q wheels.
+extra-paths = [ "vendor/cudaq/stubs" ]
 
 [tool.ty.rules]
 all = "error"
