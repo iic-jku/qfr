@@ -19,6 +19,7 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Support/TypeID.h"
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -30,6 +31,19 @@
 #include <optional>
 
 namespace mlir::qco {
+
+std::optional<TypeID> getFixedGateInverseType(Operation* op) {
+  return llvm::TypeSwitch<Operation*, std::optional<TypeID>>(op)
+      .Case<HOp, XOp, YOp, ZOp, SWAPOp, ECROp, RCCXOp>(
+          [](auto gate) { return gate->getName().getTypeID(); })
+      .Case([](SOp) { return TypeID::get<SdgOp>(); })
+      .Case([](SdgOp) { return TypeID::get<SOp>(); })
+      .Case([](TOp) { return TypeID::get<TdgOp>(); })
+      .Case([](TdgOp) { return TypeID::get<TOp>(); })
+      .Case([](SXOp) { return TypeID::get<SXdgOp>(); })
+      .Case([](SXdgOp) { return TypeID::get<SXOp>(); })
+      .Default([](auto*) { return std::nullopt; });
+}
 
 bool hasLinearQubitCapture(Operation* operation) {
   bool hasCapture = false;

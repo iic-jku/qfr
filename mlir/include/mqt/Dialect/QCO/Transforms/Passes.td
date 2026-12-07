@@ -867,13 +867,21 @@ def AuxiliaryQubitHoisting
 
 def QuantumFunctionBoundaryCommutation
     : Pass<"quantum-function-boundary-commutation", "mlir::ModuleOp"> {
-  let summary = "Cancel self-inverse gates across a call boundary";
+  let summary = "Cancel inverse gate pairs across direct calls";
   let description = [{
-        Cancel adjacent X, Y, Z, and H pairs at private function arguments
-        and results. Every direct caller must supply or consume the matching
-        gate in the call's block. The function keeps its symbol and signature.
-        Indirect symbol uses and self-recursion prevent cancellation.
-    }];
+    A caller may apply S just before passing a qubit to a private helper
+    that starts with Sdg. If every caller supplies the same inverse, the
+    pass can remove Sdg from the helper and S from each caller. The same
+    rule applies to gates on returned qubits. The function keeps its symbol
+    and signature.
+
+    The pass matches standard fixed-gate inverses such as H/H, S/Sdg,
+    T/Tdg, and SX/SXdg, as well as gates such as SWAP, ECR, and DCX. It also
+    matches rotations and phase gates with opposite constant angles or
+    an explicit negation of the same SSA value. A multi-qubit gate must
+    meet the call boundary on all of its wires. Indirect symbol uses and
+    self-recursion prevent cancellation.
+  }];
 }
 
 //===----------------------------------------------------------------------===//

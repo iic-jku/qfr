@@ -17,6 +17,7 @@
 
 #include "IPOTestFixture.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Operation.h"
@@ -65,6 +66,81 @@ TEST_F(QCOFunctionBoundaryCommutationTest, CancelsAtRepeatedCalls) {
   input->walk([](XOp) { ADD_FAILURE() << "all X gates should cancel"; });
   input->walk([](YOp) { ADD_FAILURE() << "all Y gates should cancel"; });
   input->walk([](ZOp) { ADD_FAILURE() << "all Z gates should cancel"; });
+}
+
+TEST_F(QCOFunctionBoundaryCommutationTest, CancelsExactInverses) {
+  auto input = parseModule(R"mlir(
+    !q = !qco.qubit
+    func.func private @gate(%theta: f64, %a: !q, %b: !q, %c: !q)
+        -> (!q, !q, !q) attributes {mqt.unitary} {
+      %u, %v = qco.dcx %b, %a : !q, !q
+      %s = qco.s %v : !q
+      %r = qco.rz(%theta) %s : !q
+      %z = qco.tdg %c : !q
+      %p, %q = qco.ecr %r, %u : !q, !q
+      return %p, %q, %z : !q, !q, !q
+    }
+    func.func @caller(%theta: f64, %a: !q, %b: !q, %c: !q)
+        -> (!q, !q, !q) {
+      %neg = arith.negf %theta : f64
+      %c0 = qco.t %c : !q
+      %a0 = qco.rz(%neg) %a : !q
+      %a1 = qco.sdg %a0 : !q
+      %a2, %b0 = qco.dcx %a1, %b : !q, !q
+      %r:3 = qco.call @gate(%theta, %a2, %b0, %c0)
+          : (f64, !q, !q, !q) -> (!q, !q, !q)
+      %u, %v = qco.ecr %r#0, %r#1 : !q, !q
+      return %u, %v, %r#2 : !q, !q, !q
+    }
+  )mlir");
+  ASSERT_TRUE(input);
+  ASSERT_TRUE(succeeded(verifyLinearity(*input)));
+  ASSERT_TRUE(
+      succeeded(runStage(*input, createQuantumFunctionBoundaryCommutation())));
+  ASSERT_TRUE(succeeded(verifyLinearity(*input)));
+  auto gate = input->lookupSymbol<func::FuncOp>("gate");
+  auto caller = input->lookupSymbol<func::FuncOp>("caller");
+  ASSERT_TRUE(gate);
+  ASSERT_TRUE(caller);
+  EXPECT_EQ(llvm::range_size(gate.getBody().front()), 1);
+  auto calls = caller.getOps<CallOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(calls));
+  EXPECT_EQ((*calls.begin()).getArgOperands(), caller.getArguments());
+  EXPECT_TRUE(caller.getOps<DCXOp>().empty());
+  EXPECT_TRUE(caller.getOps<ECROp>().empty());
+  EXPECT_TRUE(caller.getOps<SdgOp>().empty());
+  EXPECT_TRUE(caller.getOps<RZOp>().empty());
+  EXPECT_TRUE(caller.getOps<TOp>().empty());
+}
+
+TEST_F(QCOFunctionBoundaryCommutationTest, KeepsPairsWithDifferentActions) {
+  auto input = parseModule(R"mlir(
+    !q = !qco.qubit
+    func.func private @gate(%a: !q, %b: !q, %c: !q)
+        -> (!q, !q, !q) attributes {mqt.unitary} {
+      %pi = arith.constant 3.141592653589793 : f64
+      %a0, %b0 = qco.dcx %a, %b : !q, !q
+      %c0 = qco.rz(%pi) %c : !q
+      return %a0, %b0, %c0 : !q, !q, !q
+    }
+    func.func @caller(%a: !q, %b: !q, %c: !q) -> (!q, !q, !q) {
+      %pi = arith.constant 3.141592653589793 : f64
+      %a0, %b0 = qco.dcx %a, %b : !q, !q
+      %c0 = qco.rz(%pi) %c : !q
+      %r:3 = qco.call @gate(%a0, %b0, %c0)
+          : (!q, !q, !q) -> (!q, !q, !q)
+      return %r#0, %r#1, %r#2 : !q, !q, !q
+    }
+  )mlir");
+  ASSERT_TRUE(input);
+  ASSERT_TRUE(succeeded(verifyLinearity(*input)));
+  ASSERT_TRUE(
+      succeeded(runStage(*input, createQuantumFunctionBoundaryCommutation())));
+  EXPECT_TRUE(succeeded(verifyLinearity(*input)));
+  for (auto function : input->getOps<func::FuncOp>()) {
+    EXPECT_TRUE(llvm::hasSingleElement(function.getOps<DCXOp>()));
+    EXPECT_TRUE(llvm::hasSingleElement(function.getOps<RZOp>()));
+  }
 }
 
 TEST_F(QCOFunctionBoundaryCommutationTest, KeepsGateInAnotherBlock) {

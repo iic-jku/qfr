@@ -22,6 +22,7 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <optional>
@@ -29,7 +30,7 @@
 namespace mlir::qco {
 
 /// Index uses of top-level symbols once, without entering nested symbol tables.
-template <typename Call = func::CallOp> class DirectCallInventory {
+class DirectCallInventory {
 public:
   explicit DirectCallInventory(ModuleOp moduleOp) {
     auto uses = SymbolTable::getSymbolUses(&moduleOp.getBodyRegion());
@@ -49,7 +50,7 @@ public:
       if (!calls) {
         continue;
       }
-      auto call = dyn_cast<Call>(use.getUser());
+      auto call = dyn_cast<CallOpInterface>(use.getUser());
       if (isDirectCall(call, symbol)) {
         calls->push_back(call);
       } else {
@@ -59,14 +60,29 @@ public:
   }
 
   /// The view lasts until the callee's calls are replaced.
-  [[nodiscard]] ArrayRef<Call> getCalls(func::FuncOp callee) const {
+  [[nodiscard]] ArrayRef<CallOpInterface> getCalls(func::FuncOp callee) const {
     auto it = calls_.find(callee.getSymNameAttr());
-    return it != calls_.end() && it->second ? ArrayRef<Call>(*it->second)
-                                            : ArrayRef<Call>();
+    if (it == calls_.end() || !it->second) {
+      return {};
+    }
+    return *it->second;
+  }
+
+  /// Signature changes can rebuild ordinary function calls.
+  [[nodiscard]] ArrayRef<CallOpInterface>
+  getFunctionCalls(func::FuncOp callee) const {
+    auto calls = getCalls(callee);
+    if (llvm::any_of(calls, [](CallOpInterface call) {
+          return !isa<func::CallOp>(call.getOperation());
+        })) {
+      return {};
+    }
+    return calls;
   }
 
 private:
-  [[nodiscard]] static bool isDirectCall(Call call, SymbolRefAttr symbol) {
+  [[nodiscard]] static bool isDirectCall(CallOpInterface call,
+                                         SymbolRefAttr symbol) {
     if (!call || !isa<func::CallOp, qco::CallOp>(call.getOperation()) ||
         cast<SymbolRefAttr>(call.getCallableForCallee()) != symbol ||
         call.getArgAttrsAttr() || call.getResAttrsAttr()) {
@@ -79,14 +95,14 @@ private:
     // A symbol-use walk reports identical attribute values only once.
     // Check that metadata does not repeat the callee reference.
     return !attributes
-                .template walk<WalkOrder::PreOrder>([&](SymbolRefAttr attr) {
+                .walk<WalkOrder::PreOrder>([&](SymbolRefAttr attr) {
                   return attr == symbol ? WalkResult::interrupt()
                                         : WalkResult::skip();
                 })
                 .wasInterrupted();
   }
 
-  DenseMap<StringAttr, std::optional<SmallVector<Call>>> calls_;
+  DenseMap<StringAttr, std::optional<SmallVector<CallOpInterface>>> calls_;
 };
 
 } // namespace mlir::qco
