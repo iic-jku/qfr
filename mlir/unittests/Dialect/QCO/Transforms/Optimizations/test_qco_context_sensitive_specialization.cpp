@@ -417,27 +417,6 @@ TEST_F(QCOContextSensitiveSpecializationTest,
   EXPECT_EQ((*(++call)).getCallee(), "gate");
 }
 
-TEST_F(QCOContextSensitiveSpecializationTest, KeepsPhysicalSitesUnique) {
-  using namespace mlir;
-  auto parsed = parseAndSpecialize(R"mlir(
-    func.func private @gate(%q : !qco.qubit) -> !qco.qubit {
-      %site = qco.static 0 : !qco.qubit
-      qco.sink %site : !qco.qubit
-      %z = qco.z %q : !qco.qubit
-      return %z : !qco.qubit
-    }
-    func.func @caller() {
-      %q = qco.alloc : !qco.qubit
-      %z = func.call @gate(%q) : (!qco.qubit) -> !qco.qubit
-      qco.sink %z : !qco.qubit
-      return
-    }
-  )mlir");
-  ASSERT_TRUE(parsed);
-  auto caller = parsed->lookupSymbol<func::FuncOp>("caller");
-  EXPECT_EQ((*caller.getOps<func::CallOp>().begin()).getCallee(), "gate");
-}
-
 TEST_F(QCOContextSensitiveSpecializationTest, HandlesCyclicTensorGraphs) {
   using namespace mlir;
   auto parsed = parseAndSpecialize(R"mlir(

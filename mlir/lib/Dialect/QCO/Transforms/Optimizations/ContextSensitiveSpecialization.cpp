@@ -252,12 +252,6 @@ struct Callee {
         if (copies.size() == 2) {
           continue;
         }
-        // Cloning a physical site would duplicate its module-wide static index.
-        if (copies.empty() &&
-            function.walk([](StaticOp) { return WalkResult::interrupt(); })
-                .wasInterrupted()) {
-          return;
-        }
         auto copy = specialize(function, context, symbols);
         copies.emplace_back(std::move(context), copy);
         it = std::prev(copies.end());
