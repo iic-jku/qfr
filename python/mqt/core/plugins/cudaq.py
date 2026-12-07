@@ -13,20 +13,17 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"functools", "io", "weakref"}
+__lazy_modules__ = {"base64"}
 
-from functools import lru_cache
-from io import BytesIO
-from typing import TYPE_CHECKING, cast
-from weakref import finalize
+from base64 import b64encode
+from functools import cache
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from cudaq._experimental import CustomTarget
-    from cudaq._experimental.runtime_endpoint import CompiledModule, KernelArgs, SampleResult
+    from collections.abc import Callable
+    from pathlib import Path
 
-    from mqt.core.mlir import CompiledProgram
-    from mqt.core.mlir._qdmi import Context
-    from mqt.core.typing import QDMIJobParameters
+    from cudaq._experimental import CustomTarget
 
 __all__ = ["set_target"]
 
@@ -43,64 +40,29 @@ _PROGRAM_FORMATS = {
 _JOB_OPTIONS = frozenset(f"job_custom{index}" for index in range(1, 6))
 
 
-class _Endpoint:
-    is_simulator = False
-    supports_jit = False
+def _encode_option(value: bytes) -> str:
+    return "base64_" + b64encode(value).decode("ascii")
 
-    def __init__(self, execution: Context, job_parameters: QDMIJobParameters) -> None:
-        self._execution = execution
-        self._job_parameters = job_parameters
 
-        # Retain two specializations on this target snapshot for alternating inputs.
-        @lru_cache(maxsize=2)
-        def compile_quake(source: bytes) -> CompiledProgram:
-            from mqt.core.mlir import QCProgram, compile_program
+@cache
+def _manifest_option(discover: Callable[[Callable[[Path], None]], None]) -> str:
+    paths: list[Path] = []
+    discover(paths.append)
+    return _encode_option(b"\0".join(map(bytes, paths)))
 
-            return compile_program(QCProgram.from_quake(source), target=execution.environment)
 
-        self._compile = compile_quake
-        # CUDA-Q can retain the endpoint until after Python extension shutdown.
-        finalize(self, vars(self).clear)
-
-    def sample(
-        self,
-        module: CompiledModule,
-        _args: KernelArgs,
-        *,
-        shots_count: int,
-        explicit_measurements: bool,
-    ) -> SampleResult:
-        from cudaq import SampleResult
-
-        from mqt.core.mlir._qdmi import Readout
-        from mqt.core.qdmi import Job
-
-        # CUDA-Q checks the target capability before invoking the endpoint.
-        del explicit_measurements
-        mlir_module = module.mlir_module
-        if not module.is_fully_specialized or mlir_module is None:
-            msg = "QDMI sampling requires a fully specialized CUDA-Q kernel."
+def _native_target_options(
+    discover: Callable[[Callable[[Path], None]], None], /, **options: str | int
+) -> dict[str, str | int]:
+    # Both Python distributions use this encoder with their own copy of discovery.
+    for name, value in options.items():
+        if not name or ";" in name or "\0" in name:
+            msg = f"Invalid CUDA-Q target option name {name!r}."
             raise ValueError(msg)
-        bytecode = BytesIO()
-        # Version 4 exposes Quake's inherent attributes without loading its dialect.
-        mlir_module.operation.write_bytecode(bytecode, desired_version=4)
-        program = self._compile(bytecode.getvalue())
-        width = program.result_width
-        if width is None:
-            msg = "QDMI sampling requires a compiled program with binary measurement results."
-            raise RuntimeError(msg)
-        job = self._execution.try_submit((program,), shots_count, **self._job_parameters)
-        if job is None:
-            msg = "The QDMI device declined the compiled program."
-            raise RuntimeError(msg)
-        if not job.wait():
-            msg = "QDMI job did not finish."
-            raise RuntimeError(msg)
-        status = job.check()
-        if status != Job.Status.DONE:
-            msg = f"QDMI job did not complete successfully (status: {status.name})."
-            raise RuntimeError(msg)
-        return SampleResult(Readout(job, width, shots_count, result_layout=program.result_layout).counts())
+        if isinstance(value, str) and (not value or ";" in value or "\0" in value or value.startswith("base64_")):
+            options[name] = _encode_option(value.encode())
+    options["__qdmi_manifests"] = _manifest_option(discover)
+    return options
 
 
 def set_target(device: str, *, program_format: str = "auto", **job_options: str) -> CustomTarget | None:
@@ -142,47 +104,14 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
         raise ImportError(msg) from exc
 
     if cudaq.has_target("qdmi"):
-        from mqt.core._qdmi_discovery import cudaq_manifest_option
+        from mqt.core._qdmi_discovery import discover_qdmi_manifests
 
-        cudaq.set_target(
-            "qdmi",
-            device=device,
-            program_format=program_format,
-            __qdmi_manifests=cudaq_manifest_option(),
-            **job_options,
+        options = _native_target_options(
+            discover_qdmi_manifests, device=device, program_format=program_format, **job_options
         )
+        cudaq.set_target("qdmi", **options)
         return None
 
-    try:
-        from cudaq._experimental import (  # ruff: ignore[import-private-name]
-            Codegen,
-            CompileTarget,
-            CustomTarget,
-            NoiseSupport,
-            QuakeReferenceSemanticsProfile,
-        )
-    except ImportError as exc:
-        msg = "The QDMI Python endpoint requires CUDA-Q's experimental CustomTarget interface."
-        raise ImportError(msg) from exc
+    from mqt.core.plugins._cudaq_endpoint import set_python_target
 
-    # Keep compiler and driver discovery behind the native-target check.
-    from mqt.core.mlir._qdmi import Context
-    from mqt.core.qdmi import ProgramFormat, builtin_driver
-
-    # Reference lowering also removes temporary storage from specialized vector arguments.
-    compile_target = CompileTarget(ir_output_profile=QuakeReferenceSemanticsProfile(), codegen=Codegen(""))
-    compile_target.fully_specialize = True
-    compile_target.argument_synth_change_semantics = True
-    compile_target.noise_support = NoiseSupport.unsupported
-    compile_target.support_conditionals_on_measure_results = False
-    compile_target.support_explicit_measurements = False
-    compile_target.support_sample_without_measurements = False
-    requested_format = None if program_format == "auto" else ProgramFormat[program_format.upper().replace("-", "_")]
-    execution = Context(builtin_driver.open_device(device), program_format=requested_format)
-    parameters = cast("QDMIJobParameters", {name.removeprefix("job_"): value for name, value in job_options.items()})
-    target = CustomTarget(
-        compile_target=compile_target,
-        runtime_endpoint=_Endpoint(execution, parameters),
-    )
-    cudaq.set_target(target)
-    return target
+    return set_python_target(device, program_format, job_options)

@@ -13,7 +13,7 @@ target_link_libraries(
 
 # CUDA-Q and MQT Core link different LLVM SDKs. The linker export list also
 # localizes symbols from static libraries, which source visibility cannot do.
-set(api executeMQTCUDAQRequestV2)
+set(api executeMQTCUDAQRequestV3)
 if(APPLE)
   target_link_options(cudaq-mqt-qdmi-private PRIVATE "LINKER:-exported_symbol,_${api}")
 else()

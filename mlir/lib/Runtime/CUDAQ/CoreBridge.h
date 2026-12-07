@@ -28,7 +28,8 @@ typedef struct {
   MQT_CUDAQ_Buffer manifests;
   const char* device;
   const char* format;
-  const char* custom[5];
+  /// A null data pointer leaves the custom parameter unset.
+  MQT_CUDAQ_Buffer custom[5];
   const MQT_CUDAQ_Buffer* programs;
   size_t programCount;
   size_t shots;
@@ -58,7 +59,7 @@ typedef int (*MQT_CUDAQ_Receiver)(void* context, size_t programIndex,
 ///
 /// Inputs are borrowed for the call. The receiver must copy results it retains.
 __attribute__((visibility("default"))) void
-executeMQTCUDAQRequestV2(const MQT_CUDAQ_Request* input, void* context,
+executeMQTCUDAQRequestV3(const MQT_CUDAQ_Request* input, void* context,
                          MQT_CUDAQ_Receiver receive);
 #ifdef __cplusplus
 }

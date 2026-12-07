@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import math
 import sys
+from base64 import b64decode
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import Mock, patch
 
@@ -96,20 +98,27 @@ def test_cudaq_delegates_to_native_target() -> None:
     """Delegate before importing the Python compiler or QDMI modules."""
     cudaq = Mock()
     cudaq.has_target.return_value = True
+    path = Path("/devices; one/manifest.qdmi.json")
     with (
         patch.dict(
             sys.modules, {"cudaq": cudaq, "cudaq._experimental": None, "mqt.core.mlir": None, "mqt.core.qdmi": None}
         ),
-        patch("mqt.core._qdmi_discovery.cudaq_manifest_option", return_value="provider-paths"),
+        patch("mqt.core._qdmi_discovery.discover_qdmi_manifests", side_effect=lambda add: add(path)),
     ):
-        assert set_target("iqm.default", program_format="iqm-json", job_custom1="setting") is None
-    cudaq.set_target.assert_called_once_with(
-        "qdmi",
-        device="iqm.default",
-        program_format="iqm-json",
-        job_custom1="setting",
-        __qdmi_manifests="provider-paths",
-    )
+        assert (
+            set_target("iqm.default", program_format="iqm-json", job_custom1="base64_value;2\0tail", job_custom2="")
+            is None
+        )
+    (target,) = cudaq.set_target.call_args.args
+    options = cudaq.set_target.call_args.kwargs
+    assert (target, options["device"], options["program_format"]) == ("qdmi", "iqm.default", "iqm-json")
+    for key, value in (
+        ("__qdmi_manifests", bytes(path)),
+        ("job_custom1", b"base64_value;2\0tail"),
+        ("job_custom2", b""),
+    ):
+        assert options[key].startswith("base64_")
+        assert b64decode(options[key][7:], validate=True) == value
 
 
 def test_cudaq_target_errors() -> None:

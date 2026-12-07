@@ -65,7 +65,7 @@ static std::optional<QDMI_Program_Format> selectFormat(llvm::StringRef format) {
   return selected;
 }
 
-void executeMQTCUDAQRequestV2(const MQT_CUDAQ_Request* input, void* context,
+void executeMQTCUDAQRequestV3(const MQT_CUDAQ_Request* input, void* context,
                               MQT_CUDAQ_Receiver receive) try {
   const auto& request = *input;
   const auto selected = selectFormat(request.format);
@@ -111,8 +111,9 @@ void executeMQTCUDAQRequestV2(const MQT_CUDAQ_Request* input, void* context,
   qdmi::JobParameters parameters{.shots = request.shots};
   const std::span settings(request.custom);
   for (size_t i = 0; i < settings.size(); ++i) {
-    if (settings[i] != nullptr) {
-      parameters.custom[i] = std::string(settings[i]);
+    const auto [data, size] = settings[i];
+    if (data != nullptr) {
+      parameters.custom[i] = std::string(data, size);
     }
   }
 
