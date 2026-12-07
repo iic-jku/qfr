@@ -2138,9 +2138,9 @@ before conversion to QCO.)pb");
           R"pb(Import a specialized CUDA-Q kernel as a QC program.
 
 The kernel must have one straight-line entry point with statically sized qubit
-allocations and terminal measurements. The result register contains the
-measured qubits in allocation order. Importing the program does not require
-CUDA-Q to be installed.
+allocations and terminal measurements. A measurement may precede operations on
+other qubits. The result register contains the measured qubits in allocation
+order. Importing the program does not require CUDA-Q to be installed.
 
 Args:
     source: Generic Quake MLIR assembly as text or UTF-8 bytes, or MLIR

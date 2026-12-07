@@ -92,6 +92,36 @@ module {
             std::string::npos);
 }
 
+TEST(QuakeImport, DefersDisjointMeasurementsPastGates) {
+  constexpr std::string_view source = R"mlir(
+module {
+  func.func @kernel() attributes {"cudaq-entrypoint"} {
+    %a = "quake.alloca"() : () -> !quake.ref
+    %b = "quake.alloca"() : () -> !quake.ref
+    "quake.x"(%a) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+    %m0 = "quake.mz"(%a) : (!quake.ref) -> !cc.measure_handle
+    "quake.x"(%b) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+    "quake.dealloc"(%a) : (!quake.ref) -> ()
+    %m1 = "quake.mz"(%b) : (!quake.ref) -> !cc.measure_handle
+    return
+  }
+}
+)mlir";
+  expectQuakeShots(source, "11");
+  auto qc = mlir::QCProgram::fromQuakeString(source);
+  MQT_ASSERT_SUCCESS(qc);
+  ASSERT_TRUE(mlir::succeeded(std::move(*qc).intoOpenQASM2()));
+
+  std::string overlap(source);
+  constexpr std::string_view disjoint = R"("quake.x"(%b))";
+  overlap.replace(overlap.find(disjoint), disjoint.size(), R"("quake.x"(%a))");
+  auto invalid = mlir::QCProgram::fromQuakeString(overlap);
+  ASSERT_FALSE(static_cast<bool>(invalid));
+  EXPECT_NE(
+      llvm::toString(invalid.takeError()).find("acts on a measured qubit"),
+      std::string::npos);
+}
+
 TEST(QuakeImport, ProjectsCombinedMeasurementInAllocationOrder) {
   expectQuakeShots(R"mlir(
 module {

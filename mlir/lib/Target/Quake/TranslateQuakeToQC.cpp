@@ -113,11 +113,13 @@ public:
     }
     auto result =
         builder_.allocClassicalBitRegister(measurementCount_, "result");
-    // CUDA-Q's global result orders selected sites by allocation, not by mz.
+    // Defer measurements past operations on disjoint qubits so the exported
+    // circuit has terminal readout. CUDA-Q orders the results by allocation.
     int64_t column = 0;
     for (const auto& site : sites_) {
-      if (site.measurement) {
-        builder_.storeClassicalBit(site.measurement, result, column++);
+      if (site.measured) {
+        builder_.storeClassicalBit(builder_.measure(site.qubit), result,
+                                   column++);
       }
     }
     for (const auto& site : sites_) {
@@ -134,7 +136,8 @@ private:
 
   struct Site {
     Value qubit;
-    Value measurement;
+    bool measured = false;
+    bool released = false;
   };
 
   // combine-measurements widens mz to the whole register and records the
@@ -161,7 +164,7 @@ private:
       auto index = info != nullptr && info->size() == 2
                        ? info->front().getAsUINT64()
                        : std::nullopt;
-      if (!index || *index >= sites_.size() || !sites_[*index].measurement ||
+      if (!index || *index >= sites_.size() || !sites_[*index].measured ||
           !selected.insert(*index).second ||
           pair->front().getAsUINT64() != ordinal || !(*info)[1].getAsString()) {
         return entry.emitOpError(
@@ -170,7 +173,7 @@ private:
     }
     for (auto [i, site] : llvm::enumerate(sites_)) {
       if (!selected.contains(i)) {
-        site.measurement = {};
+        site.measured = false;
       }
     }
     measurementCount_ = static_cast<int64_t>(outputs->size());
@@ -183,7 +186,7 @@ private:
       auto it = references_.find(value);
       if (it == references_.end() ||
           (hasDeallocated_ && llvm::any_of(it->second, [&](size_t i) {
-             return !sites_[i].qubit;
+             return sites_[i].released;
            }))) {
         return op.emitOpError(
             "requires live, statically known qubit references");
@@ -216,7 +219,7 @@ private:
         sites_.reserve(sites_.size() + *count);
         for (auto& index : refs) {
           index = sites_.size();
-          sites_.push_back({qc::AllocOp::create(builder_).getResult(), {}});
+          sites_.push_back({qc::AllocOp::create(builder_).getResult()});
         }
         references_.try_emplace(op.getResult(0), refs);
         return success();
@@ -228,7 +231,7 @@ private:
       auto index = referenceIndex(op);
       if (refs != references_.end() && index && *index < refs->second.size()) {
         const auto site = refs->second[*index];
-        if (sites_[site].qubit) {
+        if (!sites_[site].released) {
           references_.try_emplace(op.getResult(0),
                                   refs->second.slice(*index, 1));
           return success();
@@ -257,11 +260,10 @@ private:
                name == "quake.mz" || name == "quake.mx" || name == "quake.my" ||
                name == "quake.reset") {
       return translateEffect(op, name);
-    } else if (measurementCount_ == 0) {
+    } else {
       return translateGate(op, name.drop_front(6));
     }
-    return op.emitOpError(
-        "unsupported or malformed specialized Quake operation");
+    return op.emitOpError("malformed specialized Quake operation");
   }
 
   LogicalResult translateEffect(Operation& op, StringRef name) {
@@ -281,17 +283,22 @@ private:
     } else if (name == "quake.dealloc" && op.getNumResults() == 0 &&
                op.getNumOperands() == 1) {
       for (auto index : *refs) {
-        if (!sites_[index].qubit) {
+        auto& site = sites_[index];
+        if (std::exchange(site.released, true)) {
           return op.emitOpError("deallocates a qubit more than once");
         }
-        qc::DeallocOp::create(builder_,
-                              std::exchange(sites_[index].qubit, Value{}));
+        // Keep measured qubits live until deferred readout at the end.
+        if (!site.measured) {
+          qc::DeallocOp::create(builder_, std::exchange(site.qubit, Value{}));
+        }
       }
       hasDeallocated_ = true;
       return success();
-    } else if (name == "quake.reset" && op.getNumResults() == 0 &&
-               measurementCount_ == 0) {
+    } else if (name == "quake.reset" && op.getNumResults() == 0) {
       for (auto index : *refs) {
+        if (sites_[index].measured) {
+          return op.emitOpError("resets a measured qubit");
+        }
         builder_.reset(sites_[index].qubit);
       }
       return success();
@@ -300,7 +307,7 @@ private:
                op.getNumResults() == 1 && op.getResult(0).use_empty()) {
       for (auto index : *refs) {
         auto& site = sites_[index];
-        if (site.measurement) {
+        if (site.measured) {
           return op.emitOpError("repeated qubit measurements are unsupported");
         }
         if (name == "quake.my") {
@@ -309,7 +316,7 @@ private:
         if (name != "quake.mz") {
           builder_.h(site.qubit);
         }
-        site.measurement = builder_.measure(site.qubit);
+        site.measured = true;
         ++measurementCount_;
       }
       return success();
@@ -360,9 +367,13 @@ private:
       return failure();
     }
     llvm::SmallDenseSet<size_t> distinct;
-    if (!llvm::all_of(llvm::concat<const size_t>(*controls, *targets),
-                      [&](size_t i) { return distinct.insert(i).second; })) {
-      return op.emitOpError("aliases a gate control or target");
+    for (auto index : llvm::concat<const size_t>(*controls, *targets)) {
+      if (!distinct.insert(index).second) {
+        return op.emitOpError("aliases a gate control or target");
+      }
+      if (sites_[index].measured) {
+        return op.emitOpError("acts on a measured qubit");
+      }
     }
     const auto targetCount = phase ? 1 : gate->targetCount;
     const bool broadcast = !phase && targetCount == 1;
