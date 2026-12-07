@@ -71,6 +71,7 @@ def test_device_catalog(device_id: str) -> None:
         assert device.qubits_num() == 2
     else:
         device = open_device(device_id)
+    assert device.is_fully_connected() is (device_id == "mqt.ddsim.default")
     assert device.id == device_id
     assert device.name()
     assert device.version()
@@ -82,7 +83,14 @@ def test_device_catalog(device_id: str) -> None:
     assert not device.child_devices()
     operations = device.operations()
     assert operations
-    assert all(operation.name() for operation in operations)
+    placement = {operation.name(): operation.is_applicable_everywhere() for operation in operations}
+    assert all(placement)
+    if device_id == "mqt.ddsim.default":
+        assert placement["gphase"] is True
+        assert placement["mcx"] is True
+        assert all(placement.values())
+    else:
+        assert placement["cz"] is False
     for operation in operations:
         operation_sites = operation.sites()
         if operation_sites is not None:

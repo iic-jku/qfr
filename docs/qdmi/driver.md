@@ -229,6 +229,17 @@ All session keywords map to standard QDMI parameters. They are `token`,
 through `custom5`. The selected driver defines validation, precedence, and the
 meaning of these values.
 
+Use `Device.is_fully_connected()` to check whether every ordered pair of
+distinct sites is coupled. Use `Operation.is_applicable_everywhere()` to check
+whether a local operation applies to every ordered tuple of distinct sites at
+each arity it accepts. Global phase has one valid tuple, the empty tuple. A
+variadic operation can report applicability everywhere even when it has no fixed
+qubit count.
+
+A `True` result lets you skip the corresponding site list. For `False` or
+`None`, query the coupling map or the operation's site list when you need the
+supported tuples. Duration and fidelity can still vary by tuple.
+
 ## Temporary compiler metadata
 
 These versioned properties carry compiler facts until QDMI standardizes them.
@@ -238,6 +249,5 @@ capabilities; hardware-only SC models do not accept programs for execution.
 
 | Property            | Meaning                                              |
 | ------------------- | ---------------------------------------------------- |
-| Device `CUSTOM2`    | `mqt.compiler-target.v1:all-to-all-homogeneous`      |
 | Device `CUSTOM3`    | `mqt.payload-capabilities.v1` JSON                   |
 | Operation `CUSTOM1` | `mqt.compiler-target.v1:arbitrary-positive-controls` |

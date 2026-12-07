@@ -142,7 +142,7 @@ public:
   public:
     /// Create a validated site tuple with optional calibration overrides.
     [[nodiscard]] static llvm::Expected<SiteTuple>
-    create(std::vector<SiteId> sites,
+    create(llvm::ArrayRef<SiteId> sites,
            std::optional<uint64_t> duration = std::nullopt,
            std::optional<double> fidelity = std::nullopt);
 
@@ -156,10 +156,10 @@ public:
     [[nodiscard]] std::optional<double> fidelity() const noexcept;
 
   private:
-    SiteTuple(std::vector<SiteId> sites, std::optional<uint64_t> duration,
+    SiteTuple(llvm::ArrayRef<SiteId> sites, std::optional<uint64_t> duration,
               std::optional<double> fidelity);
 
-    std::vector<SiteId> sites_;
+    llvm::SmallVector<SiteId, 2> sites_;
     std::optional<uint64_t> duration_;
     std::optional<double> fidelity_;
   };

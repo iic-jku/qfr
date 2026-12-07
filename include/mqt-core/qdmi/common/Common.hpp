@@ -59,6 +59,23 @@ struct JobParameters {
 [[nodiscard]] llvm::Error makeError(int status, const llvm::Twine& message);
 
 namespace detail {
+/// Return whether the number of unique ordered tuples covers every placement
+/// of distinct sites.
+[[nodiscard]] constexpr bool coversAllPlacements(size_t sites, size_t arity,
+                                                 size_t tuples) {
+  if (arity > sites) {
+    return tuples == 0;
+  }
+  size_t count = 1;
+  for (size_t i = 0; i < arity; ++i) {
+    if (count > tuples / (sites - i)) {
+      return false;
+    }
+    count *= sites - i;
+  }
+  return count == tuples;
+}
+
 /// Encode a native path for LLVM's UTF-8 Windows filesystem APIs.
 [[nodiscard]] llvm::Expected<std::string>
 pathToString(const std::filesystem::path& path);
@@ -459,6 +476,8 @@ constexpr auto toString(const QDMI_Operation_Property prop) -> const char* {
     return "BLOCKING RADIUS";
   case QDMI_OPERATION_PROPERTY_IDLINGFIDELITY:
     return "IDLING FIDELITY";
+  case QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE:
+    return "IS APPLICABLE EVERYWHERE";
   case QDMI_OPERATION_PROPERTY_ISZONED:
     return "IS ZONED";
   case QDMI_OPERATION_PROPERTY_SITES:
@@ -502,6 +521,8 @@ constexpr auto toString(const QDMI_Device_Property prop) -> const char* {
     return "SITES";
   case QDMI_DEVICE_PROPERTY_OPERATIONS:
     return "OPERATIONS";
+  case QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED:
+    return "IS FULLY CONNECTED";
   case QDMI_DEVICE_PROPERTY_COUPLINGMAP:
     return "COUPLING MAP";
   case QDMI_DEVICE_PROPERTY_LENGTHUNIT:

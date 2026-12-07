@@ -726,9 +726,7 @@ TEST_F(DDSimulatorDeviceTest, QueueLengthIsUnavailable) {
 }
 
 TEST_F(DDSimulatorDeviceTest, ReportsCompilerTargetMetadata) {
-  EXPECT_EQ(
-      value(device.queryCustomProperty<std::string>(CustomProperty::Custom2)),
-      "mqt.compiler-target.v1:all-to-all-homogeneous");
+  EXPECT_EQ(value(device.isFullyConnected()), true);
   const auto capabilities =
       value(device.queryCustomProperty<std::string>(CustomProperty::Custom3));
   ASSERT_TRUE(capabilities.has_value());

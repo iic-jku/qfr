@@ -3416,9 +3416,8 @@ public:
           sites.push_back(nb::cast<std::vector<Target::SiteId>>(tuple));
         }
         std::ranges::sort(sites);
-        for (auto& tuple : sites) {
-          siteTuples.push_back(
-              unwrap(Target::SiteTuple::create(std::move(tuple))));
+        for (const auto& tuple : sites) {
+          siteTuples.push_back(unwrap(Target::SiteTuple::create(tuple)));
         }
       }
       auto capability = unwrap(Target::OperationCapability::create(

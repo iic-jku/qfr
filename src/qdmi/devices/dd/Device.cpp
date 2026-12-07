@@ -295,12 +295,8 @@ auto Device::queryProperty(const QDMI_Device_Property prop, const size_t size,
   case QDMI_DEVICE_PROPERTY_LENGTHSCALEFACTOR:
   case QDMI_DEVICE_PROPERTY_DURATIONSCALEFACTOR:
     return writeValue(1.0, size, value, sizeRet);
-  // Target facts that QDMI v1.3 cannot encode compactly.
-  // TODO(#2093): Remove this compatibility marker when QDMI standardizes
-  // explicit unrestricted connectivity and operation applicability.
-  case QDMI_DEVICE_PROPERTY_CUSTOM2:
-    return writeString("mqt.compiler-target.v1:all-to-all-homogeneous", size,
-                       value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED:
+    return writeValue(true, size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_CUSTOM3:
     return writeString(
         R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"},{"id":"counted-iteration"},{"id":"conditional-loop"},{"id":"multiway-branching"},{"id":"classical-assignment"},{"id":"qir.dynamic-qubit-management"},{"id":"qir.dynamic-result-management"},{"id":"qir.arrays"},{"id":"qir.ir-functions"},{"id":"qir.multiple-return-points"},{"id":"qir.int-computations"},{"id":"qir.float-computations"}]})",
@@ -467,6 +463,8 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::queryOperationProperty(
     return QDMI_ERROR_INVALIDARGUMENT;
   }
   switch (prop) {
+  case QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE:
+    return qdmi::writeValue(true, size, value, sizeRet);
   case QDMI_OPERATION_PROPERTY_QUBITSNUM:
     return isVariadic
                ? QDMI_ERROR_NOTSUPPORTED

@@ -236,6 +236,10 @@ int MQT_SC_QDMI_Device_Session_impl_d::queryDeviceProperty(
     return qdmi::writeValue(durationScaleFactor, size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_SITES:
     return qdmi::writeList(sites, size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED:
+    return qdmi::writeValue(
+        qdmi::detail::coversAllPlacements(sites.size(), 2, couplingMap.size()),
+        size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_COUPLINGMAP:
     return qdmi::writeList(couplingMap, size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_OPERATIONS:
@@ -336,6 +340,11 @@ int MQT_SC_QDMI_Operation_impl_d::queryProperty(
     return qdmi::writeValue(numParameters, size, value, sizeRet);
   case QDMI_OPERATION_PROPERTY_QUBITSNUM:
     return qdmi::writeValue(numQubits, size, value, sizeRet);
+  case QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE:
+    return qdmi::writeValue(
+        qdmi::detail::coversAllPlacements(owner->sites.size(), numQubits,
+                                          supportedSites.size()),
+        size, value, sizeRet);
   case QDMI_OPERATION_PROPERTY_SITES:
     return qdmi::writeList(flattenedSites, size, value, sizeRet);
   case QDMI_OPERATION_PROPERTY_DURATION:
