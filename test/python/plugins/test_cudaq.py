@@ -96,12 +96,19 @@ def test_cudaq_delegates_to_native_target() -> None:
     """Delegate before importing the Python compiler or QDMI modules."""
     cudaq = Mock()
     cudaq.has_target.return_value = True
-    with patch.dict(
-        sys.modules, {"cudaq": cudaq, "cudaq._experimental": None, "mqt.core.mlir": None, "mqt.core.qdmi": None}
+    with (
+        patch.dict(
+            sys.modules, {"cudaq": cudaq, "cudaq._experimental": None, "mqt.core.mlir": None, "mqt.core.qdmi": None}
+        ),
+        patch("mqt.core._qdmi_discovery.cudaq_manifest_option", return_value="provider-paths"),
     ):
         assert set_target("iqm.default", program_format="iqm-json", job_custom1="setting") is None
     cudaq.set_target.assert_called_once_with(
-        "qdmi", device="iqm.default", program_format="iqm-json", job_custom1="setting"
+        "qdmi",
+        device="iqm.default",
+        program_format="iqm-json",
+        job_custom1="setting",
+        __qdmi_manifests="provider-paths",
     )
 
 

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import sys
+from base64 import b64decode
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -48,13 +49,16 @@ def test_discovers_record_manifest_without_importing_owner(monkeypatch: pytest.M
     (tmp_path / "vendor").mkdir()
     (tmp_path / "vendor" / "__init__.py").write_text("raise RuntimeError\n")
     monkeypatch.syspath_prepend(tmp_path)
-    second = "vendor/device/data/lib/second.qdmi.json"
+    second = "vendor/device/data/lib/provider; two.qdmi.json"
     monkeypatch.setattr(_qdmi_discovery, "entry_points", lambda **_: [_entry(tmp_path, [manifest, second])])
 
     discovered: list[Path] = []
     _qdmi_discovery.discover_qdmi_manifests(discovered.append)
 
     assert discovered == [tmp_path / manifest, tmp_path / second]
+    option = _qdmi_discovery.cudaq_manifest_option.__wrapped__()
+    assert option.startswith("base64_")
+    assert b64decode(option.removeprefix("base64_")).split(b"\0") == list(map(bytes, discovered))
     assert "vendor" not in sys.modules
 
 

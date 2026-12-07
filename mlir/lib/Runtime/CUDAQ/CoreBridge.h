@@ -24,6 +24,8 @@ typedef struct {
 } MQT_CUDAQ_Buffer;
 
 typedef struct {
+  /// NUL-separated paths to provider manifests discovered by the frontend.
+  MQT_CUDAQ_Buffer manifests;
   const char* device;
   const char* format;
   const char* custom[5];
@@ -56,7 +58,7 @@ typedef int (*MQT_CUDAQ_Receiver)(void* context, size_t programIndex,
 ///
 /// Inputs are borrowed for the call. The receiver must copy results it retains.
 __attribute__((visibility("default"))) void
-executeMQTCUDAQRequestV1(const MQT_CUDAQ_Request* input, void* context,
+executeMQTCUDAQRequestV2(const MQT_CUDAQ_Request* input, void* context,
                          MQT_CUDAQ_Receiver receive);
 #ifdef __cplusplus
 }

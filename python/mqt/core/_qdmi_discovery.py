@@ -10,9 +10,12 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"importlib.metadata", "pathlib", "warnings"}
+__lazy_modules__ = {"base64", "importlib.metadata", "pathlib", "warnings"}
 
+import os
 import warnings
+from base64 import b64encode
+from functools import cache
 from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -70,3 +73,20 @@ def discover_qdmi_manifests(add_manifest: Callable[[Path], None]) -> None:
                 RuntimeWarning,
                 stacklevel=2,
             )
+
+
+@cache
+def cudaq_manifest_option() -> str:
+    """Encode the installed manifest paths for CUDA-Q's native backend option.
+
+    Paths can contain CUDA-Q's semicolon separator. Its backend option reader
+    decodes base64 before passing the NUL-separated paths to the driver.
+
+    Returns:
+        The encoded option, or an empty string when no providers advertise manifests.
+    """
+    paths: list[Path] = []
+    discover_qdmi_manifests(paths.append)
+    if not paths:
+        return ""
+    return "base64_" + b64encode(b"\0".join(map(os.fsencode, paths))).decode("ascii")

@@ -26,9 +26,11 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -63,10 +65,23 @@ static std::optional<QDMI_Program_Format> selectFormat(llvm::StringRef format) {
   return selected;
 }
 
-void executeMQTCUDAQRequestV1(const MQT_CUDAQ_Request* input, void* context,
+void executeMQTCUDAQRequestV2(const MQT_CUDAQ_Request* input, void* context,
                               MQT_CUDAQ_Receiver receive) try {
   const auto& request = *input;
   const auto selected = selectFormat(request.format);
+  // The driver freezes its catalogue on the first lookup.
+  static std::once_flag discover;
+  std::call_once(discover, [&] {
+    llvm::StringRef files(request.manifests.data, request.manifests.size);
+    while (!files.empty()) {
+      const auto [file, rest] = files.split('\0');
+      if (auto error = qdmi::builtin_driver::addManifest(file.str())) {
+        llvm::logAllUnhandledErrors(std::move(error), llvm::errs(),
+                                    "Skipping QDMI manifest: ");
+      }
+      files = rest;
+    }
+  });
   auto device = unwrap(qdmi::builtin_driver::openDevice(request.device));
   auto target = unwrap(mlir::targetEnvironmentFromDevice(device, selected));
   const mqt::runtime::Context session(std::move(device), std::move(target));

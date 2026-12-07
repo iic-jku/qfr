@@ -142,7 +142,15 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
         raise ImportError(msg) from exc
 
     if cudaq.has_target("qdmi"):
-        cudaq.set_target("qdmi", device=device, program_format=program_format, **job_options)
+        from mqt.core._qdmi_discovery import cudaq_manifest_option
+
+        cudaq.set_target(
+            "qdmi",
+            device=device,
+            program_format=program_format,
+            __qdmi_manifests=cudaq_manifest_option(),
+            **job_options,
+        )
         return None
 
     try:
