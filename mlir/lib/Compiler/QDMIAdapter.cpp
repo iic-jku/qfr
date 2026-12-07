@@ -752,20 +752,21 @@ payloadSpecificationForProgramFormat(QDMI_Program_Format format) {
 
 Expected<PayloadSpecification>
 parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
-  const auto withoutControlFlow = [&] {
+  const auto unreported = [&] {
     std::vector<ProgramCapability> capabilities;
     for (const auto& capability : baseline.capabilities()) {
-      if (!isControlFlowCapability(capability.id)) {
+      if (!isControlFlowCapability(capability.id) &&
+          capability.id != "qir.writable-results") {
         capabilities.push_back(capability);
       }
     }
     return PayloadSpecification::create(baseline.format(),
-                                        std::move(capabilities), true);
+                                        std::move(capabilities));
   };
   text = metadataText(text);
   constexpr StringLiteral schema = "mqt.payload-capabilities.v1";
   if (!text.contains(schema)) {
-    return withoutControlFlow();
+    return unreported();
   }
   const auto invalid = [] {
     return createStringError("Invalid mqt.payload-capabilities.v1 metadata");
@@ -779,7 +780,7 @@ parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
     return invalid();
   }
   if (object->getString("schema") != schema) {
-    return withoutControlFlow();
+    return unreported();
   }
   const auto* entries = object->getArray("capabilities");
   if (entries == nullptr) {

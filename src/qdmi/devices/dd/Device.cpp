@@ -299,7 +299,7 @@ auto Device::queryProperty(const QDMI_Device_Property prop, const size_t size,
     return writeValue(true, size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_CUSTOM3:
     return writeString(
-        R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"},{"id":"counted-iteration"},{"id":"conditional-loop"},{"id":"multiway-branching"},{"id":"classical-assignment"},{"id":"qir.dynamic-qubit-management"},{"id":"qir.dynamic-result-management"},{"id":"qir.arrays"},{"id":"qir.ir-functions"},{"id":"qir.multiple-return-points"},{"id":"qir.int-computations"},{"id":"qir.float-computations"}]})",
+        R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"},{"id":"counted-iteration"},{"id":"conditional-loop"},{"id":"multiway-branching"},{"id":"classical-assignment"},{"id":"qir.dynamic-qubit-management"},{"id":"qir.dynamic-result-management"},{"id":"qir.writable-results"},{"id":"qir.arrays"},{"id":"qir.ir-functions"},{"id":"qir.multiple-return-points"},{"id":"qir.int-computations"},{"id":"qir.float-computations"}]})",
         size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS:
     return writeList(SUPPORTED_PROGRAM_FORMATS, size, value, sizeRet);

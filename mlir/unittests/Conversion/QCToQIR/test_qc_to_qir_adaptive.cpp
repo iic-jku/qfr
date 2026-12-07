@@ -901,8 +901,11 @@ TEST_F(QCToQIRAdaptiveNativeTest, LowersReturnedRegisterMerge) {
   EXPECT_EQ(resultReads, 3);
 }
 
-TEST_F(QCToQIRAdaptiveNativeTest, RejectsWriteThroughReturnedRegisterMerge) {
-  auto module = parseSourceString<ModuleOp>(R"mlir(
+TEST_F(QCToQIRAdaptiveNativeTest,
+       WritesThroughReturnedRegisterMergeWhenEnabled) {
+  for (bool writable : {false, true}) {
+    SCOPED_TRACE(writable);
+    auto module = parseSourceString<ModuleOp>(R"mlir(
     module {
       func.func @main() -> (!cbit.reg<1>, !cbit.reg<1>)
           attributes {mqt.entry_point} {
@@ -919,14 +922,29 @@ TEST_F(QCToQIRAdaptiveNativeTest, RejectsWriteThroughReturnedRegisterMerge) {
       }
     }
   )mlir",
-                                            &context);
-  ASSERT_TRUE(module);
-  ASSERT_TRUE(succeeded(verify(*module)));
+                                              &context);
+    ASSERT_TRUE(module);
+    ASSERT_TRUE(succeeded(verify(*module)));
 
-  expectConversionFailure(*module,
-                          "does not support non-measurement "
-                          "writes to returned CBit registers",
-                          runQCToQIRAdaptiveConversionSimple);
+    if (!writable) {
+      expectConversionFailure(*module,
+                              "does not support non-measurement "
+                              "writes to returned CBit registers",
+                              runQCToQIRAdaptiveConversionSimple);
+      continue;
+    }
+    context.loadDialect<mlir::mqt::MQTDialect>();
+    const auto target = llvm::cantFail(CompilerTarget::create(
+        1, CompilerTarget::Connectivity::allToAll(),
+        CompilerTarget::NativeOperations::unrestricted()));
+    const auto payload = llvm::cantFail(PayloadSpecification::create(
+        {.id = "qir", .version = "2.1", .profile = "adaptive"},
+        {{.id = "qir.writable-results"}, {.id = "qir.arrays"}}, true));
+    attachTargetEnvironment(*module, TargetEnvironment(target, payload));
+    ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*module)));
+    EXPECT_TRUE(succeeded(verify(*module)));
+    EXPECT_TRUE(module->lookupSymbol<LLVM::LLVMFuncOp>(qir::QIR_WRITE_RESULT));
+  }
 }
 
 TEST_F(QCToQIRAdaptiveNativeTest, RejectsHelperLocalClassicalResources) {

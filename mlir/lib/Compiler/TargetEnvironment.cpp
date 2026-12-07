@@ -360,8 +360,7 @@ PayloadSpecification PayloadSpecification::restrictCapabilities(
     capabilities.push_back(std::move(restricted));
   }
   return {format_, versionRange_, std::move(capabilities),
-          optionalCapabilitiesKnown_ && other.optionalCapabilitiesKnown_,
-          output_};
+          sameFormat && other.optionalCapabilitiesKnown_, output_};
 }
 
 bool PayloadSpecification::supportsUnrestrictedMultiwayBranching()

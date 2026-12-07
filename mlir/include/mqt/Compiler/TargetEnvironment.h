@@ -148,7 +148,7 @@ public:
   ///
   /// Keep this format. Across different formats, only structural control-flow
   /// capabilities are comparable; format-specific capabilities remain
-  /// unchanged.
+  /// unchanged. Only a matching target format can confirm optional features.
   [[nodiscard]] PayloadSpecification
   restrictCapabilities(const PayloadSpecification& other) const;
 
