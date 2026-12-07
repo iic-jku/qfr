@@ -71,6 +71,10 @@ preserves legacy spellings such as `u1` and `u3`. The custom `gpi` and `gpi2`
 aliases are supported when their definitions match the corresponding fixed-angle
 R gates, including global phase.
 
+The device snapshot retains available instruction error rates as fidelities and
+stores durations and T1/T2 coherence times in picoseconds. Each reported value
+is imported independently so partial calibration remains usable.
+
 Routing connectivity is undirected and comes from the retained two-qubit gates.
 Gate applicability keeps its original qubit order. The target needs a known,
 positive qubit count and a connected routing graph. Global phase is always
@@ -91,10 +95,10 @@ Bounded RXX, RYY, RZX, and RZZ gates are retained with the conservative interval
 `[0, pi/2]` when the target accepts that entire interval; see
 {doc}`target compilation <target_compilation>`. Barrier, classical control flow,
 and operations with no applicable qubits are omitted without a warning. Every
-explicitly selected name must be representable. Calibration, timing, and
-scheduling data are not copied. A `CompilerTarget` also omits backend
-control-flow support. For Qiskit output, this snapshot permits all control-flow
-forms supported by the exporter.
+explicitly selected name must be representable. Pulse schedules and scheduling
+constraints stay with the backend. A `CompilerTarget` omits backend control-flow
+support. For Qiskit output, this snapshot permits all control-flow forms
+supported by the exporter.
 
 Target-native synthesis requires a common single-qubit basis across sites and a
 common entangler across routing edges. In a custom pass pipeline, attach a

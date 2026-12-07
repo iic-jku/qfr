@@ -17,9 +17,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from qiskit import qpy, transpile
-from qiskit.circuit import AnnotatedOperation, ControlModifier, Gate, QuantumCircuit
-from qiskit.circuit.library import CU3Gate, CXGate, U1Gate
+from qiskit.circuit import AnnotatedOperation, ControlModifier, Gate, Measure, Parameter, QuantumCircuit
+from qiskit.circuit.library import CU3Gate, CXGate, RZGate, U1Gate
 from qiskit.quantum_info import Operator
+from qiskit.transpiler import InstructionProperties, QubitProperties, Target
 
 from mqt.core.mlir import (
     CompilerTarget,
@@ -104,6 +105,50 @@ def test_snapshot_properties_variants_and_opaque_operations(monkeypatch: pytest.
     circuit.append(Gate("custom_native", 2, [2.0]), [1, 2])
     with pytest.raises(UnsupportedOperationError, match="custom_native"):
         backend.run(circuit)
+
+
+def test_qiskit_calibration_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preserve global and directed calibrations and site coherence through a device snapshot."""
+    source = Target(
+        num_qubits=3,
+        qubit_properties=[QubitProperties(t1=37e-6), QubitProperties(t1=0.0, t2=41e-6), QubitProperties()],
+    )
+    source.add_instruction(Measure())
+    source.add_instruction(
+        RZGate(Parameter("theta")),
+        {None: InstructionProperties(duration=0.0, error=0.0), (2,): InstructionProperties(error=0.125)},
+    )
+    source.add_instruction(
+        CXGate(),
+        {
+            (1, 0): InstructionProperties(duration=321e-9, error=0.03),
+            (1, 2): InstructionProperties(duration=float("inf")),
+        },
+    )
+    snapshot = CompilerTarget.from_qiskit(source)
+    source.update_instruction_properties("cx", (1, 0), InstructionProperties())
+    unit = snapshot.duration_unit
+    assert unit is not None
+    assert (unit.unit, unit.scale_factor) == ("ps", 1.0)
+    assert [(site.t1, site.t2) for site in snapshot.sites] == [(37_000_000, None), (None, 41_000_000), (None, None)]
+    cx = next(op for op in snapshot.operations if op.name == "cx")
+    assert [(pair.sites, pair.duration, pair.fidelity) for pair in cx.site_tuples] == [
+        ([1, 0], 321_000, 0.97),
+        ([1, 2], None, None),
+    ]
+
+    restored = backend_for_snapshot(monkeypatch, snapshot).target
+    coherence = restored.qubit_properties
+    assert coherence is not None
+    assert [site.t1 for site in coherence] == [pytest.approx(37e-6), None, None]
+    assert [site.t2 for site in coherence] == [None, pytest.approx(41e-6), None]
+    assert restored.qargs_for_operation_name("rz") is None
+    assert (restored["rz"][None].duration, restored["rz"][None].error) == (0.0, 0.0)
+    assert (restored["rz"][2,].duration, restored["rz"][2,].error) == (None, 0.125)
+    assert set(restored["cx"]) == {(1, 0), (1, 2)}
+    assert restored["cx"][1, 0].duration == pytest.approx(321e-9)
+    assert restored["cx"][1, 0].error == pytest.approx(0.03)
+    assert restored["cx"][1, 2] is None
 
 
 def test_snapshot_star_target_requires_compiler(monkeypatch: pytest.MonkeyPatch) -> None:

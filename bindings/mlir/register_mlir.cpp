@@ -1842,8 +1842,8 @@ Args:
 
 Returns:
     An independent compiler target. Unrepresentable gates are omitted with
-    warnings when operation_names is not set. Calibration and scheduling data
-    are not included.
+    warnings when operation_names is not set. Device targets retain available
+    gate fidelities, durations, and qubit coherence times.
 
 Raises:
     TypeError: If source is neither a Target nor a BackendV2.

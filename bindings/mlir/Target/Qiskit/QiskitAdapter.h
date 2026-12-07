@@ -3217,6 +3217,31 @@ private:
 };
 
 class NativeTranslation final : public VersionedTranslation {
+  static constexpr double SECONDS_PER_CALIBRATION_TICK = 1e-12;
+
+  [[nodiscard]] static std::optional<uint64_t>
+  calibrationTime(nb::handle value) {
+    double seconds = 0.;
+    if (!nb::try_cast(value, seconds) || seconds < 0.) {
+      return std::nullopt;
+    }
+    const double ticks = std::round(seconds / SECONDS_PER_CALIBRATION_TICK);
+    if (!(ticks < static_cast<double>(std::numeric_limits<uint64_t>::max()))) {
+      return std::nullopt;
+    }
+    return static_cast<uint64_t>(ticks);
+  }
+
+  [[nodiscard]] static std::optional<double>
+  calibrationFidelity(nb::handle error) {
+    double probability = 0.;
+    if (!nb::try_cast(error, probability) ||
+        !(0. <= probability && probability <= 1.)) {
+      return std::nullopt;
+    }
+    return 1. - probability;
+  }
+
 public:
   [[nodiscard]] std::unique_ptr<CircuitReader>
   openCircuit(const nb::handle circuit) const override {
@@ -3273,7 +3298,9 @@ public:
           nb::cast<size_t>(instruction.attr("num_qubits")) > *nativeWidth) {
         continue;
       }
-      auto qargs = target.attr("qargs_for_operation_name")(operationName);
+      const auto properties =
+          nb::cast<nb::dict>(target[nb::cast(operationName)]);
+      const bool global = properties.contains(nb::none());
       const auto instructionType =
           instruction.is_type() ? nb::handle(instruction) : instruction.type();
       const auto rAngle = nativeRAngle(instruction, operationName);
@@ -3286,8 +3313,7 @@ public:
           : nb::isinstance(instruction, circuit.attr("Reset"))
               ? std::optional<std::string>("reset")
               : nativeGateName(instruction, selectNamedControls);
-      if ((!qargs.is_none() && nb::len(qargs) == 0) ||
-          nb::issubclass(instructionType, ignoredTypes) ||
+      if (properties.empty() || nb::issubclass(instructionType, ignoredTypes) ||
           nativeName == "gphase") {
         if (!operationNames.is_none() &&
             selectedNames.contains(operationName)) {
@@ -3303,11 +3329,12 @@ public:
       if (activeSites != nullptr &&
           (instruction.is_type() ||
            nb::cast<size_t>(instruction.attr("num_qubits")) > 0)) {
-        if (qargs.is_none()) {
+        if (global) {
           hasGlobalDelay |= isDelay;
           hasGlobalInstruction |= !isDelay;
-        } else {
-          for (auto tuple : nb::borrow<nb::iterable>(qargs)) {
+        }
+        for (const auto [tuple, item] : properties) {
+          if (!tuple.is_none()) {
             for (auto site : nb::borrow<nb::iterable>(tuple)) {
               activeSites->insert(nb::cast<Target::SiteId>(site));
             }
@@ -3410,20 +3437,42 @@ public:
 
       const auto arity = nb::cast<size_t>(instruction.attr("num_qubits"));
       std::vector<Target::SiteTuple> siteTuples;
-      if (activeSites != nullptr && !qargs.is_none()) {
-        std::vector<std::vector<Target::SiteId>> sites;
-        for (auto tuple : nb::borrow<nb::iterable>(qargs)) {
-          sites.push_back(nb::cast<std::vector<Target::SiteId>>(tuple));
+      std::optional<uint64_t> operationDuration;
+      std::optional<double> operationFidelity;
+      if (activeSites != nullptr) {
+        siteTuples.reserve(properties.size());
+        for (const auto [tuple, item] : properties) {
+          std::optional<uint64_t> duration;
+          std::optional<double> fidelity;
+          if (!item.is_none()) {
+            duration = calibrationTime(item.attr("duration"));
+            fidelity = calibrationFidelity(item.attr("error"));
+          }
+          if (tuple.is_none()) {
+            operationDuration = duration;
+            operationFidelity = fidelity;
+            continue;
+          }
+          siteTuples.push_back(unwrap(Target::SiteTuple::create(
+              nb::cast<std::vector<Target::SiteId>>(tuple), duration,
+              fidelity)));
         }
-        std::ranges::sort(sites);
-        for (const auto& tuple : sites) {
-          siteTuples.push_back(unwrap(Target::SiteTuple::create(tuple)));
-        }
+        std::ranges::sort(siteTuples, [](const auto& lhs, const auto& rhs) {
+          return std::ranges::lexicographical_compare(lhs.sites(), rhs.sites());
+        });
+      }
+      // A global gate can also report calibration for individual placements.
+      // Keep those placements first for lookup and retain the global fallback.
+      if (global && !siteTuples.empty()) {
+        operations.push_back(unwrap(Target::OperationCapability::create(
+            operationName, arity, numParameters, std::exchange(siteTuples, {}),
+            std::nullopt, std::nullopt, fixedParameters, nativeName,
+            parameterBounds)));
       }
       auto capability = unwrap(Target::OperationCapability::create(
           operationName, arity, numParameters, std::move(siteTuples),
-          std::nullopt, std::nullopt, std::move(fixedParameters), nativeName,
-          std::move(parameterBounds)));
+          operationDuration, operationFidelity, std::move(fixedParameters),
+          nativeName, std::move(parameterBounds)));
       operations.push_back(std::move(capability));
     }
     if (operations.empty()) {
@@ -3499,6 +3548,9 @@ public:
     std::set<Target::SiteId> activeSites;
     const auto nativeOperations =
         readOperations(target, operationNames, strict, &activeSites);
+    const nb::object qubitProperties = target.attr("qubit_properties");
+    const auto coherenceWidth =
+        qubitProperties.is_none() ? 0U : nb::len(qubitProperties);
     std::vector<Target::Site> sites;
     sites.reserve(activeSites.size());
     for (const auto site : activeSites) {
@@ -3506,7 +3558,19 @@ public:
         throw nb::value_error(
             "Qiskit target placement exceeds its address width");
       }
-      sites.push_back(unwrap(Target::Site::create(site)));
+      std::optional<uint64_t> t1;
+      std::optional<uint64_t> t2;
+      if (std::cmp_less(site, coherenceWidth)) {
+        const nb::object properties =
+            qubitProperties[static_cast<size_t>(site)];
+        if (!properties.is_none()) {
+          t1 = calibrationTime(properties.attr("t1"));
+          t2 = calibrationTime(properties.attr("t2"));
+        }
+      }
+      sites.push_back(unwrap(
+          Target::Site::create(site, std::nullopt, t1 == 0 ? std::nullopt : t1,
+                               t2 == 0 ? std::nullopt : t2)));
     }
     numQubits = sites.size();
     if (numQubits == 0) {
@@ -3536,9 +3600,23 @@ public:
             ? Target::Connectivity::allToAll()
             : Target::Connectivity::fromCouplings(std::vector<Target::Coupling>(
                   couplings.begin(), couplings.end()));
-    return unwrap(
-        name ? Target::create(*name, sites, connectivity, nativeOperations)
-             : Target::create(sites, connectivity, nativeOperations));
+    const bool reportsTiming =
+        llvm::any_of(
+            sites, [](const auto& site) { return site.hasCoherenceTimes(); }) ||
+        llvm::any_of(nativeOperations.operations(), [](const auto& operation) {
+          return operation.duration() ||
+                 llvm::any_of(operation.siteTuples(), [](const auto& tuple) {
+                   return tuple.duration().has_value();
+                 });
+        });
+    const auto durationUnit =
+        reportsTiming
+            ? std::optional(unwrap(Target::DurationUnit::create("ps", 1.)))
+            : std::nullopt;
+    return unwrap(name ? Target::create(*name, sites, connectivity,
+                                        nativeOperations, durationUnit)
+                       : Target::create(sites, connectivity, nativeOperations,
+                                        durationUnit));
   }
 
   [[nodiscard]] std::unique_ptr<CircuitWriter>
