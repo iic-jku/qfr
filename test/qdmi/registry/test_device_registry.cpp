@@ -80,7 +80,7 @@ TEST(DeviceRegistry, ParsesEnvironmentConfigurationWithoutLoadingLibraries) {
     "schema-version": 1,
     "qdmi": {"devices": [{
       "id": "example.device", "library": "libexample.so", "prefix": "EXAMPLE",
-      "session": {"auth-file": "secret.json", "custom1": "value"}
+      "session": {"auth-file": "secret.json", "custom1": "value", "request-timeout-ms": 1250}
     }]}
   })");
 
@@ -95,6 +95,7 @@ TEST(DeviceRegistry, ParsesEnvironmentConfigurationWithoutLoadingLibraries) {
             std::filesystem::weakly_canonical(directory.path()) /
                 "secret.json");
   EXPECT_EQ(definition->session.custom1, "value");
+  EXPECT_EQ(definition->session.requestTimeoutMs, 1250U);
 }
 
 TEST(DeviceRegistry, RejectsDuplicateIdsAndUnsupportedKeys) {

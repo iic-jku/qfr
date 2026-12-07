@@ -65,9 +65,14 @@ child IDs.
 
 Every enabled definition requires a stable, unique `id`, a `library`, and a QDMI
 symbol `prefix`. The `session` object supports `base-url`, `token`, `auth-file`,
-`auth-url`, `username`, `password`, `device-config`, and `custom1` through
-`custom5`. Custom session parameters are strings; the device interprets their
-contents.
+`auth-url`, `username`, `password`, `request-timeout-ms`, `device-config`, and
+`custom1` through `custom5`. Custom session parameters are strings; the device
+interprets their contents.
+
+Set `request-timeout-ms` to a positive integer to bound each transport request
+on a device that supports the QDMI request timeout. In Python, pass
+`request_timeout_ms` to `builtin_driver.open_device` or in the SDK integration's
+session parameters. Omitting it preserves the device default.
 
 `device-config` selects exactly one device configuration source:
 

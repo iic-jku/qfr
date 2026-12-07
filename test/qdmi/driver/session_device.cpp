@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -246,6 +247,17 @@ extern "C" int TEST_SESSION_QDMI_device_session_set_parameter(
   if (session->initialized) {
     return QDMI_ERROR_BADSTATE;
   }
+  if (param == QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT) {
+    if (value != nullptr) {
+      uint64_t timeout = 0;
+      if (size != sizeof(timeout)) {
+        return QDMI_ERROR_INVALIDARGUMENT;
+      }
+      std::memcpy(&timeout, value, size);
+      session->parameters[param] = std::to_string(timeout);
+    }
+    return QDMI_SUCCESS;
+  }
   if (param == QDMI_DEVICE_SESSION_PARAMETER_TOKEN) {
     if (failureMode() == "token-unsupported") {
       return QDMI_ERROR_NOTSUPPORTED;
@@ -388,7 +400,10 @@ extern "C" int TEST_SESSION_QDMI_device_session_query_device_property(
       ";custom1=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1) +
       ";custom2=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM2) +
       ";active=" + std::to_string(activeSessions().load());
-  return queryString(name, size, value, sizeRet);
+  const auto timeout =
+      parameter(session, QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT);
+  return queryString(timeout.empty() ? name : name + ";timeout=" + timeout,
+                     size, value, sizeRet);
 }
 
 extern "C" int TEST_SESSION_QDMI_device_session_query_site_property(

@@ -146,6 +146,7 @@ parseSessionPatch(const Json& value, const std::string_view source,
   }
   if (auto error = rejectUnknownKeys(value,
                                      {
+                                         "request-timeout-ms",
                                          "base-url",
                                          "token",
                                          "auth-file",
@@ -163,6 +164,14 @@ parseSessionPatch(const Json& value, const std::string_view source,
     return error;
   }
   DeviceSessionConfig patch;
+  if (const auto* timeout = value.getAsObject()->get("request-timeout-ms")) {
+    patch.requestTimeoutMs = timeout->getAsUINT64();
+    if (!patch.requestTimeoutMs || *patch.requestTimeoutMs == 0) {
+      return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                             sourceLabel(source, path + ".request-timeout-ms") +
+                                 " must be a positive integer");
+    }
+  }
   const std::array<std::pair<const char*, std::optional<std::string>*>, 10>
       fields = {
           {

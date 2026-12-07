@@ -392,6 +392,8 @@ constexpr auto toString(const QDMI_Device_Session_Parameter param) -> const
     return "AUTH URL";
   case QDMI_DEVICE_SESSION_PARAMETER_USERNAME:
     return "USERNAME";
+  case QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT:
+    return "REQUEST TIMEOUT";
   case QDMI_DEVICE_SESSION_PARAMETER_PASSWORD:
     return "PASSWORD";
   case QDMI_DEVICE_SESSION_PARAMETER_CHILDDEVICE:

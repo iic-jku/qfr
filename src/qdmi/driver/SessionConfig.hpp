@@ -31,6 +31,7 @@ inline void applyOverride(std::optional<T>& value,
 mergeSessionConfig(DeviceSessionConfig merged,
                    const DeviceSessionConfig& overrides)
     -> DeviceSessionConfig {
+  applyOverride(merged.requestTimeoutMs, overrides.requestTimeoutMs);
   applyOverride(merged.baseUrl, overrides.baseUrl);
   applyOverride(merged.token, overrides.token);
   applyOverride(merged.authFile, overrides.authFile);
