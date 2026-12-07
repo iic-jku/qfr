@@ -179,6 +179,7 @@ repos:
     rev: v2.4.0
     hooks:
       - id: cmakefmt-fix
+        language: python # Build with cmakefmt's Cargo.lock on pre-commit.ci.
         types: [file]
         files: (\.cmake|CMakeLists\.txt)(\.in)?$
         priority: 5
