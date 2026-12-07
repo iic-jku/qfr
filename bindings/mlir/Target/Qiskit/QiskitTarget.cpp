@@ -324,14 +324,9 @@ nb::object backendTarget(const mlir::TargetEnvironment& environment,
                                          nb::arg("name") = name);
           continue;
         }
-        nb::object properties = instruction.properties;
-        if (instruction.properties.contains(nb::none())) {
-          nb::dict global;
-          global[nb::none()] = instruction.properties[nb::none()];
-          properties = global;
-        }
         result.attr("add_instruction")(
-            instruction.operation, properties, nb::arg("name") = name,
+            instruction.operation, instruction.properties,
+            nb::arg("name") = name,
             nb::arg("angle_bounds") = instruction.bounds.empty()
                                           ? nb::none()
                                           : nb::cast(instruction.bounds));
