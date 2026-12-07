@@ -100,9 +100,6 @@ constexpr dd::DDPackageConfig RESULT_PACKAGE_CONFIG{
 constexpr uintptr_t OFFSET = 0x10000U;
 constexpr auto MAX_QUBITS = std::numeric_limits<dd::Qubit>::max();
 
-constexpr auto ARBITRARY_POSITIVE_CONTROLS_METADATA =
-    "mqt.compiler-target.v1:arbitrary-positive-controls";
-
 constexpr std::array SUPPORTED_PROGRAM_FORMATS = {
     QDMI_PROGRAM_FORMAT_QASM2,
     QDMI_PROGRAM_FORMAT_QASM3,
@@ -473,11 +470,9 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::queryOperationProperty(
     return qdmi::writeValue(operationNumParams, size, value, sizeRet);
   case QDMI_OPERATION_PROPERTY_FIDELITY:
     return qdmi::writeValue(1.0, size, value, sizeRet);
-  case QDMI_OPERATION_PROPERTY_CUSTOM1:
-    return supportsArbitraryPositiveControls
-               ? qdmi::writeString(ARBITRARY_POSITIVE_CONTROLS_METADATA, size,
-                                   value, sizeRet)
-               : QDMI_ERROR_NOTSUPPORTED;
+  case QDMI_OPERATION_PROPERTY_SUPPORTSARBITRARYCONTROLS:
+    return qdmi::writeValue(supportsArbitraryPositiveControls, size, value,
+                            sizeRet);
   default:
     return QDMI_ERROR_NOTSUPPORTED;
   }

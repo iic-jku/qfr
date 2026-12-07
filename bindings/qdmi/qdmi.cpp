@@ -933,6 +933,12 @@ when the custom slot is unsupported.)pb");
                 "Returns whether the operation supports every ordered "
                 "placement at each supported arity, or None if unavailable.");
 
+  operation.def("supports_arbitrary_controls",
+                bindResult(&qdmi::Operation::supportsArbitraryControls),
+                nb::call_guard<nb::gil_scoped_release>(),
+                "Returns whether the gate accepts any number of additional "
+                "positive controls, or None if unavailable.");
+
   operation.def("is_zoned", bindResult(&qdmi::Operation::isZoned),
                 nb::call_guard<nb::gil_scoped_release>(),
                 "Returns whether the operation is zoned.");

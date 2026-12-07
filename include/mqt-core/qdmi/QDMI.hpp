@@ -1308,6 +1308,10 @@ public:
   [[nodiscard]] llvm::Expected<std::optional<bool>>
   isApplicableEverywhere() const;
 
+  /// @see QDMI_OPERATION_PROPERTY_SUPPORTSARBITRARYCONTROLS
+  [[nodiscard]] llvm::Expected<std::optional<bool>>
+  supportsArbitraryControls() const;
+
   /// @see QDMI_OPERATION_PROPERTY_ISZONED
   [[nodiscard]] llvm::Expected<bool> isZoned() const;
 

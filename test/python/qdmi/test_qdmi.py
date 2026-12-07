@@ -86,10 +86,13 @@ def test_device_catalog(device_id: str) -> None:
     placement = {operation.name(): operation.is_applicable_everywhere() for operation in operations}
     assert all(placement)
     if device_id == "mqt.ddsim.default":
+        gphase = next(op for op in operations if op.name() == "gphase")
+        assert gphase.supports_arbitrary_controls() is True
         assert placement["gphase"] is True
         assert placement["mcx"] is True
         assert all(placement.values())
     else:
+        assert operations[0].supports_arbitrary_controls() is None
         assert placement["cz"] is False
     for operation in operations:
         operation_sites = operation.sites()
