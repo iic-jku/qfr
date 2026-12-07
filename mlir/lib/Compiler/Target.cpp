@@ -265,7 +265,7 @@ std::optional<uint64_t> CompilerTarget::Site::t2() const noexcept {
 }
 
 llvm::Expected<CompilerTarget::SiteTuple>
-CompilerTarget::SiteTuple::create(std::vector<SiteId> sites,
+CompilerTarget::SiteTuple::create(ArrayRef<SiteId> sites,
                                   std::optional<uint64_t> duration,
                                   std::optional<double> fidelity) {
   llvm::SmallDenseSet<SiteId> uniqueSites;
@@ -283,13 +283,13 @@ CompilerTarget::SiteTuple::create(std::vector<SiteId> sites,
           validateFidelity(fidelity, "Compiler target site-tuple fidelity")) {
     return std::move(error);
   }
-  return SiteTuple(std::move(sites), duration, fidelity);
+  return SiteTuple(sites, duration, fidelity);
 }
 
-CompilerTarget::SiteTuple::SiteTuple(std::vector<SiteId> sites,
+CompilerTarget::SiteTuple::SiteTuple(ArrayRef<SiteId> sites,
                                      std::optional<uint64_t> duration,
                                      std::optional<double> fidelity)
-    : sites_(std::move(sites)), duration_(duration), fidelity_(fidelity) {}
+    : sites_(sites), duration_(duration), fidelity_(fidelity) {}
 
 ArrayRef<SiteId> CompilerTarget::SiteTuple::sites() const noexcept {
   return sites_;
@@ -593,11 +593,11 @@ struct CompilerTarget::Storage {
                  std::optional<ArrayRef<SiteId>> orderedSites,
                  bool variadicOnly,
                  function_ref<bool(const OperationCapability&)> accepts) const;
-  [[nodiscard]] bool supportsGate(
-      GateKind gate,
-      std::optional<ArrayRef<SiteId>> orderedSites = std::nullopt,
-      AngleSupport angles = AngleSupport::Fixed,
-      function_ref<bool(const OperationCapability&)> filter = nullptr) const;
+  [[nodiscard]] bool
+  supportsGate(GateKind gate,
+               std::optional<ArrayRef<SiteId>> orderedSites = std::nullopt,
+               AngleSupport angles = AngleSupport::Fixed,
+               bool requireAllSites = false) const;
   [[nodiscard]] std::optional<SynthesisBasis>
   resolveSingleQubitBasis(std::optional<ArrayRef<SiteId>> locus) const;
   [[nodiscard]] std::optional<SynthesisBasis> resolveSynthesisBasis();
@@ -963,16 +963,15 @@ matchesSynthesisParameters(const CompilerTarget::OperationCapability& operation,
 
 bool CompilerTarget::Storage::supportsGate(
     GateKind gate, std::optional<ArrayRef<SiteId>> orderedSites,
-    AngleSupport angles,
-    function_ref<bool(const OperationCapability&)> filter) const {
+    AngleSupport angles, bool requireAllSites) const {
   const auto& specification = gateSpecification(gate);
   const auto& descriptor = qc::getStandardGateDescriptor(specification.gate);
   const auto arity = descriptor.targetCount + specification.numControls;
   const auto supports = [&](StringRef name, bool variadicOnly) {
     return supportsOperation(
         name, arity, descriptor.parameterCount, orderedSites, variadicOnly,
-        nullptr, [=](const auto& operation) {
-          return (!filter || filter(operation)) &&
+        nullptr, [&](const auto& operation) {
+          return (!requireAllSites || coversAllSites(operation)) &&
                  matchesSynthesisParameters(operation, gate, angles);
         });
   };
@@ -993,7 +992,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
     return locus.has_value() || coversAllSites(operation);
   };
   const auto supports = [&](GateKind gate) {
-    return supportsGate(gate, locus, AngleSupport::Fixed, coversLocus);
+    return supportsGate(gate, locus, AngleSupport::Fixed, !locus);
   };
   const auto supportsRotation =
       [&](StringRef name, size_t numParameters,
@@ -1094,20 +1093,14 @@ CompilerTarget::Storage::resolveSynthesisBasis() {
   if (!result) {
     return std::nullopt;
   }
-  const auto supportsOnEveryCoupling = [&](GateKind gate,
-                                           AngleSupport angles =
-                                               AngleSupport::Fixed) {
-    if (!sites.empty() && sites.size() < 2) {
-      return false;
-    }
-    if (supportsGate(gate, std::nullopt, angles, [&](const auto& operation) {
-          return coversAllSites(operation);
-        })) {
+  const auto supportsOnEveryCoupling = [&](GateKind gate, AngleSupport angles) {
+    if (supportsGate(gate, std::nullopt, angles, true)) {
       return true;
     }
-    if (sites.empty()) {
+    if (sites.size() < 2 || !supportsGate(gate, std::nullopt, angles)) {
       return false;
     }
+    // A directed entangler suffices in either orientation of each routing edge.
     const auto supportsPair = [&](SiteId source, SiteId target) {
       const std::array forward{source, target};
       const std::array reverse{target, source};
@@ -1290,10 +1283,8 @@ CompilerTarget::create(const mqt::CompilationTargetAttr attribute) {
         if (const auto fidelityAttr = tupleAttr.getFidelity()) {
           fidelity = fidelityAttr.getValueAsDouble();
         }
-        auto siteTuple =
-            SiteTuple::create(std::vector<SiteId>(tupleAttr.getSites().begin(),
-                                                  tupleAttr.getSites().end()),
-                              tupleAttr.getDuration(), fidelity);
+        auto siteTuple = SiteTuple::create(tupleAttr.getSites(),
+                                           tupleAttr.getDuration(), fidelity);
         if (!siteTuple) {
           return siteTuple.takeError();
         }
@@ -1769,9 +1760,7 @@ bool CompilerTarget::supports(GateKind gate, ArrayRef<SiteId> sites) const {
 
 bool CompilerTarget::supports(Entangler entangler) const {
   return storage_->supportsGate(entangler.gate, std::nullopt, entangler.angles,
-                                [&](const auto& operation) {
-                                  return storage_->coversAllSites(operation);
-                                });
+                                true);
 }
 
 bool CompilerTarget::supports(Entangler entangler,

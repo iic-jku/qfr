@@ -23,13 +23,11 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 
-#include <algorithm>
 #include <complex>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -672,6 +670,9 @@ public:
   /// @see QDMI_DEVICE_PROPERTY_OPERATIONS
   [[nodiscard]] llvm::Expected<std::vector<Operation>> getOperations() const;
 
+  /// @see QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED
+  [[nodiscard]] llvm::Expected<std::optional<bool>> isFullyConnected() const;
+
   /// @see QDMI_DEVICE_PROPERTY_COUPLINGMAP
   [[nodiscard]] llvm::Expected<
       std::optional<std::vector<std::pair<Site, Site>>>>
@@ -1234,6 +1235,22 @@ private:
 ///
 /// @see QDMI_Operation
 class Operation {
+  /// Keep the native handles for a placement across a property's size and value
+  /// queries.
+  [[nodiscard]] auto propertyQuery(QDMI_Operation_Property prop,
+                                   std::span<const Site> sites,
+                                   std::span<const double> params) const {
+    return [this, prop,
+            handles =
+                llvm::SmallVector<QDMI_Site, 2>(sites.begin(), sites.end()),
+            params](size_t size, void* value, size_t* sizeRet) {
+      return api().device_query_operation_property(
+          device_, operation_, handles.size(),
+          handles.empty() ? nullptr : handles.data(), params.size(),
+          params.empty() ? nullptr : params.data(), prop, size, value, sizeRet);
+    };
+  }
+
 public:
   // NOLINTNEXTLINE(misc-explicit-constructor, *-explicit-conversions)
   operator QDMI_Operation() const { return operation_; }
@@ -1287,6 +1304,10 @@ public:
   getIdlingFidelity(const std::vector<Site>& sites = {},
                     const std::vector<double>& params = {}) const;
 
+  /// @see QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE
+  [[nodiscard]] llvm::Expected<std::optional<bool>>
+  isApplicableEverywhere() const;
+
   /// @see QDMI_OPERATION_PROPERTY_ISZONED
   [[nodiscard]] llvm::Expected<bool> isZoned() const;
 
@@ -1331,18 +1352,8 @@ public:
     if (!qdmiPropertyResult) {
       return qdmiPropertyResult.takeError();
     }
-    const auto qdmiProperty = (*qdmiPropertyResult);
-    std::vector<QDMI_Site> qdmiSites;
-    qdmiSites.reserve(sites.size());
-    std::ranges::transform(sites, std::back_inserter(qdmiSites),
-                           [](const Site& site) -> QDMI_Site { return site; });
     return detail::queryCustomValue<T>(
-        [this, qdmiProperty, &qdmiSites,
-         &params](const size_t size, void* value, size_t* sizeRet) {
-          return session_->api->device_query_operation_property(
-              device_, operation_, qdmiSites.size(), qdmiSites.data(),
-              params.size(), params.data(), qdmiProperty, size, value, sizeRet);
-        },
+        propertyQuery(*qdmiPropertyResult, sites, params),
         "custom operation property CUSTOM" +
             llvm::Twine(static_cast<unsigned>(property)));
   }
@@ -1367,16 +1378,8 @@ private:
   queryProperty(const QDMI_Operation_Property prop,
                 const std::vector<Site>& sites,
                 const std::vector<double>& params) const {
-    std::vector<QDMI_Site> qdmiSites;
-    qdmiSites.reserve(sites.size());
-    std::ranges::transform(sites, std::back_inserter(qdmiSites),
-                           [](const Site& site) -> QDMI_Site { return site; });
     return detail::queryProperty<T>(
-        [&](const size_t size, void* value, size_t* sizeRet) {
-          return api().device_query_operation_property(
-              device_, operation_, sites.size(), qdmiSites.data(),
-              params.size(), params.data(), prop, size, value, sizeRet);
-        },
+        propertyQuery(prop, sites, params),
         llvm::Twine("Querying ") + qdmi::toString(prop),
         llvm::Twine("Querying ") + qdmi::toString(prop));
   }

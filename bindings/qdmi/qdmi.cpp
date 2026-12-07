@@ -617,6 +617,11 @@ Returns:
              nb::call_guard<nb::gil_scoped_release>(),
              "Returns the list of operations supported by the device.");
 
+  device.def("is_fully_connected", bindResult(&qdmi::Device::isFullyConnected),
+             nb::call_guard<nb::gil_scoped_release>(),
+             "Returns whether every ordered pair of distinct regular sites is "
+             "coupled, or None if unavailable.");
+
   device.def("coupling_map", bindResult(&qdmi::Device::getCouplingMap),
              nb::call_guard<nb::gil_scoped_release>(),
              "Returns the coupling map of the device as a list of site pairs.");
@@ -915,6 +920,12 @@ when the custom slot is unsupported.)pb");
                 "sites"_a.sig("...") = std::vector<qdmi::Site>{},
                 "params"_a.sig("...") = std::vector<double>{},
                 "Returns the idling fidelity of the operation.");
+
+  operation.def("is_applicable_everywhere",
+                bindResult(&qdmi::Operation::isApplicableEverywhere),
+                nb::call_guard<nb::gil_scoped_release>(),
+                "Returns whether the operation supports every ordered "
+                "placement at each supported arity, or None if unavailable.");
 
   operation.def("is_zoned", bindResult(&qdmi::Operation::isZoned),
                 nb::call_guard<nb::gil_scoped_release>(),

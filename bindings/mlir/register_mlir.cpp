@@ -1425,12 +1425,11 @@ these hardware facts with the format and program features accepted for execution
       .def(
           "__init__",
           [](mlir::CompilerTarget::SiteTuple& self,
-             std::vector<mlir::CompilerTarget::SiteId> sites,
+             const std::vector<mlir::CompilerTarget::SiteId>& sites,
              const std::optional<uint64_t> duration,
              const std::optional<double> fidelity) {
-            constructFromExpected(self,
-                                  mlir::CompilerTarget::SiteTuple::create(
-                                      std::move(sites), duration, fidelity));
+            constructFromExpected(self, mlir::CompilerTarget::SiteTuple::create(
+                                            sites, duration, fidelity));
           },
           "sites"_a, "duration"_a = nb::none(), "fidelity"_a = nb::none())
       .def_prop_ro(

@@ -104,6 +104,29 @@ Expected<PackedShots> getPackedShots(const Job& job, size_t programIndex) {
 } // namespace detail
 
 namespace {
+// TODO(#2367): Remove when the minimum driver and device version is QDMI 1.5.0.
+// Libraries built before 1.4.1 can reject newly introduced property IDs.
+template <typename T, typename Query>
+[[nodiscard]] Expected<std::optional<T>>
+queryOptionalProperty(const Query& query, const char* message) {
+  const auto compatibleQuery = [&](size_t size, void* value, size_t* sizeRet) {
+    const auto status = query(size, value, sizeRet);
+    if (status == QDMI_ERROR_INVALIDARGUMENT) {
+      // A failed value read alone does not establish that the ID is unknown.
+      if constexpr (maybe_optional_size_constructible_contiguous_range<T>) {
+        if (value == nullptr) {
+          return static_cast<int>(QDMI_ERROR_NOTSUPPORTED);
+        }
+      } else if (query(0, nullptr, &size) == QDMI_ERROR_INVALIDARGUMENT) {
+        return static_cast<int>(QDMI_ERROR_NOTSUPPORTED);
+      }
+    }
+    return status;
+  };
+  return detail::queryProperty<std::optional<T>>(compatibleQuery, message,
+                                                 message);
+}
+
 [[nodiscard]] auto resultQuery(const detail::DriverAPI& api, QDMI_Job job,
                                const size_t programIndex,
                                const QDMI_Job_Result result) {
@@ -617,19 +640,9 @@ Operation::getParametersNum(const std::vector<Site>& sites,
                                params);
 }
 Expected<Operation::ParameterDomain> Operation::getParameterDomain() const {
-  auto endpoints = queryBuffer<std::vector<double>>(
-      [&](size_t size, void* value, size_t* sizeRet) {
-        const auto status = api().device_query_operation_property(
-            device_, operation_, 0, nullptr, 0, nullptr,
-            QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN, size, value, sizeRet);
-        // A 1.4.0 or earlier driver or device may reject the new identifier on
-        // the size query.
-        return value == nullptr && status == QDMI_ERROR_INVALIDARGUMENT
-                   ? static_cast<int>(QDMI_ERROR_NOTSUPPORTED)
-                   : status;
-      },
-      "Sizing operation parameter domain",
-      "Reading operation parameter domain");
+  auto endpoints = queryOptionalProperty<std::vector<double>>(
+      propertyQuery(QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN, {}, {}),
+      "Querying operation parameter domain");
   if (!endpoints) {
     return endpoints.takeError();
   }
@@ -691,6 +704,11 @@ Operation::getIdlingFidelity(const std::vector<Site>& sites,
                              const std::vector<double>& params) const {
   return queryProperty<std::optional<double>>(
       QDMI_OPERATION_PROPERTY_IDLINGFIDELITY, sites, params);
+}
+Expected<std::optional<bool>> Operation::isApplicableEverywhere() const {
+  return queryOptionalProperty<bool>(
+      propertyQuery(QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE, {}, {}),
+      "Querying operation applicability");
 }
 Expected<bool> Operation::isZoned() const {
   auto result = queryProperty<std::optional<bool>>(
@@ -877,6 +895,15 @@ Device::wrapOperations(const std::span<const QDMI_Operation> operations) const {
   return wrappedOperations;
 }
 
+Expected<std::optional<bool>> Device::isFullyConnected() const {
+  return queryOptionalProperty<bool>(
+      [&](size_t size, void* value, size_t* sizeRet) {
+        return api().device_query_device_property(
+            device_, QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED, size, value,
+            sizeRet);
+      },
+      "Querying device connectivity");
+}
 Expected<std::optional<std::vector<std::pair<Site, Site>>>>
 Device::getCouplingMap() const {
   auto qdmiCouplingMapResult = queryProperty<
@@ -1174,7 +1201,7 @@ Expected<bool> Device::supportsSeed() const {
     const Job probe{job, session_};
     result =
         api().job_set_parameter(probe, QDMI_JOB_PARAMETER_SEED, 0, nullptr);
-    // Drivers and devices built before QDMI 1.4.1 may reject the seed enum.
+    // TODO(#2367): Drop the pre-1.4.1 unknown-enum fallback with QDMI 1.5.0.
     if (result == QDMI_ERROR_INVALIDARGUMENT) {
       return false;
     }

@@ -330,6 +330,9 @@ class Device:
     def operations(self) -> list[Device.Operation]:
         """Returns the list of operations supported by the device."""
 
+    def is_fully_connected(self) -> bool | None:
+        """Returns whether every ordered pair of distinct regular sites is coupled, or None if unavailable."""
+
     def coupling_map(self) -> list[tuple[Device.Site, Device.Site]] | None:
         """Returns the coupling map of the device as a list of site pairs."""
 
@@ -523,6 +526,9 @@ class Device:
 
         def idling_fidelity(self, sites: Sequence[Device.Site] = ..., params: Sequence[float] = ...) -> float | None:
             """Returns the idling fidelity of the operation."""
+
+        def is_applicable_everywhere(self) -> bool | None:
+            """Returns whether the operation supports every ordered placement at each supported arity, or None if unavailable."""
 
         def is_zoned(self) -> bool:
             """Returns whether the operation is zoned."""

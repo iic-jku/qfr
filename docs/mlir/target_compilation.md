@@ -289,6 +289,12 @@ connected component, including any
 [virtual resonator connections](#resonator-mediated-compilation). Only the
 retained sites count toward the available qubit capacity.
 
+On a sparse device, a two-qubit gate can serve as the synthesis entangler if it
+supports the required angles on every coupling edge in at least one direction.
+For example, single-qubit rotations can cover every qubit of a ring while CZ
+covers only neighboring pairs. Native calls still respect each gate's ordered
+placements.
+
 Explicit coupling graphs keep source SWAPs before later interactions because
 they can help routing. The compiler elides terminal straight-line SWAPs and
 records the output permutation in the qubit layout. All-to-all targets also

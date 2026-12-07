@@ -256,6 +256,8 @@ TEST(CompilerQDMIAdapterTest, RetainsSparseOperationsWithoutChangingBasis) {
   ASSERT_TRUE(target.synthesisBasis()->entangler);
   EXPECT_EQ(target.synthesisBasis()->entangler->gate,
             CompilerTarget::GateKind::CZ);
+  EXPECT_TRUE(findOperation(target, "r").siteTuples().empty());
+  EXPECT_FALSE(target.supportsOperation("cz", 2, 0, {0, 2}));
   EXPECT_TRUE(target.supportsOperation("prx_12", 1, 2, {0}));
   EXPECT_FALSE(target.supportsOperation("prx_12", 1, 2, {1}));
   EXPECT_TRUE(target.supportsOperation("move", 2, 0, {1, 2}));
@@ -406,6 +408,10 @@ TEST(CompilerQDMIAdapterTest, OmitsOperationsWithUnknownSites) {
          const QDMI_Site* sites, size_t numParams, const double* params,
          QDMI_Operation_Property property, size_t size, void* value,
          size_t* sizeRet) -> int {
+    if (property == QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE) {
+      // A 1.4.0 device rejects unknown standard property identifiers.
+      return QDMI_ERROR_INVALIDARGUMENT;
+    }
     if (operation == missingSiteOperation &&
         property == QDMI_OPERATION_PROPERTY_SITES) {
       return QDMI_ERROR_NOTSUPPORTED;
@@ -443,7 +449,9 @@ TEST(CompilerQDMIAdapterTest,
   const auto device = openScDevice("directional-two-way-sc.json");
   const auto target = llvm::cantFail(mlir::compilerTargetFromDevice(device));
 
-  ASSERT_EQ(target.couplings().size(), 1);
+  EXPECT_EQ(target.connectivityKind(),
+            CompilerTarget::Connectivity::Kind::AllToAll);
+  EXPECT_TRUE(findOperation(target, "r").siteTuples().empty());
   const auto& cx = findOperation(target, "cx");
   EXPECT_TRUE(target.supportsOperation("cx", 2, 0, {0, 1}));
   EXPECT_TRUE(target.supportsOperation("cx", 2, 0, {1, 0}));
@@ -612,7 +620,7 @@ TEST(CompilerQDMIAdapterTest,
      CompatibilityIgnoresCalibrationButPreservesLegality) {
   const auto makeTarget = [](bool calibrated,
                              const std::vector<CompilerTarget::SiteId>& ids,
-                             std::vector<CompilerTarget::SiteId> operands,
+                             llvm::ArrayRef<CompilerTarget::SiteId> operands,
                              double timeScale = 1.,
                              const char* operationName = "cx") {
     std::vector<CompilerTarget::Site> sites;
@@ -622,7 +630,7 @@ TEST(CompilerQDMIAdapterTest,
           id, calibrated ? "new name" : "old name", calibrated ? 200 : 100)));
     }
     const auto tuple = llvm::cantFail(CompilerTarget::SiteTuple::create(
-        std::move(operands), calibrated ? 50 : 10, calibrated ? 0.99 : 0.9));
+        operands, calibrated ? 50 : 10, calibrated ? 0.99 : 0.9));
     const auto operation =
         llvm::cantFail(CompilerTarget::OperationCapability::create(
             operationName, 2, 0, {tuple}, calibrated ? 50 : 10,
@@ -1076,12 +1084,14 @@ TEST(CompilerQDMIAdapterTest, ExecutesStableRegisterHelpers) {
 TEST(CompilerQDMIAdapterTest,
      CompatibilityPreservesOperandsWithinReorderedTuples) {
   const auto makeEnvironment =
-      [](std::vector<std::vector<CompilerTarget::SiteId>> tuples) {
+      [](llvm::ArrayRef<std::vector<CompilerTarget::SiteId>> tuples,
+         CompilerTarget::Connectivity topology =
+             CompilerTarget::Connectivity::allToAll()) {
         std::vector<CompilerTarget::SiteTuple> siteTuples;
         siteTuples.reserve(tuples.size());
-        for (auto& tuple : tuples) {
-          siteTuples.push_back(llvm::cantFail(
-              CompilerTarget::SiteTuple::create(std::move(tuple))));
+        for (const auto& tuple : tuples) {
+          siteTuples.push_back(
+              llvm::cantFail(CompilerTarget::SiteTuple::create(tuple)));
         }
         const auto operation =
             llvm::cantFail(CompilerTarget::OperationCapability::create(
@@ -1092,7 +1102,7 @@ TEST(CompilerQDMIAdapterTest,
                 llvm::cantFail(CompilerTarget::Site::create(1)),
                 llvm::cantFail(CompilerTarget::Site::create(2)),
             },
-            CompilerTarget::Connectivity::allToAll(),
+            std::move(topology),
             CompilerTarget::NativeOperations::fromOperations({operation})));
         return mlir::TargetEnvironment(
             target, llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
@@ -1103,6 +1113,20 @@ TEST(CompilerQDMIAdapterTest,
       original, makeEnvironment({{0, 2}, {1, 2}, {0, 1}}))));
   EXPECT_TRUE(llvm::errorToBool(mlir::validateTargetCompatibility(
       original, makeEnvironment({{0, 2}, {2, 1}, {0, 1}}))));
+  const auto global = makeEnvironment({});
+  EXPECT_TRUE(
+      llvm::errorToBool(mlir::validateTargetCompatibility(global, original)));
+  const auto listed = makeEnvironment(
+      {{0, 1}, {1, 0}, {1, 2}, {2, 1}, {0, 2}, {2, 0}},
+      CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}, {0, 2}}));
+  EXPECT_FALSE(
+      llvm::errorToBool(mlir::validateTargetCompatibility(global, listed)));
+  EXPECT_FALSE(
+      llvm::errorToBool(mlir::validateTargetCompatibility(listed, global)));
+  const auto line = makeEnvironment(
+      {}, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}}));
+  EXPECT_TRUE(
+      llvm::errorToBool(mlir::validateTargetCompatibility(global, line)));
 }
 
 TEST(CompilerQDMIAdapterTest, SubmissionQueriesOnlyTheRequiredMetadata) {
@@ -1113,17 +1137,34 @@ TEST(CompilerQDMIAdapterTest, SubmissionQueriesOnlyTheRequiredMetadata) {
       queryDevice = nullptr;
   static thread_local decltype(QDMI_device_session_query_site_property)*
       querySite = nullptr;
+  static thread_local decltype(qdmi::DeviceAPI::
+                                   device_session_query_operation_property)
+      queryOperation;
+  queryOperation = api->device_session_query_operation_property;
   static thread_local size_t siteLists = 0;
   static thread_local size_t calibrationQueries = 0;
   queryDevice = api->device_session_query_device_property;
   const auto restore = llvm::scope_exit([&] {
     api->device_session_query_device_property = queryDevice;
     api->device_session_query_site_property = querySite;
+    api->device_session_query_operation_property = queryOperation;
   });
+  api->device_session_query_operation_property =
+      [](QDMI_Device_Session session, QDMI_Operation operation, size_t numSites,
+         const QDMI_Site* sites, size_t numParams, const double* params,
+         QDMI_Operation_Property property, size_t size, void* value,
+         size_t* sizeRet) {
+        calibrationQueries += property == QDMI_OPERATION_PROPERTY_SITES ||
+                              property == QDMI_OPERATION_PROPERTY_FIDELITY ||
+                              property == QDMI_OPERATION_PROPERTY_DURATION;
+        return queryOperation(session, operation, numSites, sites, numParams,
+                              params, property, size, value, sizeRet);
+      };
   querySite = api->device_session_query_site_property;
   api->device_session_query_device_property =
       [](QDMI_Device_Session session, QDMI_Device_Property property,
          size_t size, void* value, size_t* sizeRet) {
+        EXPECT_NE(property, QDMI_DEVICE_PROPERTY_COUPLINGMAP);
         siteLists += property == QDMI_DEVICE_PROPERTY_SITES && value != nullptr;
         return queryDevice(session, property, size, value, sizeRet);
       };
