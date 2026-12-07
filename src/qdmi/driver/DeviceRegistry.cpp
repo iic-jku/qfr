@@ -18,6 +18,7 @@
 
 #include "qdmi/constants.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -34,7 +35,7 @@
 #include <array>
 #include <cstdlib>
 #include <filesystem>
-#include <initializer_list>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -99,7 +100,7 @@ Error requireObject(const Json& value, const std::string_view source,
 }
 
 Error rejectUnknownKeys(const Json& value,
-                        const std::initializer_list<std::string_view> allowed,
+                        const llvm::ArrayRef<std::string_view> allowed,
                         const std::string_view source,
                         const std::string_view path) {
   for (const auto& [key, unused] : *value.getAsObject()) {
@@ -116,7 +117,7 @@ Error rejectUnknownKeys(const Json& value,
 }
 
 [[nodiscard]] Expected<std::optional<std::string>>
-optionalString(const Json& value, const std::string& key,
+optionalString(const Json& value, const std::string_view key,
                const std::string_view source, const std::string& path) {
   const auto* const it = value.getAsObject()->get(key);
   if (it == nullptr) {
@@ -124,7 +125,7 @@ optionalString(const Json& value, const std::string& key,
   }
   if (!it->getAsString()) {
     return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                           sourceLabel(source, path + "." + key) +
+                           sourceLabel(source, path + "." + std::string(key)) +
                                " must be a string");
   }
   return std::optional<std::string>{it->getAsString()->str()};
@@ -144,24 +145,17 @@ parseSessionPatch(const Json& value, const std::string_view source,
   if (auto error = requireObject(value, source, path)) {
     return error;
   }
-  if (auto error = rejectUnknownKeys(value,
-                                     {
-                                         "request-timeout-ms",
-                                         "base-url",
-                                         "token",
-                                         "auth-file",
-                                         "auth-url",
-                                         "username",
-                                         "password",
-                                         "project-id",
-                                         "custom1",
-                                         "custom2",
-                                         "custom3",
-                                         "custom4",
-                                         "custom5",
-                                         "device-config",
-                                     },
-                                     source, path)) {
+  static constexpr auto SESSION_KEYS = [] {
+    std::array<std::string_view, SESSION_STRING_FIELDS.size() + 3> keys{
+        "request-timeout-ms",
+        "auth-file",
+        "device-config",
+    };
+    std::ranges::transform(SESSION_STRING_FIELDS, std::next(keys.begin(), 3),
+                           &SessionStringField::key);
+    return keys;
+  }();
+  if (auto error = rejectUnknownKeys(value, SESSION_KEYS, source, path)) {
     return error;
   }
   DeviceSessionConfig patch;
@@ -173,28 +167,12 @@ parseSessionPatch(const Json& value, const std::string_view source,
                                  " must be a positive integer");
     }
   }
-  const std::array<std::pair<const char*, std::optional<std::string>*>, 11>
-      fields = {
-          {
-              {"base-url", &patch.baseUrl},
-              {"token", &patch.token},
-              {"auth-url", &patch.authUrl},
-              {"username", &patch.username},
-              {"password", &patch.password},
-              {"project-id", &patch.projectId},
-              {"custom1", &patch.custom1},
-              {"custom2", &patch.custom2},
-              {"custom3", &patch.custom3},
-              {"custom4", &patch.custom4},
-              {"custom5", &patch.custom5},
-          },
-  };
-  for (const auto& [key, destination] : fields) {
+  for (const auto& [key, member] : SESSION_STRING_FIELDS) {
     auto result = optionalString(value, key, source, path);
     if (!result) {
       return result.takeError();
     }
-    *destination = std::move(*result);
+    patch.*member = std::move(*result);
   }
   if (const auto* const config = value.getAsObject()->get("device-config");
       config != nullptr) {

@@ -86,6 +86,10 @@ def test_open_device_uses_strict_fresh_sessions() -> None:
 
     with pytest.raises(RuntimeError, match="Not supported"):
         builtin_driver.open_device("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM4: "strict"})
+    with pytest.raises(RuntimeError, match="Not supported"):
+        builtin_driver.open_device("mqt.ddsim.default", backend="unsupported")
+    with pytest.raises(ValueError, match="Invalid argument"):
+        builtin_driver.open_device("mqt.ddsim.default", backend="device\0suffix")
 
 
 def test_open_device_rejects_conflicting_device_configuration() -> None:

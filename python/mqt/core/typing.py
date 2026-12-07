@@ -32,6 +32,7 @@ class QDMISessionParameters(TypedDict, total=False):
     username: str | None
     password: str | None
     project_id: str | None
+    backend: str | None
     request_timeout_ms: int | None
     device_config: str | None
     device_config_file: str | os.PathLike[str] | None

@@ -78,6 +78,10 @@ struct DeviceSessionConfig {
   std::optional<std::string> password;
   /// Provider project for this device session.
   std::optional<std::string> projectId;
+  /// Provider backend within this device implementation.
+  std::optional<std::string> backend;
+  /// An explicit backend override takes precedence over legacy selectors.
+  bool backendIsOverride = false;
   /// Typed runtime device-description source.
   std::optional<DeviceConfigurationSource> deviceConfiguration;
   /// Custom configuration parameter 1
@@ -462,8 +466,7 @@ class Driver final : public Singleton<Driver> {
 
   /// Opens a fresh device session with per-call overrides.
   llvm::Expected<std::unique_ptr<QDMI_Device_impl_d>>
-  openFresh(std::string_view id, const DeviceSessionConfig& overrides,
-            bool strict = false);
+  openFresh(std::string_view id, const DeviceSessionConfig& overrides);
 
 public:
   /// Returns the instance owned by this driver library.

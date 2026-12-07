@@ -942,6 +942,7 @@ void registerSessionTestDevice() {
               .baseUrl = "registered-base",
               .token = "registered-token",
               .projectId = "registered-project",
+              .backend = "registered-backend",
               .custom1 = "registered-custom",
           },
   })));
@@ -1383,12 +1384,16 @@ TEST(DeviceRegistrationTest, FreshOpenCreatesDistinctSessions) {
   const auto first = value(qdmi::Session::openDevice("test.session-overrides"));
   const auto second = value(qdmi::builtin_driver::openDevice(
       "test.session-overrides",
-      R"({"request-timeout-ms":60000,"project-id":"experiment"})"));
+      R"({"request-timeout-ms":60000,"project-id":"experiment","backend":"override-backend"})"));
   EXPECT_THAT(value(first.getName()),
               testing::HasSubstr(";project=registered-project;"));
+  EXPECT_THAT(value(first.getName()),
+              testing::StartsWith("base=registered-base;"));
   EXPECT_THAT(value(second.getName()),
               testing::HasSubstr(";project=experiment;"));
   EXPECT_THAT(value(second.getName()), testing::HasSubstr(";timeout=60000"));
+  EXPECT_THAT(value(second.getName()),
+              testing::StartsWith("base=override-backend;"));
   EXPECT_NE(first, second);
 }
 

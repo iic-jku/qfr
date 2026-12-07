@@ -279,7 +279,10 @@ extern "C" int TEST_SESSION_QDMI_device_session_set_parameter(
     return QDMI_SUCCESS;
   }
   if (value != nullptr) {
-    session->parameters[param] = static_cast<const char*>(value);
+    const auto key = param == QDMI_DEVICE_SESSION_PARAMETER_BACKEND
+                         ? QDMI_DEVICE_SESSION_PARAMETER_BASEURL
+                         : param;
+    session->parameters[key] = static_cast<const char*>(value);
   }
   return QDMI_SUCCESS;
 }
