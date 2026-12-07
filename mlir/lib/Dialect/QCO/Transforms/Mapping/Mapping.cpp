@@ -1510,11 +1510,12 @@ private:
         mapping[prog++] = static_cast<QubitIndex>(hw);
       }
     }
-    if (ntrials >= 4 && nprogram >= 16 && nhardware <= 256) {
-      // A few best exchanges of the greedy layout are cheap relative to one
-      // routing trial. Only interactions touching either wire change cost.
-      // Include unused sites, but avoid double-counting the exchanged pair.
-      auto polished = mapping;
+    auto greedy = Layout<QubitIndex>::fromMapping(mapping);
+    if (ntrials >= 3) {
+      // A sweep visits every pair containing a program qubit and scans each
+      // endpoint's neighbors once per possible partner, including unused sites.
+      const auto pairs = nprogram * (2ULL * nhardware - nprogram - 1) / 2;
+      const auto sweepWork = pairs + 2ULL * weights.size() * (nhardware - 1);
       const auto gain = [&](size_t moving, size_t replacing) {
         if (moving >= nprogram) {
           return 0.0;
@@ -1522,9 +1523,8 @@ private:
         double result = 0.0;
         for (const auto& [neighbor, weight] : neighbours[moving]) {
           if (neighbor != replacing) {
-            const auto before = distances(polished[moving], polished[neighbor]);
-            const auto after =
-                distances(polished[replacing], polished[neighbor]);
+            const auto before = distances(mapping[moving], mapping[neighbor]);
+            const auto after = distances(mapping[replacing], mapping[neighbor]);
             result +=
                 static_cast<double>(weight) *
                 (static_cast<double>(before) - static_cast<double>(after));
@@ -1532,9 +1532,9 @@ private:
         }
         return result;
       };
-      bool improved = false;
-      constexpr size_t maxExchanges = 4;
-      for (size_t round = 0; round < maxExchanges; ++round) {
+      size_t exchanges = 0;
+      for (; exchanges < 4 && (exchanges + 1) * sweepWork <= 1'000'000;
+           ++exchanges) {
         std::pair<size_t, size_t> best;
         double bestGain = 0.0;
         for (size_t wire = 0; wire < nprogram; ++wire) {
@@ -1549,14 +1549,13 @@ private:
         if (bestGain == 0.0) {
           break;
         }
-        std::swap(polished[best.first], polished[best.second]);
-        improved = true;
+        std::swap(mapping[best.first], mapping[best.second]);
       }
-      if (improved) {
-        alternative = Layout<QubitIndex>::fromMapping(polished);
+      if (exchanges != 0) {
+        alternative = Layout<QubitIndex>::fromMapping(mapping);
       }
     }
-    return std::pair{Layout<QubitIndex>::fromMapping(mapping), false};
+    return std::pair{std::move(greedy), false};
   }
 
   /// Refine greedy, identity, and random starts with forward/backward routing.

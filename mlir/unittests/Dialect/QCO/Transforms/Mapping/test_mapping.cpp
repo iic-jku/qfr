@@ -3208,7 +3208,7 @@ TEST_F(MappingPassFixture, RefineLadderPlacementOnLargerGrid) {
   const auto target = withNativeBasis(getSquareGridTarget(5), "cx");
   QCOProgramBuilder builder(context.get());
   builder.initialize();
-  SmallVector<Value> qubits(16);
+  SmallVector<Value> qubits(14);
   for (auto& qubit : qubits) {
     qubit = builder.allocQubit();
   }
@@ -3224,11 +3224,11 @@ TEST_F(MappingPassFixture, RefineLadderPlacementOnLargerGrid) {
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(succeeded(runMapping(
       *moduleOp, target,
-      MappingPassOptions{.niterations = 0, .ntrials = 4, .seed = 42})));
+      MappingPassOptions{.niterations = 0, .ntrials = 3, .seed = 42})));
   EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
   size_t swaps = 0;
   moduleOp->walk([&](SWAPOp) { ++swaps; });
-  EXPECT_LE(swaps, 8U);
+  EXPECT_LE(swaps, 6U);
 }
 
 TEST_F(MappingPassFixture, PlaceCountedLoopInteractionsWithoutRouting) {
