@@ -59,7 +59,7 @@ typedef int (*MQT_CUDAQ_Receiver)(void* context, size_t programIndex,
 ///
 /// Inputs are borrowed for the call. The receiver must copy results it retains.
 __attribute__((visibility("default"))) void
-executeMQTCUDAQRequestV3(const MQT_CUDAQ_Request* input, void* context,
+executeMQTCUDAQRequestV1(const MQT_CUDAQ_Request* input, void* context,
                          MQT_CUDAQ_Receiver receive);
 #ifdef __cplusplus
 }

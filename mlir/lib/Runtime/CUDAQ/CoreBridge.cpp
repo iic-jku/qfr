@@ -65,7 +65,7 @@ static std::optional<QDMI_Program_Format> selectFormat(llvm::StringRef format) {
   return selected;
 }
 
-void executeMQTCUDAQRequestV3(const MQT_CUDAQ_Request* input, void* context,
+void executeMQTCUDAQRequestV1(const MQT_CUDAQ_Request* input, void* context,
                               MQT_CUDAQ_Receiver receive) try {
   const auto& request = *input;
   const auto selected = selectFormat(request.format);
