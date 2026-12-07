@@ -30,6 +30,7 @@ add_mlir_conversion_library(
   MLIRMQTTransforms
   MLIRMQTUtils
   MLIRQCODialect
+  MLIRQCOTransforms
   MLIRTransforms)
 
 if(TARGET MLIRQCOToJeff)
