@@ -370,14 +370,21 @@ static auto createRuntimeRegistry() -> RuntimeRegistry {
             {AbiType::Pointer}, &__quantum__rt__initialize);
   addSymbol(registry, "__quantum__rt__read_result", AbiType::I1,
             {AbiType::Pointer}, &__quantum__rt__read_result);
-  addSymbol(registry, "__quantum__rt__write_result", AbiType::Void,
-            {AbiType::I1, AbiType::Pointer}, &__quantum__rt__write_result);
+  // QIR i1 arguments can leave the other bits of the argument byte undefined.
+  // Decode the low bit before passing a native C++ bool to the runtime.
+  addSymbol(
+      registry, "__quantum__rt__write_result", AbiType::Void,
+      {AbiType::I1, AbiType::Pointer}, +[](uint8_t bits, Result* result) {
+        __quantum__rt__write_result((bits & 1U) != 0, result);
+      });
   addSymbol(registry, "__quantum__rt__result_record_output", AbiType::Void,
             {AbiType::Pointer, AbiType::Pointer},
             &__quantum__rt__result_record_output);
-  addSymbol(registry, "__quantum__rt__bool_record_output", AbiType::Void,
-            {AbiType::I1, AbiType::Pointer},
-            &__quantum__rt__bool_record_output);
+  addSymbol(
+      registry, "__quantum__rt__bool_record_output", AbiType::Void,
+      {AbiType::I1, AbiType::Pointer}, +[](uint8_t bits, const char* label) {
+        __quantum__rt__bool_record_output((bits & 1U) != 0, label);
+      });
   addSymbol(registry, "__quantum__rt__int_record_output", AbiType::Void,
             {AbiType::I64, AbiType::Pointer},
             &__quantum__rt__int_record_output);
