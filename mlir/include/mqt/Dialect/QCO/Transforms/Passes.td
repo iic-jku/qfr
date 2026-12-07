@@ -844,19 +844,22 @@ def QuantumArgumentPromotion
 
 def AuxiliaryQubitHoisting
     : Pass<"quantum-auxiliary-qubit-hoisting", "mlir::ModuleOp"> {
-  let summary = "Turn callee-internal qubits into arguments";
+  let summary = "Move helper scratch allocations to their callers";
   let description = [{
-        A private acyclic callee takes scoped scalar scratch qubits as
-        trailing arguments and returns them as trailing results. Direct call
-        sites allocate the scratch immediately before the call and release it
-        afterwards, in the call's block.
+    A helper may allocate a temporary qubit and release it before returning.
+    This pass moves the allocation just before each call and the release just
+    after it. The helper takes the temporary qubit as an extra argument and
+    returns it with its other results. At a call inside a loop, allocation
+    and release still run in each iteration.
 
-        Processing callees first can move scratch through several call levels.
-        The total extra call operands are bounded by the original number of
-        calls and scalar allocations. The pass only lifts scratch whose
-        lifetimes already overlap and checks for interference with other
-        allocations. A call inside a loop still allocates inside the loop.
-    }];
+    Moving a qubit to the caller extends its lifetime. The pass moves scalar
+    scratch only when the original lifetimes overlap and the move cannot
+    increase peak qubit use. It processes private, single-block helpers with
+    direct calls, starting with their callees and skipping recursion. This
+    can move scratch through several levels toward the entry block required
+    for mapping and QIR lowering. A module-wide budget limits how many extra
+    call operands it introduces.
+  }];
 
   let dependentDialects = ["::mlir::func::FuncDialect",
                            "mlir::qco::QCODialect"];

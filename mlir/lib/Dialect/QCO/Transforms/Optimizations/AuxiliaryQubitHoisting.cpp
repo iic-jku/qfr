@@ -161,8 +161,8 @@ protected:
       markAllAnalysesPreserved();
       return;
     }
-    const CallGraph graph(moduleOp);
-    DirectCallInventory callSites(moduleOp);
+    const auto& graph = getAnalysis<CallGraph>();
+    const auto& callSites = getAnalysis<DirectCallInventory>();
     // Charge for every scratch operand introduced at a call site, even when
     // its allocation is later hoisted again. This bounds fanout in the call
     // DAG.
@@ -170,6 +170,7 @@ protected:
     moduleOp.walk([&](Operation* op) {
       remaining += static_cast<size_t>(isa<AllocOp, func::CallOp>(op));
     });
+    bool changed = false;
     for (auto scc = llvm::scc_begin(&graph); !scc.isAtEnd(); ++scc) {
       if (remaining == 0) {
         break;
@@ -205,6 +206,10 @@ protected:
       if (failed(hoist(function, calls, scopes))) {
         return signalPassFailure();
       }
+      changed = true;
+    }
+    if (!changed) {
+      markAllAnalysesPreserved();
     }
   }
 };
