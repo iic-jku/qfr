@@ -484,8 +484,8 @@ require allocations in the entry block. Scratch inside a loop must reach that
 block, for example through loop unrolling, before those stages.
 
 For ordinary calls and named gate calls ({code}`qco.call`), the pipeline
-specializes helpers for known input states at forward calls. It cancels matching
-gate pairs on either side of a private helper when all callers agree.
+specializes helpers for known input states at forward calls. It cancels inverse
+gate pairs across a private helper when every call has a matching inverse.
 
 ## Serialize programs and generate QIR
 

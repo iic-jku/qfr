@@ -1055,7 +1055,7 @@ TEST_F(CompilerPipelineTest, QuantumIPOPreservesCallsAndHoistsScratch) {
       %basis = qco.h %a : !qco.qubit
       %a0 = qco.z %basis : !qco.qubit
       %rest, %b = qtensor.extract %t[%i] : tensor<2x!qco.qubit>
-      %b0 = qco.x %b : !qco.qubit
+      %b0 = qco.tdg %b : !qco.qubit
       %back = qtensor.insert %b0 into %rest[%i] : tensor<2x!qco.qubit>
       %scratch = qco.alloc : !qco.qubit
       %one = qco.x %scratch : !qco.qubit
@@ -1070,13 +1070,15 @@ TEST_F(CompilerPipelineTest, QuantumIPOPreservesCallsAndHoistsScratch) {
       %i = arith.constant 1 : index
       %t = qtensor.alloc(%two) : tensor<2x!qco.qubit>
       %rest, %b = qtensor.extract %t[%i] : tensor<2x!qco.qubit>
-      %b1 = qco.x %b : !qco.qubit
+      %plus = qco.h %b : !qco.qubit
+      %b1 = qco.t %plus : !qco.qubit
       %back = qtensor.insert %b1 into %rest[%i] : tensor<2x!qco.qubit>
       %out:2 = func.call @helper(%a, %back, %i)
           : (!qco.qubit, tensor<2x!qco.qubit>, index) -> (!qco.qubit, tensor<2x!qco.qubit>)
       %unused, %value = qtensor.extract %out#1[%i] : tensor<2x!qco.qubit>
       %left, %first = qco.measure %out#0 : !qco.qubit
-      %right, %second = qco.measure %value : !qco.qubit
+      %unprep = qco.h %value : !qco.qubit
+      %right, %second = qco.measure %unprep : !qco.qubit
       qco.sink %left : !qco.qubit
       %done = qtensor.insert %right into %unused[%i] : tensor<2x!qco.qubit>
       qtensor.dealloc %done : tensor<2x!qco.qubit>
@@ -1087,7 +1089,9 @@ TEST_F(CompilerPipelineTest, QuantumIPOPreservesCallsAndHoistsScratch) {
   ASSERT_TRUE(succeeded(program->runPassPipeline("quantum-ipo")));
   auto counts = program->operationCounts();
   EXPECT_EQ(counts["func.call"], 1U);
-  EXPECT_EQ(counts["qco.h"], 0U);
+  EXPECT_EQ(counts["qco.h"], 2U);
+  EXPECT_EQ(counts["qco.t"], 0U);
+  EXPECT_EQ(counts["qco.tdg"], 0U);
   EXPECT_EQ(counts["qco.x"], 1U);
   EXPECT_EQ(counts["qco.z"], 0U);
   auto samples =
