@@ -1355,7 +1355,8 @@ private:
   /// Counted scalar loops contribute weighted interactions. Other regions use
   /// identity and random starts.
   [[nodiscard]] std::optional<std::pair<Layout<QubitIndex>, bool>>
-  generateGreedyLayout(const Wires& wires, const Environment& env) const {
+  generateGreedyLayout(const Wires& wires, const Environment& env,
+                       std::optional<Layout<QubitIndex>>& alternative) const {
     DenseMap<QubitIndexPair, size_t> weights;
     // Bound both sums over neighbors and their distance-weighted costs.
     const size_t maximumWeight = std::numeric_limits<size_t>::max() /
@@ -1509,6 +1510,52 @@ private:
         mapping[prog++] = static_cast<QubitIndex>(hw);
       }
     }
+    if (ntrials >= 4 && nprogram >= 16 && nhardware <= 256) {
+      // A few best exchanges of the greedy layout are cheap relative to one
+      // routing trial. Only interactions touching either wire change cost.
+      // Include unused sites, but avoid double-counting the exchanged pair.
+      auto polished = mapping;
+      const auto gain = [&](size_t moving, size_t replacing) {
+        if (moving >= nprogram) {
+          return 0.0;
+        }
+        double result = 0.0;
+        for (const auto& [neighbor, weight] : neighbours[moving]) {
+          if (neighbor != replacing) {
+            const auto before = distances(polished[moving], polished[neighbor]);
+            const auto after =
+                distances(polished[replacing], polished[neighbor]);
+            result +=
+                static_cast<double>(weight) *
+                (static_cast<double>(before) - static_cast<double>(after));
+          }
+        }
+        return result;
+      };
+      bool improved = false;
+      constexpr size_t maxExchanges = 4;
+      for (size_t round = 0; round < maxExchanges; ++round) {
+        std::pair<size_t, size_t> best;
+        double bestGain = 0.0;
+        for (size_t wire = 0; wire < nprogram; ++wire) {
+          for (size_t other = wire + 1; other < nhardware; ++other) {
+            const auto improvement = gain(wire, other) + gain(other, wire);
+            if (improvement > bestGain) {
+              best = {wire, other};
+              bestGain = improvement;
+            }
+          }
+        }
+        if (bestGain == 0.0) {
+          break;
+        }
+        std::swap(polished[best.first], polished[best.second]);
+        improved = true;
+      }
+      if (improved) {
+        alternative = Layout<QubitIndex>::fromMapping(polished);
+      }
+    }
     return std::pair{Layout<QubitIndex>::fromMapping(mapping), false};
   }
 
@@ -1519,7 +1566,8 @@ private:
   std::pair<Layout<QubitIndex>, std::optional<Score>>
   generateLayout(ArrayRef<WireIterator> wires, func::FuncOp func,
                  Environment& env) {
-    auto greedy = generateGreedyLayout(Wires(wires), env);
+    std::optional<Layout<QubitIndex>> alternative;
+    auto greedy = generateGreedyLayout(Wires(wires), env, alternative);
     if (greedy && greedy->second) {
       return {std::move(greedy->first), std::nullopt};
     }
@@ -1553,10 +1601,18 @@ private:
       if (trials.size() < ntrials) {
         const size_t firstRandom = trials.size() + 1;
         addStart(Layout<QubitIndex>::identity(env.target.numSites()));
+        const auto randomBegin = trials.size();
         auto rng = makeMt19937(env.seed);
         for (size_t i = firstRandom; i < ntrials; ++i) {
           addStart(Layout<QubitIndex>::random(env.target.numSites(),
                                               env.target.numSites(), rng()));
+        }
+        if (alternative && trials.size() > randomBegin &&
+            !starts.contains(alternative->getProgramToHardware())) {
+          // Replace the last distinct random start, preserving the trial budget
+          // and the precedence of the other layouts on ties.
+          starts.clear();
+          trials.back().layout = std::move(*alternative);
         }
       }
     }

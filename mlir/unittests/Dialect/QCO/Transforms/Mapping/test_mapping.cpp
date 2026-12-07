@@ -3204,6 +3204,33 @@ TEST_F(MappingPassFixture, ScoreGreedyLayoutWithoutRefinement) {
   }
 }
 
+TEST_F(MappingPassFixture, RefineLadderPlacementOnLargerGrid) {
+  const auto target = withNativeBasis(getSquareGridTarget(5), "cx");
+  QCOProgramBuilder builder(context.get());
+  builder.initialize();
+  SmallVector<Value> qubits(16);
+  for (auto& qubit : qubits) {
+    qubit = builder.allocQubit();
+  }
+  for (size_t i = 0; i + 2 < qubits.size(); ++i) {
+    std::tie(qubits[i], qubits[i + 2]) = builder.cx(qubits[i], qubits[i + 2]);
+  }
+  for (size_t i = 0; i < qubits.size(); i += 2) {
+    std::tie(qubits[i], qubits[i + 1]) = builder.cx(qubits[i], qubits[i + 1]);
+  }
+  for (Value qubit : qubits) {
+    builder.sink(qubit);
+  }
+  auto moduleOp = builder.finalize();
+  ASSERT_TRUE(succeeded(runMapping(
+      *moduleOp, target,
+      MappingPassOptions{.niterations = 0, .ntrials = 4, .seed = 42})));
+  EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
+  size_t swaps = 0;
+  moduleOp->walk([&](SWAPOp) { ++swaps; });
+  EXPECT_LE(swaps, 8U);
+}
+
 TEST_F(MappingPassFixture, PlaceCountedLoopInteractionsWithoutRouting) {
   const auto target = getSquareGridTarget(2);
   for (const bool nested : {false, true}) {

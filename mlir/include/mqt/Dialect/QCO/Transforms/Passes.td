@@ -405,6 +405,11 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     The `ntrials` option sets the number of starting layouts to generate.
     The pass tries the greedy layout when available, then identity if a slot
     remains, and fills the rest of the slots with seeded random layouts.
+    With at least four trials, 16 or more program qubits, and at most 256 target
+    sites, the mapper also tries up to four exchanges in the greedy layout.
+    Each exchange reduces the sum of interaction frequencies times site
+    distances and may move a qubit to an unused site. A distinct improved
+    layout replaces the last distinct random start.
     It refines each distinct starting layout once. Each trial performs up to
     `niterations` rounds of forward and backward routing, stopping when both
     the layout and wire cursors repeat at the end of a round. With zero
