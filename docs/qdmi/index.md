@@ -68,11 +68,11 @@ assert counts.count("10") == 16
 
 With a stock CUDA-Q wheel the adapter imports the specialized Quake kernel,
 compiles it for the selected device and returns global measurement counts from
-synchronous `cudaq.sample` calls. Use terminal measurements in kernels that
-return `None`. If the CUDA-Q distribution includes the native QDMI target, the
-same helper selects it. That distribution also supports
-`cudaq.set_target("qdmi", device=...)` from Python and
-`nvq++ --target qdmi --qdmi-device ...` from C++.
+synchronous `cudaq.sample` calls. Kernels return `None` and may measure each
+qubit after its last gate, even while other qubits are still in use. If the
+CUDA-Q distribution includes the native QDMI target, the same helper selects it.
+That distribution also supports `cudaq.set_target("qdmi", device=...)` from
+Python and `nvq++ --target qdmi --qdmi-device ...` from C++.
 
 ### Sample on IQM or Amazon Braket
 
