@@ -65,9 +65,15 @@ child IDs.
 
 Every enabled definition requires a stable, unique `id`, a `library`, and a QDMI
 symbol `prefix`. The `session` object supports `base-url`, `token`, `auth-file`,
-`auth-url`, `username`, `password`, `request-timeout-ms`, `device-config`, and
-`custom1` through `custom5`. Custom session parameters are strings; the device
-interprets their contents.
+`auth-url`, `username`, `password`, `project-id`, `request-timeout-ms`,
+`device-config`, and `custom1` through `custom5`. Custom session parameters are
+strings; the device interprets their contents.
+
+Set `project-id` to the provider project for this device, or pass `project_id`
+to `builtin_driver.open_device` in Python. Each device can use its own project.
+The builtin driver forwards the ID only to the configured device. Other drivers
+may map a client session project to a provider project according to their own
+accounting policy.
 
 Set `request-timeout-ms` to a positive integer to bound each transport request
 on a device that supports the QDMI request timeout. In Python, pass

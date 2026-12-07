@@ -76,6 +76,8 @@ struct DeviceSessionConfig {
   std::optional<std::string> username;
   /// Password for authentication
   std::optional<std::string> password;
+  /// Provider project for this device session.
+  std::optional<std::string> projectId;
   /// Typed runtime device-description source.
   std::optional<DeviceConfigurationSource> deviceConfiguration;
   /// Custom configuration parameter 1

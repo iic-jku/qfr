@@ -662,6 +662,7 @@ mqt\.core\.qdmi\.builtin_driver\.open_device$:
         auth_url: str | None = None,
         username: str | None = None,
         password: str | None = None,
+        project_id: str | None = None,
         device_config: str | None = None,
         device_config_file: str | bytes | os.PathLike[str | bytes] | None = None,
         request_timeout_ms: int | None = None,
