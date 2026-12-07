@@ -596,9 +596,10 @@ validateSupportedInput(Operation* root,
       if (auto load = released.getDefiningOp<memref::LoadOp>()) {
         released = load.getMemref();
       }
-    } else if (auto dealloc = dyn_cast<memref::DeallocOp>(operation);
-               dealloc && isQubitMemrefType(dealloc.getMemref().getType())) {
-      released = dealloc.getMemref();
+    } else if (auto memrefDealloc = dyn_cast<memref::DeallocOp>(operation);
+               memrefDealloc &&
+               isQubitMemrefType(memrefDealloc.getMemref().getType())) {
+      released = memrefDealloc.getMemref();
     }
     if (released) {
       auto* region = released.getParentRegion();
