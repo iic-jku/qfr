@@ -22,7 +22,9 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Block.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/Support/LLVM.h"
 
 #include <gtest/gtest.h>
@@ -72,9 +74,8 @@ func.func @main(%flag: i1, %q: !qco.qubit, %t: tensor<2x!qco.qubit>)
   EXPECT_TRUE(call.getNoInline());
 }
 
-// A second reference in metadata can appear as one symbol use in MLIR.
-TEST_F(QCOQuantumArgumentPromotionTest, skipsAliasOnTheDirectCall) {
-  auto module = parseModule(R"mlir(
+TEST_F(QCOQuantumArgumentPromotionTest, RespectsSymbolReferences) {
+  auto input = parseModule(R"mlir(
 func.func private @gate(%t: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
   %c0 = arith.constant 0 : index
   %rest, %q = qtensor.extract %t[%c0] : tensor<2x!qco.qubit>
@@ -83,16 +84,41 @@ func.func private @gate(%t: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
   return %out : tensor<2x!qco.qubit>
 }
 func.func @main(%t: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
-  %out = func.call @gate(%t) {qco.alias = [@gate]}
+  %out = func.call @gate(%t)
       : (tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit>
   return %out : tensor<2x!qco.qubit>
 }
+module @nested {
+  func.func @gate() { return }
+}
 )mlir");
-  ASSERT_TRUE(module);
-  ASSERT_TRUE(
-      runStage(module.get(), createQuantumArgumentPromotion()).succeeded());
-  auto gate = module->lookupSymbol<func::FuncOp>("gate");
-  EXPECT_TRUE(isa<RankedTensorType>(gate.getArgumentTypes()[0]));
+  ASSERT_TRUE(input);
+  auto gateRef = FlatSymbolRefAttr::get(&context, "gate");
+  auto nestedRef = SymbolRefAttr::get(&context, "nested", {gateRef});
+  struct Alias {
+    SymbolRefAttr symbol;
+    bool onCall;
+    bool promotes;
+  };
+  for (auto [symbol, onCall, promotes] : {
+           Alias{gateRef, true, false},
+           Alias{gateRef, false, false},
+           Alias{nestedRef, true, true},
+       }) {
+    OwningOpRef<ModuleOp> moduleOp(input->clone());
+    auto* owner = moduleOp->getOperation();
+    if (onCall) {
+      auto main = moduleOp->lookupSymbol<func::FuncOp>("main");
+      owner = &main.getBody().front().front();
+    }
+    // A symbol-use walk reports identical attribute values only once.
+    owner->setDiscardableAttr("qco.alias", ArrayAttr::get(&context, {symbol}));
+    ASSERT_TRUE(
+        succeeded(runStage(*moduleOp, createQuantumArgumentPromotion())));
+    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+    auto gate = moduleOp->lookupSymbol<func::FuncOp>("gate");
+    EXPECT_EQ(isa<QubitType>(gate.getArgumentTypes().front()), promotes);
+  }
 }
 
 // Calls at multiple sites would copy each extract and insert pair.
