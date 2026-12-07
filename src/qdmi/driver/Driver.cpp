@@ -313,6 +313,10 @@ Error QDMI_Device_impl_d::initialize(const qdmi::DeviceSessionConfig& config,
                                 QDMI_DEVICE_SESSION_PARAMETER_PASSWORD)) {
     return error;
   }
+  if (auto error = setParameter(config.projectId,
+                                QDMI_DEVICE_SESSION_PARAMETER_PROJECTID)) {
+    return error;
+  }
   if (config.deviceConfiguration && (config.custom1 || config.custom2)) {
     return qdmi::makeError(
         QDMI_ERROR_INVALIDARGUMENT,

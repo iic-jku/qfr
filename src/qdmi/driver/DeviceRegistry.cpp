@@ -153,6 +153,7 @@ parseSessionPatch(const Json& value, const std::string_view source,
                                          "auth-url",
                                          "username",
                                          "password",
+                                         "project-id",
                                          "custom1",
                                          "custom2",
                                          "custom3",
@@ -172,7 +173,7 @@ parseSessionPatch(const Json& value, const std::string_view source,
                                  " must be a positive integer");
     }
   }
-  const std::array<std::pair<const char*, std::optional<std::string>*>, 10>
+  const std::array<std::pair<const char*, std::optional<std::string>*>, 11>
       fields = {
           {
               {"base-url", &patch.baseUrl},
@@ -180,6 +181,7 @@ parseSessionPatch(const Json& value, const std::string_view source,
               {"auth-url", &patch.authUrl},
               {"username", &patch.username},
               {"password", &patch.password},
+              {"project-id", &patch.projectId},
               {"custom1", &patch.custom1},
               {"custom2", &patch.custom2},
               {"custom3", &patch.custom3},

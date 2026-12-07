@@ -114,6 +114,7 @@ qdmi::SessionConfig makeDriverSessionConfig(
     const std::optional<std::string>& authUrl,
     const std::optional<std::string>& username,
     const std::optional<std::string>& password,
+    const std::optional<std::string>& projectId,
     const std::optional<std::string>& deviceConfig,
     const std::optional<std::filesystem::path>& deviceConfigFile,
     std::optional<uint64_t> requestTimeoutMs,
@@ -151,6 +152,7 @@ qdmi::SessionConfig makeDriverSessionConfig(
   setString("auth-url", authUrl);
   setString("username", username);
   setString("password", password);
+  setString("project-id", projectId);
   setString("custom1", custom1);
   setString("custom2", custom2);
   setString("custom3", custom3);
@@ -1016,6 +1018,7 @@ The first call fixes the MQT Core QDMI driver configuration.)pb");
          const std::optional<std::string>& authUrl,
          const std::optional<std::string>& username,
          const std::optional<std::string>& password,
+         const std::optional<std::string>& projectId,
          const std::optional<std::string>& deviceConfig,
          const std::optional<std::filesystem::path>& deviceConfigFile,
          std::optional<uint64_t> requestTimeoutMs,
@@ -1025,9 +1028,9 @@ The first call fixes the MQT Core QDMI driver configuration.)pb");
          const std::optional<std::string>& custom4,
          const std::optional<std::string>& custom5) {
         const auto config = makeDeviceSessionJson(
-            baseUrl, token, authFile, authUrl, username, password, deviceConfig,
-            deviceConfigFile, requestTimeoutMs, custom1, custom2, custom3,
-            custom4, custom5);
+            baseUrl, token, authFile, authUrl, username, password, projectId,
+            deviceConfig, deviceConfigFile, requestTimeoutMs, custom1, custom2,
+            custom3, custom4, custom5);
         const nb::gil_scoped_release release;
         return invoke([&] {
           return qdmi::builtin_driver::openDevice(deviceId, config, driverPath);
@@ -1037,7 +1040,8 @@ The first call fixes the MQT Core QDMI driver configuration.)pb");
       "base_url"_a = std::nullopt, "token"_a = std::nullopt,
       "auth_file"_a = std::nullopt, "auth_url"_a = std::nullopt,
       "username"_a = std::nullopt, "password"_a = std::nullopt,
-      "device_config"_a = std::nullopt, "device_config_file"_a = std::nullopt,
+      "project_id"_a = std::nullopt, "device_config"_a = std::nullopt,
+      "device_config_file"_a = std::nullopt,
       "request_timeout_ms"_a.noconvert() = nb::none(),
       "custom1"_a = std::nullopt, "custom2"_a = std::nullopt,
       "custom3"_a = std::nullopt, "custom4"_a = std::nullopt,

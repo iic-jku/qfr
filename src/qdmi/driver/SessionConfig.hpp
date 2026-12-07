@@ -38,6 +38,7 @@ mergeSessionConfig(DeviceSessionConfig merged,
   applyOverride(merged.authUrl, overrides.authUrl);
   applyOverride(merged.username, overrides.username);
   applyOverride(merged.password, overrides.password);
+  applyOverride(merged.projectId, overrides.projectId);
   applyOverride(merged.deviceConfiguration, overrides.deviceConfiguration);
   applyOverride(merged.custom1, overrides.custom1);
   applyOverride(merged.custom2, overrides.custom2);

@@ -399,6 +399,8 @@ extern "C" int TEST_SESSION_QDMI_device_session_query_device_property(
       ";token=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_TOKEN) +
       ";custom1=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1) +
       ";custom2=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM2) +
+      ";project=" +
+      parameter(session, QDMI_DEVICE_SESSION_PARAMETER_PROJECTID) +
       ";active=" + std::to_string(activeSessions().load());
   const auto timeout =
       parameter(session, QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT);
