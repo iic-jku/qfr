@@ -43,10 +43,13 @@ struct PreparationRotation {
   std::string_view prefix;
   double angle;
 };
+
 } // namespace
 
-// Each Y rotation splits a prefix's probability between its children.
-// Prefixes containing only bad states share the uniform rotation at that depth.
+/// Compute the rotations that prepare the QAE input state.
+///
+/// Each Y rotation splits a prefix's probability between its children.
+/// Prefixes containing only bad states share a uniform rotation at each depth.
 static SmallVector<PreparationRotation>
 preparationRotations(const QAEProblem& problem) {
   const auto& states = problem.goodStates;
@@ -121,7 +124,7 @@ static void applyGroverStep(qc::QCProgramBuilder& builder, ArrayRef<Value> data,
   prepareState(builder, data, rotations, true);
   detail::markPhase(builder, data, std::string(data.size(), '0'), control);
   prepareState(builder, data, rotations);
-  // Under control the minus sign in -A S₀ A† becomes a relative phase.
+  // The control makes the Grover step's global phase observable.
   if (control) {
     builder.z(control);
   }

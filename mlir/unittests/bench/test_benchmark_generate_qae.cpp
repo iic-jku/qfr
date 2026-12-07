@@ -58,4 +58,5 @@ TEST(GenerateProgramTest, PreservesQAEGroverPowersInJeff) {
   EXPECT_LT(test::countOperations(program->module()), 200U);
   test::expectJeffRoundTrip(std::move(*program));
 }
+
 } // namespace mqt::bench

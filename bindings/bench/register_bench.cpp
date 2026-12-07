@@ -95,8 +95,8 @@ void registerBench(nb::module_& m) {
       "multiplexer", "Quantum multiplexer benchmark instances and options.");
   registerMultiplexer(multiplexer);
 
-  const nb::module_ qae = m.def_submodule(
-      "qae", "Quantum amplitude estimation benchmark and options.");
+  const nb::module_ qae =
+      m.def_submodule("qae", "QAE benchmark instances and options.");
   registerQAE(qae);
 
   const nb::module_ qaoa =

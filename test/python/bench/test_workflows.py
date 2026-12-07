@@ -52,9 +52,6 @@ ReferenceBenchmark = (
 )
 
 
-QAE_PROBLEM = qae.Problem(good_states=["01"], amplitude=0.25)
-
-
 @pytest.mark.parametrize(
     "benchmark",
     [
@@ -74,15 +71,18 @@ QAE_PROBLEM = qae.Problem(good_states=["01"], amplitude=0.25)
             id="multiplier",
         ),
         pytest.param(multiplexer.Multiplexer(multiplexer.Options(qubits=3)), id="multiplexer"),
-        pytest.param(qae.QAE(qae.Options(problem=QAE_PROBLEM, precision=2)), id="qae-canonical"),
         pytest.param(
-            qae.QAE(qae.Options(problem=QAE_PROBLEM, method=qae.Method.ITERATIVE)),
+            qae.QAE(qae.Options(problem=qae.Problem(good_states=["01"], amplitude=0.25), precision=2)),
+            id="qae-canonical",
+        ),
+        pytest.param(
+            qae.QAE(qae.Options(problem=qae.Problem(good_states=["01"], amplitude=0.25), method=qae.Method.ITERATIVE)),
             id="qae-iterative",
         ),
         pytest.param(
             qae.QAE(
                 qae.Options(
-                    problem=QAE_PROBLEM,
+                    problem=qae.Problem(good_states=["01"], amplitude=0.25),
                     method=qae.Method.MAXIMUM_LIKELIHOOD,
                     round_index=1,
                 )

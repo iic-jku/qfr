@@ -35,4 +35,5 @@ void measureEigenphase(
     mlir::Value initialPower,
     const mlir::function_ref<mlir::Value(mlir::Value control,
                                          mlir::Value power)>& applyPower);
+
 } // namespace mqt::bench::detail

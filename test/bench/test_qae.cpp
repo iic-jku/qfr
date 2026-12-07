@@ -37,6 +37,7 @@ QAE makeRound(size_t index, QAEProblem preparation = problem()) {
       .roundIndex = index,
   }));
 }
+
 } // namespace
 
 TEST(QAE, ScoresBothGroverEigenphasesAndAmplifiedData) {
@@ -274,4 +275,5 @@ TEST(QAE, LikelihoodFitRequiresConsecutiveRoundsOfTheSameProblem) {
         std::errc::invalid_argument);
   }
 }
+
 } // namespace mqt::bench
