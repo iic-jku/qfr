@@ -181,7 +181,7 @@ TEST_F(ClassicalSimplificationTest,
        PromotesSnapshotsAcrossBranchesAndNestedLoops) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main(%condition: i1, %count: index) -> !cbit.reg<5> {
+      func.func @main(%condition: i1, %count: index) -> !cbit.reg<5> attributes {mqt.entry_point} {
         %c0 = arith.constant 0 : index
         %c1 = arith.constant 1 : index
         %c4 = arith.constant 4 : index

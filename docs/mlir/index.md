@@ -79,6 +79,10 @@ When writing IR or a transformation, observe these requirements:
   use counts, positional correspondence, and complete registers at function and
   region boundaries.
 
+Define each physical site once with `qco.static` in the entry block of the
+`mqt.entry_point` function. Pass that qubit as an argument when a helper needs
+it. This also applies to MLIR modules supplied to `--run-pipeline`.
+
 A QC reference buffer can group qubits that already exist. Its QCO counterpart
 is `qtensor.from_elements`. After placement, the buffer holds references to
 physical sites. You can discard this buffer with slots still extracted. The

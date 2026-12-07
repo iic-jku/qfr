@@ -2226,7 +2226,7 @@ TEST_F(QCToQCORegressionTest, RejectsConsumedBorrowedQubit) {
 
 TEST_F(QCToQCORegressionTest, CoalescesStaticQubitsInEntryBlock) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
-    func.func @main() {
+    func.func @main() attributes {mqt.entry_point} {
       %q0 = qc.static 0 : !qc.qubit
       %q1 = qc.static 0 : !qc.qubit
       qc.h %q0 : !qc.qubit

@@ -83,7 +83,9 @@ def StaticOp : QCOOp<"static", [Pure]> {
   let description = [{
         The `qco.static` operation produces an SSA value representing a qubit
         identified by a static index. This is useful for referring to fixed
-        qubits in a quantum program or to hardware-mapped qubits.
+        qubits in a quantum program or to hardware-mapped qubits. Give each
+        index one definition in the entry block of the `mqt.entry_point`
+        function. Pass its resulting qubit to any helper that needs it.
 
         Example:
         ```mlir

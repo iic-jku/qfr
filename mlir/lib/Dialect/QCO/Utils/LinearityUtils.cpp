@@ -430,11 +430,8 @@ LogicalResult mlir::qco::verifyLinearity(Operation* root) {
 LogicalResult mlir::qco::verifyLinearity(Operation* root,
                                          DenseMap<Value, Value>& origins) {
   origins.clear();
-  func::FuncOp entryPoint;
-  if (auto moduleOp = dyn_cast<ModuleOp>(root)) {
-    entryPoint = mqt::getEntryPoint(moduleOp);
-  }
-
+  auto moduleOp = dyn_cast<ModuleOp>(root);
+  Block* entryBlock = nullptr;
   DenseSet<uint64_t> staticIndices;
   bool needsWireChecks = false;
   const auto walkResult = root->walk([&](Operation* op) {
@@ -449,13 +446,15 @@ LogicalResult mlir::qco::verifyLinearity(Operation* root,
       }
     }
     if (auto staticOp = dyn_cast<StaticOp>(op)) {
-      if (entryPoint &&
-          (entryPoint.isDeclaration() ||
-           staticOp->getBlock() != &entryPoint.getBody().front())) {
-        staticOp.emitError()
-            << "expected static qubits in the entry block of program entry "
-               "function @"
-            << entryPoint.getSymName();
+      if (moduleOp && staticIndices.empty()) {
+        auto entryPoint = mqt::getEntryPoint(moduleOp);
+        if (entryPoint && !entryPoint.isExternal()) {
+          entryBlock = &entryPoint.getBody().front();
+        }
+      }
+      if (moduleOp && staticOp->getBlock() != entryBlock) {
+        staticOp.emitOpError("expected static qubits in the entry block of the "
+                             "'mqt.entry_point' function");
         return WalkResult::interrupt();
       }
       if (!staticIndices.insert(staticOp.getIndex()).second) {

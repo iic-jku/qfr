@@ -757,6 +757,18 @@ TEST_F(MQTIRTest, DoesNotRestrictClassicalAllocationsOrStaticReferences) {
   )mlir"));
 }
 
+TEST_F(MQTIRTest, RejectsQCOStaticQubitsWithoutProgramEntryPoint) {
+  auto moduleOp = parse(R"mlir(
+    func.func @circuit() {
+      %q = qco.static 0 : !qco.qubit
+      qco.sink %q : !qco.qubit
+      return
+    }
+  )mlir");
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(failed(qco::verifyLinearity(*moduleOp)));
+}
+
 TEST_F(MQTIRTest, RejectsMutuallyRecursiveUnitaryFunctions) {
   for (StringRef source : {
            R"mlir(

@@ -24,8 +24,9 @@ namespace mlir::qco {
 /// Verify linear uses, static roots, and positional quantum state flow.
 ///
 /// Requires ordinary MLIR verification first. Every linear QCO value has
-/// exactly one use, static indices are unique in the entry block, and function
-/// and structured-control-flow results continue quantum arguments in order.
+/// exactly one use. Static indices are unique. In a module, static qubits
+/// belong in the entry block of the `mqt.entry_point` function. Functions and
+/// structured control flow return quantum arguments in order.
 /// In SSA regions, an extracted slot stays unavailable until reinsertion.
 /// Registers crossing function or structured region boundaries must be
 /// complete. Checks compare constant indices and dynamic SSA identity;

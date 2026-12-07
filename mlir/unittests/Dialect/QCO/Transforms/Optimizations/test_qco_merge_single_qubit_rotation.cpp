@@ -56,21 +56,6 @@
 using namespace mlir;
 using namespace mlir::qco;
 
-/// Build an ordinary function whose quantum results remain observable.
-template <typename Build>
-static OwningOpRef<ModuleOp> buildQuantumFunction(MLIRContext* context,
-                                                  Build build) {
-  QCOProgramBuilder builder(context);
-  builder.initialize();
-  auto function = builder.createFunction(
-      "test", {}, [&](ValueRange) { return build(builder); });
-  function.setPublic();
-  auto moduleOp = builder.finalize();
-  moduleOp->lookupSymbol<func::FuncOp>("main").erase();
-  function.setName("main");
-  return moduleOp;
-}
-
 namespace {
 
 /// A constant for the value of π.
@@ -584,7 +569,7 @@ TEST_F(MergeSingleQubitRotationGatesTest, largePhasesPreserveControlledMatrix) {
                      << "gate=" << static_cast<unsigned>(gate)
                      << " phi=" << angles[0] << " lambda=" << angles[1]
                      << " dynamic=" << dynamic);
-        module = buildQuantumFunction(&context, [&](auto& b) {
+        module = QCOProgramBuilder::build(&context, [&](auto& b) {
           auto [control, target] =
               b.ctrl(b.staticQubit(0), b.staticQubit(1), [&](Value qubit) {
                 if (gate == GateType::P) {
@@ -596,7 +581,9 @@ TEST_F(MergeSingleQubitRotationGatesTest, largePhasesPreserveControlledMatrix) {
                 }
                 return b.h(qubit);
               });
-          return SmallVector<Value>{control, target};
+          b.sink(control);
+          b.sink(target);
+          return SmallVector<Value>{};
         });
         ASSERT_TRUE(module);
         auto funcOp = module->lookupSymbol<func::FuncOp>("main");
@@ -699,14 +686,16 @@ TEST_F(MergeSingleQubitRotationGatesTest,
        mergesSymbolicEulerChainsWithBoundedAngles) {
   for (const bool useX : {false, true}) {
     SCOPED_TRACE(useX);
-    module = buildQuantumFunction(&context, [&](auto& b) {
+    module = QCOProgramBuilder::build(&context, [&](auto& b) {
       auto [control, target] =
           b.ctrl(b.staticQubit(0), b.staticQubit(1), [&](Value qubit) {
             qubit = b.rz(0.1, qubit);
             qubit = useX ? b.rx(0.2, qubit) : b.ry(0.2, qubit);
             return b.rz(0.4, qubit);
           });
-      return SmallVector<Value>{control, target};
+      b.sink(control);
+      b.sink(target);
+      return SmallVector<Value>{};
     });
     auto funcOp = module->lookupSymbol<func::FuncOp>("main");
     module->walk([&](UnitaryOpInterface op) {
@@ -773,7 +762,7 @@ TEST_F(MergeSingleQubitRotationGatesTest,
           continue;
         }
         SCOPED_TRACE(outerMask);
-        module = buildQuantumFunction(&context, [&](auto& b) {
+        module = QCOProgramBuilder::build(&context, [&](auto& b) {
           auto [control, target] =
               b.ctrl(b.staticQubit(0), b.staticQubit(1), [&](Value qubit) {
                 if ((outerMask & 1U) != 0) {
@@ -788,7 +777,9 @@ TEST_F(MergeSingleQubitRotationGatesTest,
                 }
                 return qubit;
               });
-          return SmallVector<Value>{control, target};
+          b.sink(control);
+          b.sink(target);
+          return SmallVector<Value>{};
         });
         auto funcOp = module->lookupSymbol<func::FuncOp>("main");
         module->walk([&](UnitaryOpInterface op) {
@@ -863,7 +854,7 @@ TEST_F(MergeSingleQubitRotationGatesTest, composesHadamardZChainsDirectly) {
       SCOPED_TRACE(phaseGate);
       for (const unsigned hadamards : {1U, 2U, 3U}) {
         SCOPED_TRACE(hadamards);
-        module = buildQuantumFunction(&context, [&](auto& b) {
+        module = QCOProgramBuilder::build(&context, [&](auto& b) {
           auto [control, target] =
               b.ctrl(b.staticQubit(0), b.staticQubit(1), [&](Value qubit) {
                 if ((hadamards & 1U) != 0) {
@@ -872,7 +863,9 @@ TEST_F(MergeSingleQubitRotationGatesTest, composesHadamardZChainsDirectly) {
                 qubit = phaseGate ? b.p(0.2, qubit) : b.rz(0.2, qubit);
                 return (hadamards & 2U) != 0 ? b.h(qubit) : qubit;
               });
-          return SmallVector<Value>{control, target};
+          b.sink(control);
+          b.sink(target);
+          return SmallVector<Value>{};
         });
         auto funcOp = module->lookupSymbol<func::FuncOp>("main");
         const auto index = funcOp.getNumArguments();
@@ -917,7 +910,7 @@ TEST_F(MergeSingleQubitRotationGatesTest,
     SCOPED_TRACE(basisName);
     module = parseSourceString<ModuleOp>(R"mlir(
       module {
-        func.func @main(%theta: f64) -> !qco.qubit {
+        func.func @main(%theta: f64) attributes {mqt.entry_point} {
           %two = arith.constant 2.0 : f64
           %half = arith.divf %theta, %two : f64
           %middle = arith.constant 0.37 : f64
@@ -925,7 +918,8 @@ TEST_F(MergeSingleQubitRotationGatesTest,
           %q1 = qco.rz(%half) %q : !qco.qubit
           %q2 = qco.rx(%middle) %q1 : !qco.qubit
           %q3 = qco.rz(%theta) %q2 : !qco.qubit
-          return %q3 : !qco.qubit
+          qco.sink %q3 : !qco.qubit
+          return
         }
       })mlir",
                                          &context);

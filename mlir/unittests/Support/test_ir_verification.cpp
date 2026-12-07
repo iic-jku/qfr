@@ -183,14 +183,14 @@ TEST(IRVerificationTest, IndependentQCOGatesCanBeReordered) {
 }
 
 TEST(IRVerificationTest, IndependentLinearQubitDisposalCanBeReordered) {
-  expectComparison(R"(func.func @f() {
+  expectComparison(R"(func.func @f() attributes {mqt.entry_point} {
     %a = qco.static 0 : !qco.qubit
     %b = qco.static 1 : !qco.qubit
     qco.sink %a : !qco.qubit
     qco.sink %b : !qco.qubit
     return
   })",
-                   R"(func.func @f() {
+                   R"(func.func @f() attributes {mqt.entry_point} {
     %a = qco.static 0 : !qco.qubit
     %b = qco.static 1 : !qco.qubit
     qco.sink %b : !qco.qubit

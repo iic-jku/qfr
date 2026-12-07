@@ -145,7 +145,7 @@ TEST(QCOControlFlowCanonicalization, RemovesForwardedIdleLoopQubit) {
                       scf::SCFDialect>();
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @test(%count: index) -> i1 {
+      func.func @test(%count: index) -> i1 attributes {mqt.entry_point} {
         %zero = arith.constant 0 : index
         %one = arith.constant 1 : index
         %active = qco.static 0 : !qco.qubit
