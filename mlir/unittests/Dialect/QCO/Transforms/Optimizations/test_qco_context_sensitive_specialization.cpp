@@ -35,9 +35,12 @@ namespace {
 
 class QCOContextSensitiveSpecializationTest : public ::mqt::test::IPOTestBase {
 protected:
-  static bool specialize(mlir::ModuleOp moduleOp) {
+  static bool specialize(
+      mlir::ModuleOp moduleOp,
+      const mlir::qco::ContextSensitiveSpecializationOptions& options = {}) {
     return succeeded(runStage(
-               moduleOp, mlir::qco::createContextSensitiveSpecialization())) &&
+               moduleOp,
+               mlir::qco::createContextSensitiveSpecialization(options))) &&
            succeeded(mlir::qco::verifyLinearity(moduleOp));
   }
 
@@ -52,115 +55,138 @@ protected:
 
 TEST_F(QCOContextSensitiveSpecializationTest, SharesCopiesForMixedContexts) {
   using namespace mlir;
-  auto parsed = parseAndSpecialize(R"mlir(
-    func.func private @helper(%a : !qco.qubit, %b : !qco.qubit)
-        -> (!qco.qubit, !qco.qubit) {
-      %zero = qco.reset %a : !qco.qubit
-      %a1 = qco.z %zero : !qco.qubit
-      %b1 = qco.x %b : !qco.qubit
-      return %a1, %b1 : !qco.qubit, !qco.qubit
-    }
+  constexpr auto* source = R"mlir(
+    !q = !qco.qubit
     func.func @main() attributes {mqt.entry_point} {
-      %q0 = qco.alloc : !qco.qubit
-      %q1 = qco.alloc : !qco.qubit
-      %q2 = qco.alloc : !qco.qubit
-      %q3 = qco.alloc : !qco.qubit
-      %q4 = qco.alloc : !qco.qubit
-      %q5 = qco.alloc : !qco.qubit
-      %q6 = qco.alloc : !qco.qubit
-      %q7 = qco.alloc : !qco.qubit
-      %p2 = qco.h %q2 : !qco.qubit
-      %t0 = qco.t %q0 : !qco.qubit
-      %t2 = qco.t %p2 : !qco.qubit
-      %p3 = qco.h %q3 : !qco.qubit
-      %p7 = qco.h %q7 : !qco.qubit
-      %a:2 = func.call @helper(%t0, %q1) :
-          (!qco.qubit, !qco.qubit) -> (!qco.qubit, !qco.qubit)
-      %b:2 = func.call @helper(%t2, %p3) :
-          (!qco.qubit, !qco.qubit) -> (!qco.qubit, !qco.qubit)
-      %c:2 = func.call @helper(%q4, %q5) :
-          (!qco.qubit, !qco.qubit) -> (!qco.qubit, !qco.qubit)
-      %d:2 = func.call @helper(%q6, %p7) :
-          (!qco.qubit, !qco.qubit) -> (!qco.qubit, !qco.qubit)
-      qco.sink %a#0 : !qco.qubit
-      qco.sink %a#1 : !qco.qubit
-      qco.sink %b#0 : !qco.qubit
-      qco.sink %b#1 : !qco.qubit
-      qco.sink %c#0 : !qco.qubit
-      qco.sink %c#1 : !qco.qubit
-      qco.sink %d#0 : !qco.qubit
-      qco.sink %d#1 : !qco.qubit
+      %left = qco.alloc : !q
+      %right = qco.alloc : !q
+      %tz = qco.t %left : !q
+      %a:2 = func.call @helper(%tz, %right) : (!q, !q) -> (!q, !q)
+      %az = qco.reset %a#0 : !q
+      %ah = qco.h %az : !q
+      %tplus = qco.t %ah : !q
+      %bz = qco.reset %a#1 : !q
+      %plus = qco.h %bz : !q
+      %b:2 = func.call @helper(%tplus, %plus) : (!q, !q) -> (!q, !q)
+      %zero = qco.reset %b#0 : !q
+      %c:2 = func.call @helper(%zero, %b#1) : (!q, !q) -> (!q, !q)
+      %cz = qco.reset %c#0 : !q
+      %dz = qco.reset %c#1 : !q
+      %dh = qco.h %dz : !q
+      %d:2 = func.call @helper(%cz, %dh) : (!q, !q) -> (!q, !q)
+      qco.sink %d#0 : !q
+      qco.sink %d#1 : !q
       return
     }
-  )mlir");
-  ASSERT_TRUE(parsed);
-  SmallVector<func::FuncOp> callees;
-  parsed->walk([&](func::CallOp call) {
-    callees.push_back(parsed->lookupSymbol<func::FuncOp>(call.getCalleeAttr()));
-  });
-  ASSERT_EQ(callees.size(), 4);
-  EXPECT_EQ(callees[0], callees[2]);
-  EXPECT_NE(callees[0], callees[1]);
-  EXPECT_EQ(callees[3].getName(), "helper");
+    func.func private @helper(%a : !q, %b : !q)
+        -> (!q, !q) {
+      %zero = qco.reset %a : !q
+      %a1 = qco.z %zero : !q
+      %b1 = qco.x %b : !q
+      %nested = func.call @inner(%a1) : (!q) -> !q
+      return %nested, %b1 : !q, !q
+    }
+    func.func private @inner(%q : !q) -> !q {
+      %z = qco.z %q : !q
+      return %z : !q
+    }
+  )mlir";
+  using Options = qco::ContextSensitiveSpecializationOptions;
+  EXPECT_EQ(Options{}.maxSpecializations, 2U);
+  for (const auto& options : {
+           Options{},
+           Options{.maxSpecializations = 0},
+           Options{.maxSpecializations = 3},
+       }) {
+    SCOPED_TRACE(options.maxSpecializations);
+    auto parsed = parseModule(source);
+    ASSERT_TRUE(parsed);
+    ASSERT_TRUE(specialize(*parsed, options));
 
-  EXPECT_TRUE(callees[0].getOps<qco::ResetOp>().empty());
-  EXPECT_TRUE(callees[0].getOps<qco::ZOp>().empty());
-  EXPECT_FALSE(callees[0].getOps<qco::XOp>().empty());
-  EXPECT_TRUE(callees[1].getOps<qco::XOp>().empty());
-  EXPECT_FALSE(callees[1].getOps<qco::ZOp>().empty());
+    auto entry = mlir::mqt::getEntryPoint(*parsed);
+    auto callees =
+        llvm::map_to_vector(entry.getOps<func::CallOp>(), [&](auto call) {
+          return parsed->lookupSymbol<func::FuncOp>(call.getCalleeAttr());
+        });
+    ASSERT_EQ(callees.size(), 4);
+    auto original = parsed->lookupSymbol<func::FuncOp>("helper");
+    if (options.maxSpecializations == 0) {
+      EXPECT_TRUE(llvm::all_of(
+          callees, [original](auto callee) { return callee == original; }));
+      EXPECT_EQ(llvm::range_size(parsed->getOps<func::FuncOp>()), 3U);
+      continue;
+    }
+
+    auto nested = (*original.getOps<func::CallOp>().begin()).getCallee();
+    EXPECT_NE(nested, "inner");
+    EXPECT_EQ((*callees[0].getOps<func::CallOp>().begin()).getCallee(), nested);
+    EXPECT_EQ(callees[0], callees[2]);
+    EXPECT_NE(callees[0], callees[1]);
+    EXPECT_TRUE(callees[0].getOps<qco::ResetOp>().empty());
+    EXPECT_TRUE(callees[0].getOps<qco::ZOp>().empty());
+    EXPECT_FALSE(callees[0].getOps<qco::XOp>().empty());
+    EXPECT_TRUE(callees[1].getOps<qco::XOp>().empty());
+    EXPECT_FALSE(callees[1].getOps<qco::ZOp>().empty());
+    if (options.maxSpecializations == 3) {
+      EXPECT_NE(callees[3], original);
+      EXPECT_TRUE(callees[3].getOps<qco::ResetOp>().empty());
+      EXPECT_TRUE(callees[3].getOps<qco::XOp>().empty());
+      EXPECT_TRUE(callees[3].getOps<qco::ZOp>().empty());
+    } else {
+      EXPECT_EQ(callees[3], original);
+    }
+  }
 }
 
 TEST_F(QCOContextSensitiveSpecializationTest,
        FollowsCliffordStatesAndKeepsPhase) {
   using namespace mlir;
   auto parsed = parseModule(R"mlir(
-    func.func private @helper(%zero: !qco.qubit, %one: !qco.qubit,
-                              %plus: !qco.qubit, %minus: !qco.qubit,
-                              %plusI: !qco.qubit, %minusI: !qco.qubit)
-        -> (!qco.qubit, !qco.qubit, !qco.qubit,
-            !qco.qubit, !qco.qubit, !qco.qubit) {
-      %left, %right = qco.swap %zero, %one : !qco.qubit, !qco.qubit
-      %idle = qco.barrier %right : !qco.qubit
-      %a = qco.z %idle : !qco.qubit
-      %b0 = qco.y %left : !qco.qubit
-      %b = qco.z %b0 : !qco.qubit
-      %c = qco.x %plus : !qco.qubit
-      %d0 = qco.x %minus : !qco.qubit
-      %d1 = qco.z %d0 : !qco.qubit
-      %d = qco.x %d1 : !qco.qubit
-      %e = qco.y %plusI : !qco.qubit
-      %f0 = qco.y %minusI : !qco.qubit
-      %f1 = qco.sxdg %f0 : !qco.qubit
-      %f = qco.z %f1 : !qco.qubit
-      return %b, %a, %c, %d, %e, %f :
-          !qco.qubit, !qco.qubit, !qco.qubit, !qco.qubit, !qco.qubit, !qco.qubit
+    !q = !qco.qubit
+    func.func private @helper(%zero: !q, %one: !q,
+                              %plus: !q, %minus: !q,
+                              %plusI: !q, %minusI: !q)
+        -> (!q, !q, !q, !q, !q, !q) {
+      %left, %right = qco.swap %zero, %one : !q, !q
+      %idle = qco.barrier %right : !q
+      %angle = arith.constant 1.0 : f64
+      %phase = qco.rz(%angle) %idle : !q
+      %a = qco.z %phase : !q
+      %b0 = qco.y %left : !q
+      %b = qco.z %b0 : !q
+      %c = qco.x %plus : !q
+      %d0 = qco.x %minus : !q
+      %d1 = qco.z %d0 : !q
+      %d = qco.x %d1 : !q
+      %e = qco.y %plusI : !q
+      %f0 = qco.y %minusI : !q
+      %f1 = qco.sxdg %f0 : !q
+      %f = qco.z %f1 : !q
+      return %b, %a, %c, %d, %e, %f : !q, !q, !q, !q, !q, !q
     }
     func.func @main() attributes {mqt.entry_point} {
-      %q0 = qco.alloc : !qco.qubit
-      %q1 = qco.alloc : !qco.qubit
-      %q2 = qco.alloc : !qco.qubit
-      %q3 = qco.alloc : !qco.qubit
-      %q4 = qco.alloc : !qco.qubit
-      %q5 = qco.alloc : !qco.qubit
-      %one = qco.x %q1 : !qco.qubit
-      %plus = qco.h %q2 : !qco.qubit
-      %q3x = qco.x %q3 : !qco.qubit
-      %minus = qco.h %q3x : !qco.qubit
-      %q4h = qco.h %q4 : !qco.qubit
-      %plusI = qco.s %q4h : !qco.qubit
-      %q5h = qco.h %q5 : !qco.qubit
-      %minusI = qco.sdg %q5h : !qco.qubit
+      %q0 = qco.alloc : !q
+      %q1 = qco.alloc : !q
+      %q2 = qco.alloc : !q
+      %q3 = qco.alloc : !q
+      %q4 = qco.alloc : !q
+      %q5 = qco.alloc : !q
+      %one = qco.x %q1 : !q
+      %plus = qco.h %q2 : !q
+      %q3x = qco.x %q3 : !q
+      %minus = qco.h %q3x : !q
+      %q4h = qco.h %q4 : !q
+      %plusI = qco.s %q4h : !q
+      %q5h = qco.h %q5 : !q
+      %minusI = qco.sdg %q5h : !q
       %r:6 = func.call @helper(%q0, %one, %plus, %minus, %plusI, %minusI) :
-          (!qco.qubit, !qco.qubit, !qco.qubit,
-           !qco.qubit, !qco.qubit, !qco.qubit) ->
-          (!qco.qubit, !qco.qubit, !qco.qubit,
-           !qco.qubit, !qco.qubit, !qco.qubit)
-      qco.sink %r#0 : !qco.qubit
-      qco.sink %r#1 : !qco.qubit
-      qco.sink %r#2 : !qco.qubit
-      qco.sink %r#3 : !qco.qubit
-      qco.sink %r#4 : !qco.qubit
-      qco.sink %r#5 : !qco.qubit
+          (!q, !q, !q, !q, !q, !q) -> (!q, !q, !q, !q, !q, !q)
+      qco.sink %r#0 : !q
+      qco.sink %r#1 : !q
+      qco.sink %r#2 : !q
+      qco.sink %r#3 : !q
+      qco.sink %r#4 : !q
+      qco.sink %r#5 : !q
       return
     }
   )mlir");
@@ -175,6 +201,7 @@ TEST_F(QCOContextSensitiveSpecializationTest,
   auto call = *entry.getOps<func::CallOp>().begin();
   auto callee = parsed->lookupSymbol<func::FuncOp>(call.getCalleeAttr());
   ASSERT_TRUE(callee);
+  EXPECT_FALSE(callee.getOps<qco::RZOp>().empty());
   EXPECT_EQ(llvm::range_size(callee.getOps<qco::XOp>()), 1U);
   EXPECT_EQ(llvm::range_size(callee.getOps<qco::YOp>()), 2U);
   EXPECT_EQ(llvm::range_size(callee.getOps<qco::ZOp>()), 1U);
@@ -189,59 +216,56 @@ TEST_F(QCOContextSensitiveSpecializationTest,
   }
 }
 
-TEST_F(QCOContextSensitiveSpecializationTest, PreservesRZPhaseOnZero) {
+TEST_F(QCOContextSensitiveSpecializationTest, PreservesControlBodyEvaluation) {
   using namespace mlir;
   auto parsed = parseAndSpecialize(R"mlir(
-    func.func private @helper(%q : !qco.qubit, %phase : f64)
-        -> !qco.qubit {
-      %r = qco.rz(%phase) %q : !qco.qubit
-      return %r : !qco.qubit
-    }
-    func.func @main() attributes {mqt.entry_point} {
-      %q = qco.alloc : !qco.qubit
-      %phase = arith.constant 1.0 : f64
-      %r = func.call @helper(%q, %phase) : (!qco.qubit, f64) -> !qco.qubit
-      qco.sink %r : !qco.qubit
-      return
-    }
-  )mlir");
-  ASSERT_TRUE(parsed);
-  parsed->walk(
-      [&](func::CallOp call) { EXPECT_EQ(call.getCallee(), "helper"); });
-}
-
-TEST_F(QCOContextSensitiveSpecializationTest, PreservesEagerControlBody) {
-  using namespace mlir;
-  auto parsed = parseAndSpecialize(R"mlir(
-    func.func private @helper(%control : !qco.qubit, %target : !qco.qubit,
-                              %divisor : i64) -> (!qco.qubit, !qco.qubit) {
-      %c, %t = qco.ctrl(%control) targets(%arg = %target) {
+    !q = !qco.qubit
+    func.func private @gate(%a : !q, %b : !q, %q : !q,
+                            %divisor : i64) -> (!q, !q, !q) {
+      %c:2, %t = qco.ctrl(%a, %b) targets(%arg = %q) {
         %one = arith.constant 1 : i64
         %n = arith.divsi %one, %divisor : i64
         %angle = arith.sitofp %n : i64 to f64
-        %r = qco.rz(%angle) %arg : !qco.qubit
-        qco.yield %r : !qco.qubit
-      } : ({!qco.qubit}, {!qco.qubit})
-      return %c, %t : !qco.qubit, !qco.qubit
+        %r = qco.rz(%angle) %arg : !q
+        qco.yield %r : !q
+      } : ({!q, !q}, {!q})
+      return %c#0, %c#1, %t : !q, !q, !q
     }
-    func.func @main(%divisor: i64) {
-      %control = qco.alloc : !qco.qubit
-      %target = qco.alloc : !qco.qubit
-      %c, %t = func.call @helper(%control, %target, %divisor) :
-          (!qco.qubit, !qco.qubit, i64) -> (!qco.qubit, !qco.qubit)
-      %zero = qco.reset %c : !qco.qubit
-      %one = qco.x %zero : !qco.qubit
-      %c1, %t1 = func.call @helper(%one, %t, %divisor) :
-          (!qco.qubit, !qco.qubit, i64) -> (!qco.qubit, !qco.qubit)
-      qco.sink %c1 : !qco.qubit
-      qco.sink %t1 : !qco.qubit
+    func.func @main(%divisor : i64) attributes {mqt.entry_point} {
+      %q0 = qco.alloc : !q
+      %q1 = qco.alloc : !q
+      %target = qco.alloc : !q
+      %zero:3 = func.call @gate(%q0, %q1, %target, %divisor) : (!q, !q, !q, i64) -> (!q, !q, !q)
+      %a0 = qco.reset %zero#0 : !q
+      %b0 = qco.reset %zero#1 : !q
+      %a = qco.x %a0 : !q
+      %b = qco.h %b0 : !q
+      %partial:3 = func.call @gate(%a, %b, %zero#2, %divisor) : (!q, !q, !q, i64) -> (!q, !q, !q)
+      %c0 = qco.reset %partial#0 : !q
+      %d0 = qco.reset %partial#1 : !q
+      %c = qco.x %c0 : !q
+      %d = qco.x %d0 : !q
+      %enabled:3 = func.call @gate(%c, %d, %partial#2, %divisor) : (!q, !q, !q, i64) -> (!q, !q, !q)
+      qco.sink %enabled#0 : !q
+      qco.sink %enabled#1 : !q
+      qco.sink %enabled#2 : !q
       return
     }
   )mlir");
   ASSERT_TRUE(parsed);
-  auto main = parsed->lookupSymbol<func::FuncOp>("main");
-  auto call = main.getOps<func::CallOp>().begin();
-  EXPECT_EQ((*call).getCallee(), "helper");
+  auto calls = mlir::mqt::getEntryPoint(*parsed).getOps<func::CallOp>();
+  auto call = calls.begin();
+  EXPECT_EQ((*call).getCallee(), "gate");
+
+  auto partial = parsed->lookupSymbol<func::FuncOp>((*(++call)).getCallee());
+  ASSERT_TRUE(partial);
+  auto controls = partial.getOps<qco::CtrlOp>();
+  ASSERT_FALSE(controls.empty());
+  auto ctrl = *controls.begin();
+  ASSERT_EQ(ctrl.getNumControls(), 1U);
+  EXPECT_EQ(ctrl.getControlsIn().front(), partial.getArgument(1));
+  EXPECT_EQ(ctrl.getTargetsIn().front(), partial.getArgument(2));
+
   auto enabled = parsed->lookupSymbol<func::FuncOp>((*(++call)).getCallee());
   ASSERT_TRUE(enabled);
   EXPECT_TRUE(enabled.getOps<qco::CtrlOp>().empty());
@@ -249,79 +273,43 @@ TEST_F(QCOContextSensitiveSpecializationTest, PreservesEagerControlBody) {
   EXPECT_FALSE(enabled.getOps<qco::RZOp>().empty());
 }
 
-TEST_F(QCOContextSensitiveSpecializationTest, RemovesOnlyKnownOneControls) {
-  using namespace mlir;
-  auto parsed = parseAndSpecialize(R"mlir(
-    func.func private @helper(%a : !qco.qubit, %b : !qco.qubit, %target : !qco.qubit)
-        -> (!qco.qubit, !qco.qubit, !qco.qubit) {
-      %c:2, %t = qco.ctrl(%a, %b) targets(%arg = %target) {
-        %x = qco.x %arg : !qco.qubit
-        qco.yield %x : !qco.qubit
-      } : ({!qco.qubit, !qco.qubit}, {!qco.qubit})
-      return %c#0, %c#1, %t : !qco.qubit, !qco.qubit, !qco.qubit
-    }
-    func.func @main() attributes {mqt.entry_point} {
-      %fresh = qco.alloc : !qco.qubit
-      %control = qco.h %fresh : !qco.qubit
-      %zero = qco.alloc : !qco.qubit
-      %one = qco.x %zero : !qco.qubit
-      %target = qco.alloc : !qco.qubit
-      %a, %b, %t = func.call @helper(%one, %control, %target) :
-          (!qco.qubit, !qco.qubit, !qco.qubit) -> (!qco.qubit, !qco.qubit, !qco.qubit)
-      qco.sink %a : !qco.qubit
-      qco.sink %b : !qco.qubit
-      qco.sink %t : !qco.qubit
-      return
-    }
-  )mlir");
-  ASSERT_TRUE(parsed);
-  auto call = *mlir::mqt::getEntryPoint(*parsed).getOps<func::CallOp>().begin();
-  auto helper = parsed->lookupSymbol<func::FuncOp>(call.getCallee());
-  ASSERT_TRUE(helper);
-  auto controls = helper.getOps<qco::CtrlOp>();
-  ASSERT_FALSE(controls.empty());
-  auto ctrl = *controls.begin();
-  ASSERT_EQ(ctrl.getNumControls(), 1U);
-  EXPECT_EQ(ctrl.getControlsIn().front(), helper.getArgument(1));
-  EXPECT_EQ(ctrl.getTargetsIn().front(), helper.getArgument(2));
-}
-
 TEST_F(QCOContextSensitiveSpecializationTest, SpecializesForwardUnitaryCall) {
   using namespace mlir;
   auto parsed = parseAndSpecialize(R"mlir(
-    func.func private @gate(%q : !qco.qubit) -> !qco.qubit
+    !q = !qco.qubit
+    func.func private @gate(%q : !q) -> !q
         attributes {mqt.unitary} {
-      %z = qco.z %q : !qco.qubit
-      %h = qco.h %z : !qco.qubit
-      return %h : !qco.qubit
+      %z = qco.z %q : !q
+      %h = qco.h %z : !q
+      return %h : !q
     }
     func.func @main() attributes {mqt.entry_point} {
-      %a = qco.alloc : !qco.qubit
-      %b = qco.alloc : !qco.qubit
-      %f = qco.call @gate(%a) : (!qco.qubit) -> !qco.qubit
+      %a = qco.alloc : !q
+      %b = qco.alloc : !q
+      %f = qco.call @gate(%a) : (!q) -> !q
       %i = qco.inv (%arg = %b) {
-        %r = qco.call @gate(%arg) : (!qco.qubit) -> !qco.qubit
-        qco.yield %r : !qco.qubit
-      } : {!qco.qubit} -> {!qco.qubit}
+        %r = qco.call @gate(%arg) : (!q) -> !q
+        qco.yield %r : !q
+      } : {!q} -> {!q}
       %one = arith.constant 1.0 : f64
       %two = arith.constant 2.0 : f64
-      %target = qco.alloc : !qco.qubit
+      %target = qco.alloc : !q
       %c, %t = qco.ctrl(%f) targets(%arg = %target) {
         %p = qco.pow(%one) (%v = %arg) {
-          %r = qco.call @gate(%v) : (!qco.qubit) -> !qco.qubit
-          qco.yield %r : !qco.qubit
-        } : {!qco.qubit} -> {!qco.qubit}
-        qco.yield %p : !qco.qubit
-      } : ({!qco.qubit}, {!qco.qubit})
-      %fresh = qco.alloc : !qco.qubit
+          %r = qco.call @gate(%v) : (!q) -> !q
+          qco.yield %r : !q
+        } : {!q} -> {!q}
+        qco.yield %p : !q
+      } : ({!q}, {!q})
+      %fresh = qco.alloc : !q
       %p = qco.pow(%two) (%v = %fresh) {
-        %r = qco.call @gate(%v) : (!qco.qubit) -> !qco.qubit
-        qco.yield %r : !qco.qubit
-      } : {!qco.qubit} -> {!qco.qubit}
-      qco.sink %c : !qco.qubit
-      qco.sink %t : !qco.qubit
-      qco.sink %p : !qco.qubit
-      qco.sink %i : !qco.qubit
+        %r = qco.call @gate(%v) : (!q) -> !q
+        qco.yield %r : !q
+      } : {!q} -> {!q}
+      qco.sink %c : !q
+      qco.sink %t : !q
+      qco.sink %p : !q
+      qco.sink %i : !q
       return
     }
   )mlir");
@@ -345,26 +333,27 @@ TEST_F(QCOContextSensitiveSpecializationTest, SpecializesForwardUnitaryCall) {
 TEST_F(QCOContextSensitiveSpecializationTest, FollowsReinsertedTensorSlots) {
   using namespace mlir;
   auto parsed = parseAndSpecialize(R"mlir(
-    func.func private @gate(%q : !qco.qubit) -> !qco.qubit
+    !q = !qco.qubit
+    func.func private @gate(%q : !q) -> !q
         attributes {mqt.unitary} {
-      %r = qco.z %q : !qco.qubit
-      return %r : !qco.qubit
+      %r = qco.z %q : !q
+      return %r : !q
     }
     func.func @main() attributes {mqt.entry_point} {
       %c0 = arith.constant 0 : index
       %c1 = arith.constant 1 : index
       %c2 = arith.constant 2 : index
-      %tensor = qtensor.alloc(%c2) : tensor<2x!qco.qubit>
-      %hole, %q0 = qtensor.extract %tensor[%c0] : tensor<2x!qco.qubit>
-      %one = qco.x %q0 : !qco.qubit
-      %updated = qtensor.insert %one into %hole[%c0] : tensor<2x!qco.qubit>
-      %rest, %q1 = qtensor.extract %updated[%c1] : tensor<2x!qco.qubit>
-      %empty, %q2 = qtensor.extract %rest[%c0] : tensor<2x!qco.qubit>
-      %left = qco.call @gate(%q1) : (!qco.qubit) -> !qco.qubit
-      %right = qco.call @gate(%q2) : (!qco.qubit) -> !qco.qubit
-      %inserted = qtensor.insert %left into %empty[%c1] : tensor<2x!qco.qubit>
-      %full = qtensor.insert %right into %inserted[%c0] : tensor<2x!qco.qubit>
-      qtensor.dealloc %full : tensor<2x!qco.qubit>
+      %tensor = qtensor.alloc(%c2) : tensor<2x!q>
+      %hole, %q0 = qtensor.extract %tensor[%c0] : tensor<2x!q>
+      %one = qco.x %q0 : !q
+      %updated = qtensor.insert %one into %hole[%c0] : tensor<2x!q>
+      %rest, %q1 = qtensor.extract %updated[%c1] : tensor<2x!q>
+      %empty, %q2 = qtensor.extract %rest[%c0] : tensor<2x!q>
+      %left = qco.call @gate(%q1) : (!q) -> !q
+      %right = qco.call @gate(%q2) : (!q) -> !q
+      %inserted = qtensor.insert %left into %empty[%c1] : tensor<2x!q>
+      %full = qtensor.insert %right into %inserted[%c0] : tensor<2x!q>
+      qtensor.dealloc %full : tensor<2x!q>
       return
     }
   )mlir");
@@ -381,29 +370,30 @@ TEST_F(QCOContextSensitiveSpecializationTest,
        FollowsExactDynamicSlotsAndConservativelyHandlesAliases) {
   using namespace mlir;
   auto parsed = parseAndSpecialize(R"mlir(
-    func.func private @gate(%q : !qco.qubit) -> !qco.qubit {
-      %r = qco.z %q : !qco.qubit
-      return %r : !qco.qubit
+    !q = !qco.qubit
+    func.func private @gate(%q : !q) -> !q {
+      %r = qco.z %q : !q
+      return %r : !q
     }
     func.func @main(%i : index, %j : index) {
       %c1 = arith.constant 1 : index
-      %raw = qco.alloc : !qco.qubit
-      %first = qco.x %raw : !qco.qubit
-      %second = qco.alloc : !qco.qubit
-      %tensor = qtensor.from_elements %first, %second : tensor<2x!qco.qubit>
-      %remainder, %initial = qtensor.extract %tensor[%c1] : tensor<2x!qco.qubit>
-      %s = func.call @gate(%initial) : (!qco.qubit) -> !qco.qubit
-      %seeded = qtensor.insert %s into %remainder[%c1] : tensor<2x!qco.qubit>
-      %hole, %q = qtensor.extract %seeded[%i] : tensor<2x!qco.qubit>
-      %zero = qco.reset %q : !qco.qubit
-      %updated = qtensor.insert %zero into %hole[%i] : tensor<2x!qco.qubit>
-      %next, %known = qtensor.extract %updated[%i] : tensor<2x!qco.qubit>
-      %a = func.call @gate(%known) : (!qco.qubit) -> !qco.qubit
-      %restored = qtensor.insert %a into %next[%i] : tensor<2x!qco.qubit>
-      %rest, %maybe = qtensor.extract %restored[%j] : tensor<2x!qco.qubit>
-      %b = func.call @gate(%maybe) : (!qco.qubit) -> !qco.qubit
-      qco.sink %b : !qco.qubit
-      qtensor.dealloc %rest : tensor<2x!qco.qubit>
+      %raw = qco.alloc : !q
+      %first = qco.x %raw : !q
+      %second = qco.alloc : !q
+      %tensor = qtensor.from_elements %first, %second : tensor<2x!q>
+      %remainder, %initial = qtensor.extract %tensor[%c1] : tensor<2x!q>
+      %s = func.call @gate(%initial) : (!q) -> !q
+      %seeded = qtensor.insert %s into %remainder[%c1] : tensor<2x!q>
+      %hole, %q = qtensor.extract %seeded[%i] : tensor<2x!q>
+      %zero = qco.reset %q : !q
+      %updated = qtensor.insert %zero into %hole[%i] : tensor<2x!q>
+      %next, %known = qtensor.extract %updated[%i] : tensor<2x!q>
+      %a = func.call @gate(%known) : (!q) -> !q
+      %restored = qtensor.insert %a into %next[%i] : tensor<2x!q>
+      %rest, %maybe = qtensor.extract %restored[%j] : tensor<2x!q>
+      %b = func.call @gate(%maybe) : (!q) -> !q
+      qco.sink %b : !q
+      qtensor.dealloc %rest : tensor<2x!q>
       return
     }
   )mlir");
@@ -420,14 +410,15 @@ TEST_F(QCOContextSensitiveSpecializationTest,
 TEST_F(QCOContextSensitiveSpecializationTest, HandlesCyclicTensorGraphs) {
   using namespace mlir;
   auto parsed = parseAndSpecialize(R"mlir(
-    func.func private @gate(%q : !qco.qubit) -> !qco.qubit {
-      %z = qco.z %q : !qco.qubit
-      return %z : !qco.qubit
+    !q = !qco.qubit
+    func.func private @gate(%q : !q) -> !q {
+      %z = qco.z %q : !q
+      return %z : !q
     }
     %i = arith.constant 0 : index
-    %tensor = qtensor.insert %out into %hole[%i] : tensor<1x!qco.qubit>
-    %hole, %q = qtensor.extract %tensor[%i] : tensor<1x!qco.qubit>
-    %out = func.call @gate(%q) : (!qco.qubit) -> !qco.qubit
+    %tensor = qtensor.insert %out into %hole[%i] : tensor<1x!q>
+    %hole, %q = qtensor.extract %tensor[%i] : tensor<1x!q>
+    %out = func.call @gate(%q) : (!q) -> !q
   )mlir");
   ASSERT_TRUE(parsed);
   EXPECT_EQ((*parsed->getOps<func::CallOp>().begin()).getCallee(), "gate");

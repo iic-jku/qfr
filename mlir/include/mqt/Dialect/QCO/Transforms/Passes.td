@@ -807,11 +807,15 @@ def ContextSensitiveSpecialization
     when it is safe to skip the body's classical computations as well.
 
     Direct function and unitary calls can share a copy when the same argument
-    states permit the same edits. Each invocation creates at most two copies
-    per helper. Calls inside a controlled operation or a power of one can use
-    a copy. An inverse runs the gates in reverse order, and other powers need
-    the helper's action beyond a single forward application.
+    states permit the same edits. By default, the first two distinct contexts
+    that can simplify a helper get a copy. Set `max-specializations` to change
+    this limit per helper or to zero to disable specialization.
+    Calls inside a controlled operation or a power of one can use a copy.
+    An inverse runs the gates in reverse order, and other powers need the
+    helper's action beyond a single forward application.
   }];
+  let options = [Option<"maxSpecializations", "max-specializations", "uint32_t",
+                        "2", "Maximum number of private copies per helper">];
 }
 
 //===----------------------------------------------------------------------===//
