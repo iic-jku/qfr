@@ -8,13 +8,12 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Compiler/Programs.h"
+#include "mqt/Target/Quake/TranslateQuakeToQC.h"
+
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
-
-#include "Diagnostics.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -35,8 +34,8 @@
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Allocator.h"
 #include "llvm/Support/JSON.h"
-#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <cmath>
 #include <cstddef>
@@ -44,7 +43,7 @@
 #include <limits>
 #include <numeric>
 #include <optional>
-#include <string_view>
+#include <string>
 #include <tuple>
 #include <utility>
 
@@ -94,6 +93,7 @@ namespace {
 class QuakeImporter {
 public:
   explicit QuakeImporter(MLIRContext* context) : builder_(context) {
+    context->loadDialect<arith::ArithDialect, func::FuncDialect>();
     builder_.initialize();
   }
 
@@ -418,25 +418,16 @@ private:
 
 } // namespace
 
-static llvm::Expected<OwningOpRef<ModuleOp>>
-importQuake(llvm::SourceMgr& sourceMgr, MLIRContext* targetContext) {
-  MLIRContext sourceContext(MLIRContext::Threading::DISABLED);
-  sourceContext.loadDialect<arith::ArithDialect, func::FuncDialect>();
-  sourceContext.allowUnregisteredDialects();
-  CompilerDiagnostics diagnostics(&sourceContext);
-  auto sourceModule =
-      parseSourceFile<ModuleOp>(sourceMgr, ParserConfig(&sourceContext));
-  if (!sourceModule) {
-    return diagnostics.takeError();
-  }
+static OwningOpRef<ModuleOp> translateModule(ModuleOp sourceModule,
+                                             MLIRContext* targetContext) {
   func::FuncOp entry;
-  for (auto function : sourceModule->getOps<func::FuncOp>()) {
+  for (auto function : sourceModule.getOps<func::FuncOp>()) {
     if (!function->hasAttr("cudaq-entrypoint")) {
       continue;
     }
     if (entry) {
       function.emitOpError("expected exactly one CUDA-Q entry point");
-      return diagnostics.takeError();
+      return {};
     }
     entry = function;
   }
@@ -445,46 +436,32 @@ importQuake(llvm::SourceMgr& sourceMgr, MLIRContext* targetContext) {
                    [](Value argument) { return !argument.use_empty(); }) ||
       !entry.getResultTypes().empty() ||
       entry->hasAttr("mapping_reorder_idx")) {
-    sourceModule->emitError(
+    sourceModule.emitError(
         "expected one specialized, unmapped, void CUDA-Q entry point");
-    return diagnostics.takeError();
+    return {};
   }
   auto converted = QuakeImporter(targetContext).run(entry);
-  if (failed(converted)) {
-    return diagnostics.takeError();
-  }
-  return std::move(*converted);
+  return succeeded(converted) ? std::move(*converted) : OwningOpRef<ModuleOp>{};
 }
 
-llvm::Expected<QCProgram>
-QCProgram::fromQuakeString(std::string_view source,
-                           std::shared_ptr<MLIRContext> context) {
-  if (!context) {
-    context = createCompilerContext();
+OwningOpRef<ModuleOp> qc::translateQuakeToQC(llvm::SourceMgr& sourceMgr,
+                                             MLIRContext* context) {
+  MLIRContext sourceContext(MLIRContext::Threading::DISABLED);
+  sourceContext.loadDialect<arith::ArithDialect, func::FuncDialect>();
+  sourceContext.allowUnregisteredDialects();
+  std::string message;
+  llvm::raw_string_ostream stream(message);
+  const SourceMgrDiagnosticHandler diagnostics(sourceMgr, &sourceContext,
+                                               stream);
+  auto sourceModule =
+      parseSourceFile<ModuleOp>(sourceMgr, ParserConfig(&sourceContext));
+  if (sourceModule) {
+    if (auto result = translateModule(*sourceModule, context)) {
+      return result;
+    }
   }
-  CompilerDiagnostics diagnostics(context.get());
-  llvm::SourceMgr sourceMgr;
-  sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),
-                               SMLoc());
-  auto program = fromQuake(sourceMgr, context);
-  if (failed(program)) {
-    return diagnostics.takeError();
-  }
-  return std::move(*program);
-}
-
-FailureOr<QCProgram>
-QCProgram::fromQuake(llvm::SourceMgr& sourceMgr,
-                     std::shared_ptr<MLIRContext> context) {
-  if (!context) {
-    return failure();
-  }
-  auto converted = importQuake(sourceMgr, context.get());
-  if (!converted) {
-    return emitError(UnknownLoc::get(context.get()))
-           << llvm::toString(converted.takeError());
-  }
-  return fromModule(std::move(context), std::move(*converted));
+  emitError(UnknownLoc::get(context)) << message;
+  return {};
 }
 
 } // namespace mlir

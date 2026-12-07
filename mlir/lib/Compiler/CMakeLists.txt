@@ -65,7 +65,6 @@ add_mlir_library(
   MQTCompilerPrograms
   PARTIAL_SOURCES_INTENDED
   Programs.cpp
-  QuakeImport.cpp
   ProgramInspection.cpp
   ParameterBinding.cpp
   ADDITIONAL_HEADER_DIRS
@@ -95,6 +94,7 @@ add_mlir_library(
   MLIRQCProgramBuilder
   MLIRQCTranslationSupport
   MLIRQCOpenQASMTranslation
+  MLIRQCQuakeTranslation
   MLIRQCToQCO
   MQT::MLIRSupport
   MLIRQCODialect

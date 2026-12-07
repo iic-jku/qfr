@@ -21,6 +21,7 @@
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
+#include "mqt/Target/Quake/TranslateQuakeToQC.h"
 
 #include "Diagnostics.h"
 
@@ -57,6 +58,7 @@
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/LogicalResult.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/ThreadPool.h"
@@ -334,6 +336,36 @@ Expected<QCProgram> QCProgram::fromMLIRString(const std::string_view source) {
 Expected<QCProgram> QCProgram::fromMLIRFile(const std::filesystem::path& path) {
   return parseTypedProgram<QCProgram>(
       [&path](MLIRContext* context) { return parseMLIRFile(context, path); });
+}
+
+Expected<QCProgram>
+QCProgram::fromQuakeString(std::string_view source,
+                           std::shared_ptr<MLIRContext> context) {
+  if (!context) {
+    context = createCompilerContext();
+  }
+  CompilerDiagnostics diagnostics(context.get());
+  llvm::SourceMgr sourceMgr;
+  sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),
+                               SMLoc());
+  auto program = fromQuake(sourceMgr, context);
+  if (failed(program)) {
+    return diagnostics.takeError();
+  }
+  return std::move(*program);
+}
+
+FailureOr<QCProgram>
+QCProgram::fromQuake(llvm::SourceMgr& sourceMgr,
+                     std::shared_ptr<MLIRContext> context) {
+  if (!context) {
+    return failure();
+  }
+  auto converted = qc::translateQuakeToQC(sourceMgr, context.get());
+  if (!converted) {
+    return failure();
+  }
+  return fromModule(std::move(context), std::move(converted));
 }
 
 Expected<QCProgram>

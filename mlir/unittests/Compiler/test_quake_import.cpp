@@ -11,13 +11,20 @@
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/QIR/Execution/JIT/Session.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
+#include "mqt/Target/Quake/TranslateQuakeToQC.h"
 
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
 
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Verifier.h"
+
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SourceMgr.h"
 
 #include <string>
 #include <string_view>
@@ -68,6 +75,13 @@ module {
   auto imported = mlir::QCProgram::fromQuakeString(source, context);
   MQT_ASSERT_SUCCESS(imported);
   EXPECT_EQ(imported->context(), context);
+  mlir::MLIRContext targetContext;
+  llvm::SourceMgr sourceMgr;
+  sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBuffer(source), {});
+  auto moduleOp = mlir::qc::translateQuakeToQC(sourceMgr, &targetContext);
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
+
   constexpr std::string_view marker = R"("cudaq-entrypoint")";
   source.insert(source.find(marker) + marker.size(),
                 R"(, output_names = "[]")");
