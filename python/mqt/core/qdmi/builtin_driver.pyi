@@ -33,6 +33,7 @@ def open_device(
     password: str | None = None,
     device_config: str | None = None,
     device_config_file: str | bytes | os.PathLike[str | bytes] | None = None,
+    request_timeout_ms: int | None = None,
     custom1: str | None = None,
     custom2: str | None = None,
     custom3: str | None = None,

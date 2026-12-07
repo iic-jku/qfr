@@ -249,20 +249,15 @@ Error QDMI_Device_impl_d::initialize(const qdmi::DeviceSessionConfig& config,
     return qdmi::makeError(QDMI_ERROR_FATAL,
                            "Device returned a null session handle");
   }
-  // All views borrow NUL-terminated strings for this synchronous call.
-  const auto setParameter =
-      [&](const std::optional<std::string_view> value,
-          const QDMI_Device_Session_Parameter param) -> Error {
-    if (!value) {
-      return Error::success();
-    }
+  const auto setValue = [&](const QDMI_Device_Session_Parameter param,
+                            const size_t size, const void* value) -> Error {
     if (api_->device_session_set_parameter == nullptr) {
       return strict ? qdmi::makeError(QDMI_ERROR_NOTSUPPORTED,
                                       "Device has no session parameter setter")
                     : Error::success();
     }
-    const auto status = api_->device_session_set_parameter(
-        deviceSession_, param, value->size() + 1, value->data());
+    const auto status =
+        api_->device_session_set_parameter(deviceSession_, param, size, value);
     if (status == QDMI_ERROR_NOTSUPPORTED && !strict) {
       qdmi::diagnostics::info(
           "Device session parameter {0} not supported by device (skipped)",
@@ -276,6 +271,18 @@ Error QDMI_Device_impl_d::initialize(const qdmi::DeviceSessionConfig& config,
     }
     return Error::success();
   };
+  const auto setParameter = [&](const std::optional<std::string_view> value,
+                                const QDMI_Device_Session_Parameter param) {
+    return value ? setValue(param, value->size() + 1, value->data())
+                 : Error::success();
+  };
+  if (config.requestTimeoutMs) {
+    if (auto error = setValue(QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT,
+                              sizeof(*config.requestTimeoutMs),
+                              &*config.requestTimeoutMs)) {
+      return error;
+    }
+  }
   if (auto error =
           setParameter(config.baseUrl, QDMI_DEVICE_SESSION_PARAMETER_BASEURL)) {
     return error;
@@ -696,6 +703,10 @@ Error validatePath(const std::filesystem::path& path,
 }
 
 Error validateSessionConfig(const DeviceSessionConfig& config) {
+  if (config.requestTimeoutMs == 0) {
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           "Device session request timeout must be positive");
+  }
   if (config.authFile) {
     if (auto error =
             validatePath(*config.authFile, "Device session auth file")) {

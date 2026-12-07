@@ -62,6 +62,8 @@ using DeviceConfigurationSource =
 /// This struct holds optional parameters that can be set on a device
 /// session before initialization. All parameters are optional.
 struct DeviceSessionConfig {
+  /// Per-request transport timeout in milliseconds.
+  std::optional<uint64_t> requestTimeoutMs;
   /// Base URL for API endpoint
   std::optional<std::string> baseUrl;
   /// Authentication token

@@ -116,6 +116,7 @@ qdmi::SessionConfig makeDriverSessionConfig(
     const std::optional<std::string>& password,
     const std::optional<std::string>& deviceConfig,
     const std::optional<std::filesystem::path>& deviceConfigFile,
+    std::optional<uint64_t> requestTimeoutMs,
     const std::optional<std::string>& custom1,
     const std::optional<std::string>& custom2,
     const std::optional<std::string>& custom3,
@@ -135,6 +136,9 @@ qdmi::SessionConfig makeDriverSessionConfig(
       session[key] = *value;
     }
   };
+  if (requestTimeoutMs) {
+    session["request-timeout-ms"] = *requestTimeoutMs;
+  }
   setString("base-url", baseUrl);
   setString("token", token);
   if (authFile) {
@@ -1014,6 +1018,7 @@ The first call fixes the MQT Core QDMI driver configuration.)pb");
          const std::optional<std::string>& password,
          const std::optional<std::string>& deviceConfig,
          const std::optional<std::filesystem::path>& deviceConfigFile,
+         std::optional<uint64_t> requestTimeoutMs,
          const std::optional<std::string>& custom1,
          const std::optional<std::string>& custom2,
          const std::optional<std::string>& custom3,
@@ -1021,7 +1026,8 @@ The first call fixes the MQT Core QDMI driver configuration.)pb");
          const std::optional<std::string>& custom5) {
         const auto config = makeDeviceSessionJson(
             baseUrl, token, authFile, authUrl, username, password, deviceConfig,
-            deviceConfigFile, custom1, custom2, custom3, custom4, custom5);
+            deviceConfigFile, requestTimeoutMs, custom1, custom2, custom3,
+            custom4, custom5);
         const nb::gil_scoped_release release;
         return invoke([&] {
           return qdmi::builtin_driver::openDevice(deviceId, config, driverPath);
@@ -1032,6 +1038,7 @@ The first call fixes the MQT Core QDMI driver configuration.)pb");
       "auth_file"_a = std::nullopt, "auth_url"_a = std::nullopt,
       "username"_a = std::nullopt, "password"_a = std::nullopt,
       "device_config"_a = std::nullopt, "device_config_file"_a = std::nullopt,
+      "request_timeout_ms"_a.noconvert() = nb::none(),
       "custom1"_a = std::nullopt, "custom2"_a = std::nullopt,
       "custom3"_a = std::nullopt, "custom4"_a = std::nullopt,
       "custom5"_a = std::nullopt,

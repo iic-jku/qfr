@@ -1380,8 +1380,9 @@ TEST(DeviceRegistrationTest,
 TEST(DeviceRegistrationTest, FreshOpenCreatesDistinctSessions) {
   registerSessionTestDevice();
   const auto first = value(qdmi::Session::openDevice("test.session-overrides"));
-  const auto second =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto second = value(qdmi::builtin_driver::openDevice(
+      "test.session-overrides", R"({"request-timeout-ms":60000})"));
+  EXPECT_THAT(value(second.getName()), testing::HasSubstr(";timeout=60000"));
   EXPECT_NE(first, second);
 }
 
