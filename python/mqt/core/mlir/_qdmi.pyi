@@ -9,9 +9,37 @@
 """Shared native QDMI execution support."""
 
 from collections.abc import Sequence
+from typing import Annotated, overload
+
+import numpy as np
+from numpy.typing import NDArray
 
 import mqt.core.mlir
 import mqt.core.qdmi
+
+class Readout:
+    """Logical outcomes of a completed QDMI job, with bit zero on the left."""
+
+    def __init__(
+        self,
+        job: mqt.core.qdmi.Job,
+        result_width: int,
+        shots: int,
+        program_index: int = 0,
+        result_layout: mqt.core.mlir.ResultLayout | None = None,
+    ) -> None: ...
+    @overload
+    def counts(self) -> dict[str, int]:
+        """Return counts for all output bits."""
+
+    @overload
+    def counts(self, bits: Sequence[int]) -> dict[str, int]:
+        """Return counts in the requested bit order."""
+
+    def probabilities(
+        self, bits: Sequence[int]
+    ) -> Annotated[NDArray[np.float64], {"shape": (None,), "order": "C", "device": "cpu"}]:
+        """Return probabilities in the requested bit order."""
 
 class Context:
     """Retain a QDMI device and target snapshot."""
@@ -38,6 +66,7 @@ class Context:
         programs: Sequence[mqt.core.mlir.CompiledProgram],
         num_shots: int,
         *,
+        seed: int | None = None,
         custom1: str | bool | float | bytes | None = None,
         custom2: str | bool | float | bytes | None = None,
         custom3: str | bool | float | bytes | None = None,
@@ -50,6 +79,7 @@ class Context:
         Args:
             programs: Programs with one payload format.
             num_shots: Nonnegative shot count applied to every program.
+            seed: Optional base seed for the program group.
             custom1: First provider-specific job parameter.
             custom2: Second provider-specific job parameter.
             custom3: Third provider-specific job parameter.
@@ -64,6 +94,7 @@ class Context:
         count: int,
         num_shots: int,
         *,
+        seed: int | None = None,
         custom1: str | bool | float | bytes | None = None,
         custom2: str | bool | float | bytes | None = None,
         custom3: str | bool | float | bytes | None = None,
@@ -76,6 +107,7 @@ class Context:
             program_format: Payload format of every program.
             count: Positive number of programs in the job.
             num_shots: Nonnegative shot count applied to every program.
+            seed: Optional base seed for the program group.
             custom1: First provider-specific job parameter.
             custom2: Second provider-specific job parameter.
             custom3: Third provider-specific job parameter.

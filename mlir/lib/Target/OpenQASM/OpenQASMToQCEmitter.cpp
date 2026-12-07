@@ -22,6 +22,7 @@
 #include "mqt/Support/IntegerExpressions.h"
 #include "mqt/Target/OpenQASM/Frontend.h"
 #include "mqt/Target/OpenQASM/GateCatalog.h"
+#include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -60,7 +61,6 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <string>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -1035,19 +1035,12 @@ private:
         resolveQubit(reference, gateQubits, indices.front()));
   }
 
-  static Value
-  emitOpenQASM3Phase(OpBuilder& opBuilder, const Location loc,
-                     ValueRange uParameters,
-                     const std::optional<Value> extraPhase = std::nullopt) {
+  static Value emitOpenQASM3Phase(OpBuilder& opBuilder, const Location loc,
+                                  ValueRange uParameters) {
     assert(uParameters.size() == 3);
     auto half = arith::ConstantFloatOp::create(
         opBuilder, loc, opBuilder.getF64Type(), APFloat(0.5));
-    Value result =
-        opBuilder.createOrFold<arith::MulFOp>(loc, uParameters[0], half);
-    if (extraPhase) {
-      result = opBuilder.createOrFold<arith::AddFOp>(loc, result, *extraPhase);
-    }
-    return result;
+    return opBuilder.createOrFold<arith::MulFOp>(loc, uParameters[0], half);
   }
 
   static Value emitOpenQASM2UPhase(OpBuilder& opBuilder, const Location loc,
@@ -1117,84 +1110,70 @@ private:
       return success();
     }
 
-    const auto* catalog = std::get<const GateCatalogEntry*>(application.callee);
+    return emitCatalogGate(
+        opBuilder, std::get<const GateCatalogEntry*>(application.callee), loc,
+        parameters, qubits, program.openQASM2);
+  }
+
+public:
+  [[nodiscard]] static LogicalResult
+  emitCatalogGate(OpBuilder& opBuilder, const GateCatalogEntry* catalog,
+                  Location loc, ValueRange parameters, ValueRange qubits,
+                  bool openQASM2) {
     if (qubits.size() != catalog->qubitCount()) {
       return failure();
     }
-    const size_t controls = catalog->controlCount;
-    auto controlValues = qubits.take_front(controls);
-    auto targets = qubits.drop_front(controls);
-    if (catalog->gate == qc::StandardGate::CU) {
-      if (controls != 1 || parameters.size() != 4 || targets.size() != 1) {
-        return failure();
-      }
-      auto relativePhase = emitOpenQASM3Phase(
-          opBuilder, loc, parameters.take_front(3), parameters.back());
-      qc::POp::create(opBuilder, loc, controlValues.front(), relativePhase);
-      LogicalResult result = success();
-      qc::CtrlOp::create(
-          opBuilder, loc, controlValues, targets, [&](ValueRange aliases) {
-            result = qc::emitStandardGate(opBuilder, loc, qc::StandardGate::U,
-                                          parameters.take_front(3), aliases);
-          });
-      return result;
-    }
+    // emitStandardGate owns the controls intrinsic to the gate (e.g. CU).
+    const auto controls =
+        catalog->controlCount -
+        qc::getStandardGateDescriptor(catalog->gate).controlCount;
 
-    const auto emitCatalogLowering = [&](ValueRange primitiveQubits) {
-      const auto emitBody = [&](ValueRange bodyQubits) {
-        // Native aliases share the compiler's standard-gate definition.
-        if (const auto alias = nativeGateAlias(catalog->name)) {
-          const auto constant = [&](double value) -> Value {
-            return arith::ConstantFloatOp::create(
-                opBuilder, loc, opBuilder.getF64Type(), APFloat(value));
-          };
-          if (alias->globalPhase != 0.) {
-            qc::GPhaseOp::create(opBuilder, loc, constant(alias->globalPhase));
-          }
-          SmallVector<Value> native(parameters);
-          return qc::emitStandardGate(
-              opBuilder, loc, catalog->gate,
-              alias->expandParameters<Value>(native, constant), bodyQubits);
+    const auto emitBody = [&](ValueRange bodyQubits) {
+      // Native aliases share the compiler's standard-gate definition.
+      if (const auto alias = nativeGateAlias(catalog->name)) {
+        const auto constant = [&](double value) -> Value {
+          return arith::ConstantFloatOp::create(
+              opBuilder, loc, opBuilder.getF64Type(), APFloat(value));
+        };
+        if (alias->globalPhase != 0.) {
+          qc::GPhaseOp::create(opBuilder, loc, constant(alias->globalPhase));
         }
-        if (catalog->gate == qc::StandardGate::BuiltinU ||
-            catalog->gate == qc::StandardGate::U2 ||
-            (catalog->gate == qc::StandardGate::U && catalog->name != "u")) {
-          Value phase;
-          if (catalog->gate == qc::StandardGate::BuiltinU &&
-              !program.openQASM2) {
-            phase = emitOpenQASM3Phase(opBuilder, loc, parameters);
-          } else {
-            phase = emitOpenQASM2UPhase(opBuilder, loc, parameters);
-          }
-          qc::GPhaseOp::create(opBuilder, loc, phase);
-          const auto primitive = catalog->gate == qc::StandardGate::U2
-                                     ? qc::StandardGate::U2
-                                     : qc::StandardGate::U;
-          return qc::emitStandardGate(opBuilder, loc, primitive, parameters,
-                                      bodyQubits);
-        }
-        return qc::emitStandardGate(opBuilder, loc, catalog->gate, parameters,
-                                    bodyQubits);
-      };
-      if (!catalog->inverse) {
-        return emitBody(primitiveQubits);
+        SmallVector<Value> native(parameters);
+        return qc::emitStandardGate(
+            opBuilder, loc, catalog->gate,
+            alias->expandParameters<Value>(native, constant), bodyQubits);
       }
-      LogicalResult result = success();
-      qc::InvOp::create(
-          opBuilder, loc, primitiveQubits,
-          [&](ValueRange aliases) { result = emitBody(aliases); });
-      return result;
+      // `u` and the `qelib1.inc` CU3 decomposition apply the exact QC U.
+      if (catalog->gate == qc::StandardGate::BuiltinU ||
+          catalog->gate == qc::StandardGate::U2 ||
+          (catalog->gate == qc::StandardGate::U && catalog->name != "u" &&
+           catalog->name != "cu3")) {
+        Value phase;
+        if (catalog->gate == qc::StandardGate::BuiltinU && !openQASM2) {
+          phase = emitOpenQASM3Phase(opBuilder, loc, parameters);
+        } else {
+          phase = emitOpenQASM2UPhase(opBuilder, loc, parameters);
+        }
+        qc::GPhaseOp::create(opBuilder, loc, phase);
+        const auto primitive = catalog->gate == qc::StandardGate::U2
+                                   ? qc::StandardGate::U2
+                                   : qc::StandardGate::U;
+        return qc::emitStandardGate(opBuilder, loc, primitive, parameters,
+                                    bodyQubits);
+      }
+      return qc::emitStandardGate(opBuilder, loc, catalog->gate, parameters,
+                                  bodyQubits);
     };
-    if (controls == 0) {
-      return emitCatalogLowering(qubits);
-    }
-    LogicalResult result = success();
-    qc::CtrlOp::create(
-        opBuilder, loc, controlValues, targets,
-        [&](ValueRange aliases) { result = emitCatalogLowering(aliases); });
+    LogicalResult result = failure();
+    qc::emitGateWithModifiers(
+        opBuilder, loc, qubits.take_front(controls),
+        qubits.drop_front(controls),
+        /*openControls=*/{}, catalog->inverse,
+        [&](ValueRange aliases) { result = emitBody(aliases); });
     return result;
   }
 
+private:
   LogicalResult
   emitModifiers(OpBuilder& opBuilder,
                 const frontend::GateApplication& application,
@@ -2959,6 +2938,53 @@ OwningOpRef<ModuleOp> emitOpenQASMToQC(const frontend::TypedProgram& program,
                                        MLIRContext& context,
                                        size_t operationLimit) {
   return OpenQASMToQCEmitter(program, context, operationLimit).emit();
+}
+
+LogicalResult defineNativeOpenQASM2OpaqueGates(
+    ModuleOp moduleOp,
+    llvm::function_ref<bool(StringRef, size_t, size_t)> supportsGate) {
+  for (auto function : moduleOp.getOps<func::FuncOp>()) {
+    if (!function.isExternal()) {
+      continue;
+    }
+    const auto name = function.getName();
+    // The importer emits opaque parameters as f64 followed by qubits.
+    const auto parameterCount = static_cast<size_t>(llvm::count_if(
+        function.getArgumentTypes(), [](Type type) { return type.isF64(); }));
+    const auto qubitCount = function.getNumArguments() - parameterCount;
+    if (!supportsGate(name, parameterCount, qubitCount)) {
+      continue;
+    }
+    const auto* catalog = frontend::lookupGate(name);
+    size_t extraControls = 0;
+    if (catalog == nullptr) {
+      const auto base = name.ltrim('c');
+      extraControls = name.size() - base.size();
+      catalog = frontend::lookupGate(canonicalOperationName(base));
+    }
+    if (catalog == nullptr || catalog->variadicControls) {
+      continue;
+    }
+    auto signature = *catalog;
+    signature.controlCount += extraControls;
+    if (parameterCount != signature.parameterCount ||
+        qubitCount != signature.qubitCount()) {
+      continue;
+    }
+    auto* block = function.addEntryBlock();
+    auto opBuilder = OpBuilder::atBlockBegin(block);
+    ValueRange arguments(block->getArguments());
+    auto parameters = arguments.take_front(parameterCount);
+    auto qubits = arguments.drop_front(parameterCount);
+    const auto loc = function.getLoc();
+    if (failed(OpenQASMToQCEmitter::emitCatalogGate(opBuilder, &signature, loc,
+                                                    parameters, qubits,
+                                                    /*openQASM2=*/true))) {
+      return function.emitError("failed to define native OpenQASM gate");
+    }
+    func::ReturnOp::create(opBuilder, loc);
+  }
+  return success();
 }
 
 } // namespace mlir::qc::detail

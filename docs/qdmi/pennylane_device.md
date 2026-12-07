@@ -59,11 +59,10 @@ The device gives every program its own random stream. Program `i` uses seed
 instance. Each shot-vector copy of a preprocessed tape counts as one program.
 Thus, one execution of five programs gives the same samples as several smaller
 executions of the same programs in the same order, and repeated executions do
-not restart the same random stream. Seeds range from 1 to 2,147,483,647. A batch
-whose program seeds would exceed this limit fails before submission. The `seed`
-argument replaces DDSIM's job parameter `custom1`, which applies one fixed seed
-to every submission; do not combine them. Catalyst-compiled QNodes do not use
-`seed`.
+not restart the same random stream. Seeds wrap modulo $2^{32}$. Omit the seed or
+pass `None` for fresh randomness. A generic QDMI device accepts the same option
+when the provider supports seeded execution. Use `job_parameters` for
+provider-specific job options such as `custom1` through `custom5`.
 
 DDSIM scopes the session to the number of declared wires. An explicit
 `session_parameters={"custom1": "12"}` sets the session width instead. With
@@ -361,9 +360,10 @@ support samples only; capture does not support shot vectors or QNode
 differentiation. Native device gradients and variance gradients are unsupported.
 Parameter broadcasting requires an explicit supported transform. Compiled counts
 and probabilities allocate $2^{n}$ entries for $n$ measured wires; use samples
-for large registers. Catalyst-level random seeds are unsupported; use
-provider-specific job parameters where available, such as DDSIM's job parameter
-`custom1`. See
+for large registers. A `qp.qjit(seed=...)` invocation uses Catalyst's random
+stream and leaves the device's seed sequence available for other executions.
+Without a Catalyst seed, compiled QNodes draw from the device's seed sequence.
+See
 [Catalyst's limitations](https://docs.pennylane.ai/projects/catalyst/en/stable/dev/sharp_bits.html).
 
 ## Recovering results after a failure

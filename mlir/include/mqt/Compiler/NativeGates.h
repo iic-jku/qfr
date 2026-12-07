@@ -112,7 +112,7 @@ nativeGateAlias(llvm::StringRef name) {
       .Cases({"u1", "phase", "phaseshift"}, "p")
       .Case("u3", "u")
       .Case("cnot", "cx")
-      .Cases({"cphase", "cphaseshift"}, "cp")
+      .Cases({"cphase", "cphaseshift", "cu1"}, "cp")
       .Case("cv", "csx")
       .Case("global_phase", "gphase")
       .Case("mcphase", "mcp")

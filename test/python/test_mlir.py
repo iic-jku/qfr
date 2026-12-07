@@ -334,12 +334,13 @@ def test_jeff_segment_round_trip(buffer_type: str) -> None:
     del program, segments
 
     restored = JeffProgram.from_segments(buffers)
-    for buffer in buffers:
+    while buffers:
+        buffer = buffers.pop()
         if isinstance(buffer, bytearray) or (isinstance(buffer, memoryview) and not buffer.readonly):
             buffer[:] = b"\0" * len(buffer)
         if isinstance(buffer, memoryview):
             buffer.release()
-    del buffer, buffers
+        del buffer
     assert set(sample(restored, shots=32, seed=1)) == {"00", "11"}
 
 
@@ -1925,11 +1926,8 @@ def test_compiler_target_constructors_preserve_python_api() -> None:
     assert [target.num_sites for target in targets] == [2, 2, 2, 2]
     assert targets[1].name == "dense"
     assert targets[3].name == "sparse"
-    (timed_site,) = targets.pop().sites_with_coherence_times
+    timed_site = targets.pop().sites[0]
     assert (timed_site.id, timed_site.name, timed_site.t1, timed_site.t2) == (10, "q0", 100, 200)
-    assert sites[0].name == "q0"
-    assert sites[0].t1 == 100
-    assert sites[0].t2 == 200
     assert site_tuple.sites == [10, 20]
     assert len(operation.site_tuples) == 1
     assert operation.site_tuples[0].sites == [10, 20]
@@ -2127,7 +2125,7 @@ def test_qco_program_runs_textual_pipeline(capfd: pytest.CaptureFixture[str]) ->
     assert isinstance(qco, QCOProgram)
 
     qco.run_pass_pipeline("mqt-qco-default")
-    qco.run_pass_pipeline("drop-global-phases")
+    qco.run_pass_pipeline("normalize-global-phases{drop-entry-phase=true}")
     qco.lift_hadamards()
 
     before = qco.ir
@@ -2407,8 +2405,14 @@ def test_program_inspection_static_and_unknown_widths() -> None:
     static = QCProgram.from_openqasm_str('OPENQASM 3.0; include "stdgates.inc"; x $5;').to_qco()
     assert static.inspect().static_qubits == [5]
     assert static.inspect().num_qubits == 1
-    unknown = QCProgram.from_mlir_str("module {}").inspect()
-    assert unknown.num_qubits is None
+    dynamic = QCProgram.from_mlir_str("""
+        func.func @main(%n: index) attributes {mqt.entry_point} {
+          %q = memref.alloc(%n) : memref<?x!qc.qubit>
+          memref.dealloc %q : memref<?x!qc.qubit>
+          return
+        }
+    """)
+    assert dynamic.inspect().num_qubits is None
 
 
 @pytest.fixture(scope="module")
@@ -2500,10 +2504,11 @@ def test_compilation_seed_reaches_nested_modules() -> None:
     """The outer compilation seed overrides an inner module's captured seed."""
     inner = QCProgram.from_openqasm_str(QASM_STRING).to_qco()
     nested = inner.ir.replace("module {", "module attributes {mqt.compilation_seed = 99 : i64} {", 1)
-    source = QCOProgram.from_mlir_str(f"module {{ {nested} }}")
+    entry = "func.func @main() attributes {mqt.entry_point} { return }"
+    source = QCOProgram.from_mlir_str(f"module {{ {entry} {nested} }}")
     before = source.ir
     source.run_pass_pipeline("builtin.module(pauli-twirl-2q-gates{seed=99})", options=CompilationOptions(seed=6))
-    expected = QCOProgram.from_mlir_str(f"module {{ {inner.ir} }}")
+    expected = QCOProgram.from_mlir_str(f"module {{ {entry} {inner.ir} }}")
     expected.run_pass_pipeline("builtin.module(pauli-twirl-2q-gates{seed=6})")
     assert source.ir.replace(" attributes {mqt.compilation_seed = 99 : i64}", "") == expected.ir
     assert source.ir != before
@@ -2609,7 +2614,7 @@ def test_native_qir_preserves_gate_signatures(profile: QIRProfile) -> None:
     assert '"required_num_qubits"="8"' in text
 
 
-@pytest.mark.parametrize(("gate", "phase"), [("cu3", -0.25), ("ctrl @ U", -0.35), ("cu", 0.05)])
+@pytest.mark.parametrize(("gate", "phase"), [("cu3", 0.0), ("ctrl @ U", -0.35), ("cu", 0.4)])
 def test_imported_u_phase_folds_without_gate_optimization(gate: str, phase: float) -> None:
     """Generated constant phase arithmetic needs no quantum simplification."""
     parameters = "-1.4/2,0.1+0.1,0.6/2" + (",0.4" if gate == "cu" else "")

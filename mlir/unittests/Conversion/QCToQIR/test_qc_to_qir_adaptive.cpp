@@ -591,7 +591,12 @@ TEST_F(QCToQIRAdaptiveNativeTest, PreservesEntryBlockQubitAllocations) {
         qc.x %q : !qc.qubit
       }
       %reg = memref.alloc() : memref<1x!qc.qubit>
-      qc.dealloc %q : !qc.qubit
+      %c0 = arith.constant 0 : index
+      %slot = memref.load %reg[%c0] : memref<1x!qc.qubit>
+      qc.x %slot : !qc.qubit
+      cf.br ^release(%q : !qc.qubit)
+    ^release(%forwarded: !qc.qubit):
+      qc.dealloc %forwarded : !qc.qubit
       memref.dealloc %reg : memref<1x!qc.qubit>
       return
     }
@@ -601,6 +606,43 @@ TEST_F(QCToQIRAdaptiveNativeTest, PreservesEntryBlockQubitAllocations) {
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*moduleOp)));
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
+}
+
+TEST_F(QCToQIRAdaptiveNativeTest, RejectsForwardedQuantumRegisterHandles) {
+  for (const auto* forwarding : {
+           R"mlir(cf.br ^join(%buffer : memref<1x!qc.qubit>)
+           ^join(%choice: memref<1x!qc.qubit>):)mlir",
+           R"mlir(%choice = scf.if %cond -> memref<1x!qc.qubit> {
+             scf.yield %buffer : memref<1x!qc.qubit>
+           } else {
+             scf.yield %buffer : memref<1x!qc.qubit>
+           })mlir",
+           R"mlir(%choice = arith.select %cond, %buffer, %buffer
+             : memref<1x!qc.qubit>)mlir",
+       }) {
+    SCOPED_TRACE(forwarding);
+    const std::string source = R"mlir(module {
+      func.func private @condition() -> i1
+      func.func @main() attributes {mqt.entry_point} {
+        %cond = func.call @condition() : () -> i1
+        %index = arith.constant 0 : index
+        %q = qc.alloc : !qc.qubit
+        %buffer = memref.alloca() : memref<1x!qc.qubit>
+        memref.store %q, %buffer[%index] : memref<1x!qc.qubit>
+    )mlir" + std::string(forwarding) +
+                               R"mlir(
+        %loaded = memref.load %choice[%index] : memref<1x!qc.qubit>
+        qc.h %loaded : !qc.qubit
+        return
+      }
+    })mlir";
+    auto moduleOp = parseSourceString<ModuleOp>(source, &context);
+    ASSERT_TRUE(moduleOp);
+    expectConversionFailure(*moduleOp,
+                            "does not support selecting or forwarding quantum "
+                            "register handles",
+                            runQCToQIRAdaptiveConversionSimple);
+  }
 }
 
 TEST_F(QCToQIRAdaptiveNativeTest,

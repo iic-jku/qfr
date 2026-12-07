@@ -125,9 +125,8 @@ TEST(CatalystQDMI, ValidatesProviderResultsAndRetainsBinaryParameters) {
   };
   auto context = [&] {
     JobParameters parameters;
-    parameters[0] = 42;
     parameters[4] = expected;
-    return Context::create(device, std::move(parameters));
+    return Context::create(device, std::move(parameters), std::nullopt, {}, 42);
   }();
   QDMIDevice recorder(context);
   const auto wires = recorder.AllocateQubits(3);
@@ -149,9 +148,10 @@ TEST(CatalystQDMI, ValidatesProviderResultsAndRetainsBinaryParameters) {
   api.device_job_get_results = getResults;
   returnedKeys.clear();
   returnedShots = "100,10 0";
-  EXPECT_EQ(
-      marginalCounts(readout(job, 3, 2, 0, std::nullopt, false), {2, 1, 0}),
-      (std::map<std::string, size_t>{{"100", 2}}));
+  const auto counts = readout(job, 3, 2, 0, std::nullopt, false);
+  EXPECT_TRUE(counts.order.empty());
+  EXPECT_EQ(marginalCounts(counts, {2, 1, 0}),
+            (std::map<std::string, size_t>{{"100", 2}}));
   returnedShots = "10 0,001";
   EXPECT_EQ(decodeSamples(job, 3, 2), (std::vector<int8_t>{0, 0, 1, 1, 0, 0}));
   const mlir::ResultLayout layout{
@@ -174,14 +174,16 @@ TEST(CatalystQDMI, ValidatesProviderResultsAndRetainsBinaryParameters) {
     return query.second == QDMI_JOB_RESULT_SHOTS;
   }));
   returnedShots.reset();
-  returnedKeys = "10 0,001";
-  returnedCounts = {2, 3};
+  returnedKeys = "10 0,001,100";
+  returnedCounts = {1, 3, 1};
   queries.clear();
+  EXPECT_EQ(
+      marginalCounts(readout(job, 3, 5, 0, std::nullopt, false), {0, 1, 2}),
+      (std::map<std::string, size_t>{{"001", 2}, {"100", 3}}));
   EXPECT_EQ(marginalCounts(readout(job, 4, 5, 0, layout, false), {3, 2, 1, 0}),
             (std::map<std::string, size_t>{{"0100", 3}, {"1001", 2}}));
-  EXPECT_EQ(
-      marginalProbabilities(readout(job, 4, 5, 0, layout, false), {0, 2}, 5),
-      (std::vector<double>{0.0, 0.6, 0.4, 0.0}));
+  EXPECT_EQ(marginalProbabilities(readout(job, 4, 5, 0, layout, false), {0, 2}),
+            (std::vector<double>{0.0, 0.6, 0.4, 0.0}));
   EXPECT_TRUE(std::ranges::none_of(queries, [](const auto& query) {
     return query.second == QDMI_JOB_RESULT_SHOTS;
   }));
@@ -256,9 +258,8 @@ TEST(CatalystQDMI, AggregateReadoutKeepsCountsAndSamplesFromOneJob) {
 
 TEST(CatalystQDMI, MatrixGatesShareCorrelatedTerminalReadouts) {
   constexpr size_t shots = 512;
-  JobParameters parameters;
-  parameters[0] = 42;
-  QDMIDevice runtime(Context::create(openThreeQubitDdsimDevice(), parameters));
+  QDMIDevice runtime(
+      Context::create(openThreeQubitDdsimDevice(), {}, std::nullopt, {}, 42));
   const auto wires = runtime.AllocateQubits(3);
   runtime.SetDeviceShots(shots);
   // H, S-dagger, and RX(pi/6) give P(q0 = 1) = 3/4.

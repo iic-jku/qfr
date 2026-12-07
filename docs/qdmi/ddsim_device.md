@@ -73,7 +73,7 @@ lifetimes do not reclaim them. Simulation packages grow only as needed.
 In the C ABI, set device-session `CUSTOM1` to the decimal width as a
 NUL-terminated string and include the terminator in the buffer size. Invalid
 strings and values outside the supported range return
-`QDMI_ERROR_INVALIDARGUMENT`. Job `CUSTOM1` sets the random seed.
+`QDMI_ERROR_INVALIDARGUMENT`.
 
 ## Capabilities
 
@@ -115,8 +115,8 @@ result-use and lifetime rules.
 
 ### Seeds and parallel execution
 
-For reproducible sampling, set `QDMI_DEVICE_JOB_PARAMETER_CUSTOM1` to a positive
-`int` seed. The Python API exposes the same parameter as `custom1`. If `custom1`
+For reproducible sampling, set `QDMI_DEVICE_JOB_PARAMETER_SEED` to a `uint32_t`.
+In Python, pass `seed=` and read the supplied value with `job.seed`. If the seed
 is absent, the device seeds the random-number generator from the system. The
 seed controls OpenQASM and QIR sampling. State extraction does not use this
 seed.
@@ -206,16 +206,16 @@ worker for future submissions; it does not automatically retry the failed
 program. The worker executable is installed beside the device library and must
 move with it.
 
-With an explicit job seed, program `i` uses the unsigned 64-bit seed
-`job_seed + i`. The first program uses the supplied seed, as does a job with one
-program. This makes the assignment independent of worker scheduling, but
-splitting or reordering a batch changes which seed each program receives. The
-PennyLane `DDSIMDevice(seed=...)` option instead numbers programs across all
-submissions of the device, so splitting does not change their seeds. Without an
-explicit seed, each program obtains fresh system entropy. QIR output capture is
-indexed by program, like shots, counts, and state results. Worker reuse supports
-ordinary QDMI programs; it does not isolate arbitrary native process-global side
-effects between executions.
+With an explicit job seed, program `i` uses the unsigned 32-bit seed
+`(job_seed + i) % 2**32`. The first program uses the supplied seed, as does a
+job with one program. This makes the assignment independent of worker
+scheduling, but splitting or reordering a batch changes which seed each program
+receives. The PennyLane `DDSIMDevice(seed=...)` option instead numbers programs
+across all submissions of the device, so splitting does not change their seeds.
+Without an explicit seed, each program obtains fresh system entropy. QIR output
+capture is indexed by program, like shots, counts, and state results. Worker
+reuse supports ordinary QDMI programs; it does not isolate arbitrary native
+process-global side effects between executions.
 
 ## Program completion trace
 

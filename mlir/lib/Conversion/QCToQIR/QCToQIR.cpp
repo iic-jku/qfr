@@ -1217,11 +1217,12 @@ private:
     MLIRContext* ctx = &getContext();
     auto moduleOp = getOperation();
     const bool adaptive = profile == QIRProfile::Adaptive;
-    // QIR has no qubit layout metadata.
-    moduleOp->removeAttr(mqt::kLayoutAttr);
-    if (failed(mqt::verifyQuantumAllocations(moduleOp))) {
+    if (failed(mqt::verifyEntryBlockQuantumAllocations(moduleOp)) ||
+        failed(qc::verifyQuantumReleaseOrder(moduleOp))) {
       return failure();
     }
+    // QIR has no qubit layout metadata.
+    moduleOp->removeAttr(mqt::kLayoutAttr);
     auto entryPoint = mqt::getEntryPoint(moduleOp);
     if (!entryPoint) {
       return moduleOp->emitError("no main function with mqt.entry_point found");

@@ -90,6 +90,9 @@ public:
     /// Return the target's duration unit.
     [[nodiscard]] llvm::StringRef unit() const noexcept;
 
+    /// Return the length of one device tick in seconds for physical time units.
+    [[nodiscard]] std::optional<double> seconds() const noexcept;
+
     /// Return the positive finite multiplier for raw timing values.
     [[nodiscard]] double scaleFactor() const noexcept;
 
@@ -444,9 +447,6 @@ public:
   /// Return detailed sites in dense compiler-vertex order.
   [[nodiscard]] llvm::ArrayRef<Site> sites() const noexcept;
 
-  /// Return the sites that report T1 or T2, in compiler-vertex order.
-  [[nodiscard]] std::vector<Site> sitesWithCoherenceTimes() const;
-
   /// Return sites supporting a single-qubit gate.
   ///
   /// If the target supports measurement, require readout on these sites too.
@@ -541,14 +541,14 @@ public:
     bool genericControls = false;
   };
 
-  /// Select an executable spelling accepted by the optional format filter.
+  /// Select a capability for a compiler operation and its operands.
   ///
-  /// The name is a compiler operation name or a reported spelling. A native
-  /// alias name with its native parameters matches only capabilities of the
-  /// same spelling. Prefer named controlled operations, then variadic base
-  /// operations. Unknown sites require support at every legal ordered
-  /// placement. The capability is null for unsupported operations and
-  /// unrestricted native-operation sets.
+  /// Prefer named controlled operations, then variadic base operations.
+  /// Reported names with the same compiler name and signature, such as `cp` and
+  /// `cu1`, are aliases; the first reported one that supports the sites is
+  /// selected. Unknown sites require support at every legal ordered placement.
+  /// The capability is null for unsupported operations and unrestricted
+  /// native-operation sets.
   [[nodiscard]] OperationMatch
   findOperation(llvm::StringRef name, size_t arity,
                 llvm::ArrayRef<std::optional<double>> parameters,
@@ -564,6 +564,16 @@ public:
                 std::optional<llvm::ArrayRef<SiteId>> sites, size_t numControls,
                 llvm::function_ref<bool(const OperationCapability&)> filter =
                     nullptr) const;
+
+  /// Resolve a receiver-defined call by its exact reported name when present.
+  /// A recognized native alias takes the parameters left open by its
+  /// definition. Other spellings use compiler operation matching.
+  [[nodiscard]] const OperationCapability*
+  findNativeCall(llvm::StringRef name, size_t arity,
+                 llvm::ArrayRef<std::optional<double>> parameters,
+                 std::optional<llvm::ArrayRef<SiteId>> sites,
+                 llvm::function_ref<bool(const OperationCapability&)> filter =
+                     nullptr) const;
 
   /// Return whether a QCO operation is supported without knowing its sites.
   [[nodiscard]] bool supports(::mlir::Operation* operation) const;

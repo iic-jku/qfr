@@ -475,9 +475,7 @@ JitSession::loadModuleFromMemory(const llvm::StringRef irBytes,
 
 JitSession::JitSession(Execution execution, std::optional<uint64_t> randomSeed,
                        llvm::raw_ostream* output)
-    : runtime_(std::make_unique<Runtime>(
-          randomSeed ? *randomSeed : Runtime::generateRandomSeed())),
-      execution_(execution) {
+    : runtime_(std::make_unique<Runtime>(randomSeed)), execution_(execution) {
   if (output != nullptr) {
     runtime_->setOstream(*output);
   } else {

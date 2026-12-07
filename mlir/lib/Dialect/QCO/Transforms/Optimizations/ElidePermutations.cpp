@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -28,6 +29,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/RegionUtils.h"
 
@@ -86,6 +88,14 @@ static bool isTerminalBookkeeping(Operation* op) {
            !llvm::any_of(op->getResultTypes(), isLinearQubitType)));
 }
 
+// A terminal disposal can pass bookkeeping, but an opaque effect may
+// allocate or observe quantum resources.
+static bool canDeferDisposalPast(Operation& op) {
+  return isa<MeasureOp, SinkOp>(op) ||
+         isa_and_present<cbit::CBitDialect>(op.getDialect()) ||
+         isMemoryEffectFree(&op);
+}
+
 static Operation* firstTerminalSwap(func::FuncOp entry) {
   Operation* first = nullptr;
   if (!entry || !entry.getBody().hasOneBlock()) {
@@ -126,6 +136,10 @@ class PermutationTracker {
     std::optional<int64_t> source;
     bool fixed = false;
   };
+  struct TensorLifetime {
+    std::optional<size_t> releaseSegment;
+    size_t lastAccessSegment = 0;
+  };
   struct Tensor {
     Value value;
     DenseMap<Slot, Resource> slots;
@@ -147,6 +161,7 @@ class PermutationTracker {
   // Entries may be stale. Draining queues avoids linear SetVector removals.
   llvm::SmallSetVector<Resource, 8> dirty_;
   SmallVector<Operation*> erased_;
+  SmallVector<qtensor::DeallocOp> deferredDeallocs_;
   SmallVector<Value> arguments_;
   Operation* terminalStart_ = nullptr;
   bool terminal_ = false;
@@ -445,15 +460,84 @@ class PermutationTracker {
     }
   }
 
+  SmallVector<TensorLifetime> terminalLifetimes() {
+    SmallVector<TensorLifetime> lifetimes(tensors_.size());
+    DenseMap<Value, size_t> continuations;
+    const auto ownerOf = [&](Value tensor) {
+      auto found = continuations.find(tensor);
+      if (found == continuations.end()) {
+        return owners_.lookup(tensor);
+      }
+      const auto owner = found->second;
+      continuations.erase(found);
+      return owner;
+    };
+    size_t segment = 0;
+    const auto access = [&](Value input, Value output) {
+      const auto owner = ownerOf(input);
+      continuations[output] = owner;
+      lifetimes[owner].lastAccessSegment = segment;
+    };
+    for (auto& op : llvm::make_range(terminalStart_->getIterator(),
+                                     block_.getTerminator()->getIterator())) {
+      if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
+        access(extract.getTensor(), extract.getOutTensor());
+      } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
+        access(insert.getDest(), insert.getResult());
+      } else if (auto dealloc = dyn_cast<qtensor::DeallocOp>(op)) {
+        lifetimes[ownerOf(dealloc.getTensor())].releaseSegment = segment;
+      } else if (!canDeferDisposalPast(op)) {
+        ++segment;
+      }
+    }
+    return lifetimes;
+  }
+
+  void releaseTensors() {
+    for (auto dealloc : deferredDeallocs_) {
+      auto tensor = current(dealloc.getTensor());
+      dealloc.getTensorMutable().assign(tensor);
+      if (auto* definition = tensor.getDefiningOp();
+          definition != nullptr && dealloc->isBeforeInBlock(definition)) {
+        rewriter_.moveOpAfter(dealloc, definition);
+      }
+    }
+  }
+
   void enterTerminal() {
     terminal_ = true;
-    // Retain only static cycles whose final packing/disposal cannot require a
-    // missing partner. Cross-owner cycles are reconciled before measurements.
-    for (const auto id : llvm::to_vector(dirty_)) {
-      const auto other = layout_.getHardwareIndex(id);
-      if (!wires_[id].source || !wires_[other].source ||
-          wires_[id].tensor != wires_[other].tensor) {
+    // The output layout can carry only permutations of source sites.
+    // Insertions can redirect packed tensor slots to any tensor owner, but
+    // cannot redirect them to independent scalar allocations.
+    SmallVector<TensorLifetime> lifetimes;
+    const auto compatibleOwners = [&](const Wire& logical,
+                                      const Wire& physical) {
+      if (logical.tensor == physical.tensor) {
+        return true;
+      }
+      if (!logical.tensor || !physical.tensor) {
+        return false;
+      }
+      if (lifetimes.empty()) {
+        lifetimes = terminalLifetimes();
+      }
+      // A redirected access can delay its physical owner's release within
+      // the same effect segment.
+      const auto release = lifetimes[*physical.tensor].releaseSegment;
+      return !release ||
+             lifetimes[*logical.tensor].lastAccessSegment <= *release;
+    };
+    for (auto id : llvm::to_vector(dirty_)) {
+      for (auto other = layout_.getHardwareIndex(id); other != id;
+           other = layout_.getHardwareIndex(id)) {
+        if (wires_[id].source && wires_[other].source &&
+            compatibleOwners(wires_[id], wires_[other])) {
+          break;
+        }
+        // Restoring this site also changes its predecessor in the cycle.
+        const auto predecessor = layout_.getProgramIndex(id);
         restore(id);
+        id = predecessor;
       }
     }
   }
@@ -654,6 +738,18 @@ class PermutationTracker {
     if (handled) {
       return;
     }
+    if (terminal_) {
+      if (auto dealloc = dyn_cast<qtensor::DeallocOp>(op)) {
+        const auto owner = owners_.lookup(dealloc.getTensor());
+        if (llvm::any_of(tensors_[owner].dirty, [&](Resource id) {
+              return wires_[layout_.getHardwareIndex(id)].tensor != owner;
+            })) {
+          // Another logical register may still observe a qubit held here.
+          deferredDeallocs_.push_back(dealloc);
+          return;
+        }
+      }
+    }
     // Other regions, including modifier bodies, keep their wiring.
     if (op->getNumRegions() != 0) {
       fenceCaptures(op);
@@ -753,6 +849,7 @@ public:
       }
       visit(&op);
     }
+    releaseTensors();
   }
 
   void finishFunction(SmallVectorImpl<int64_t>* output) {

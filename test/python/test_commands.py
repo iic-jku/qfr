@@ -121,7 +121,7 @@ def test_qpy_export(tmp_path: Path) -> None:
         str(source),
         "--emit=qpy",
         "--qdmi-list-devices=false",
-        "--passes=builtin.module(drop-global-phases)",
+        "--passes=builtin.module(normalize-global-phases{drop-entry-phase=true})",
         "--mlir-print-ir-after-all",
     ])
     assert result.returncode == 0

@@ -9,7 +9,6 @@
  */
 
 #include "qdmi/QDMI.hpp"
-#include "qdmi/driver/DriverExtension.hpp"
 
 #include "Driver.hpp"
 #include "SessionConfig.hpp"
@@ -19,6 +18,7 @@
 #include "gtest/gtest.h"
 #include "qdmi/client.h"
 #include "qdmi/device.h"
+#include "qdmi/driver/DriverExtension.h"
 
 #include "llvm/Support/MemoryBuffer.h"
 
@@ -1773,18 +1773,26 @@ TEST(DeviceRegistrationTest, SubmitsOrderedBinaryProgramsAtomically) {
   EXPECT_EQ(value(job.getProgramBytes(1U)), programs[1]);
 }
 
-TEST(DeviceRegistrationTest, SubmitsOrderedTextProgramsAtomically) {
+TEST(DeviceRegistrationTest, PreparesOrderedTextProgramsForExplicitSubmission) {
   registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
-  const std::array<std::string, 2> programs{"OPENQASM 3.0;", "OPENQASM 3.0;"};
+  const std::array<std::string, 2> programs{
+      "OPENQASM 3.0; qubit first;",
+      "OPENQASM 3.0; qubit second;",
+  };
 
   const auto job = value(
-      device.submitJob(programs, QDMI_PROGRAM_FORMAT_QASM3, {.shots = 3U}));
-  ASSERT_EQ(value(job.getNumPrograms()), programs.size());
+      device.tryPrepareJob(programs, QDMI_PROGRAM_FORMAT_QASM3, {.shots = 3U}));
+  ASSERT_TRUE(job.has_value());
+  EXPECT_EQ(value(job->check()), QDMI_JOB_STATUS_CREATED);
+  EXPECT_EQ(value(job->getNumShots()), 3U);
+  ASSERT_EQ(value(job->getNumPrograms()), programs.size());
   for (size_t index = 0U; index < programs.size(); ++index) {
-    EXPECT_EQ(value(job.getProgram(index)), programs[index]);
+    EXPECT_EQ(value(job->getProgram(index)), programs[index]);
   }
+  value(job->submit());
+  EXPECT_EQ(value(job->check()), QDMI_JOB_STATUS_DONE);
 }
 
 TEST(DeviceRegistrationTest, JudgesProgramListsWithRequestedShots) {
@@ -1803,10 +1811,13 @@ TEST(DeviceRegistrationTest, JudgesProgramListsWithRequestedShots) {
       "OPENQASM 3.0;",
   };
   EXPECT_FALSE(
+      value(device.tryPrepareJob(programs, format, {.shots = 4U})).has_value());
+  EXPECT_FALSE(
       value(device.trySubmitJob(programs, format, {.shots = 4U})).has_value());
   const auto job = value(device.trySubmitJob(std::span(programs).first(2U),
                                              format, {.shots = 4U}));
   ASSERT_TRUE(job.has_value());
+  EXPECT_EQ(value(job->check()), QDMI_JOB_STATUS_DONE);
   EXPECT_EQ(value(job->getNumPrograms()), 2U);
   EXPECT_EQ(value(job->getNumShots()), 4U);
 }

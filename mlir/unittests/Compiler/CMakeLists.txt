@@ -9,16 +9,22 @@
 add_executable(
   mqt-core-mlir-unittests-compiler
   test_cleanup.cpp
-  test_compiler_pipeline.cpp
   test_compiler_qdmi_adapter.cpp
   test_compiler_target.cpp
+  test_default_pipeline.cpp
   test_iqm_json_pipeline.cpp
   test_parameter_binding.cpp
+  test_payload_control.cpp
+  test_program_export.cpp
   test_program_inspection.cpp
-  test_resonator_routing.cpp)
+  test_programs.cpp
+  test_qir_output.cpp
+  test_resonator_routing.cpp
+  test_target_gate_compilation.cpp
+  test_target_layout.cpp)
 set_target_properties(
   mqt-core-mlir-unittests-compiler
-  PROPERTIES UNITY_BUILD OFF RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/runtime")
+  PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/runtime")
 target_include_directories(
   mqt-core-mlir-unittests-compiler
   PRIVATE ${PROJECT_SOURCE_DIR}/src/qdmi/driver)

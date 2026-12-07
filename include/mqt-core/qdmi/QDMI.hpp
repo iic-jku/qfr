@@ -792,6 +792,25 @@ public:
                QDMI_Program_Format format,
                const JobParameters& parameters = {}) const;
 
+  /// Prepare an ordered list of text programs without submitting it.
+  ///
+  /// The required text terminator is included exactly once per payload.
+  /// Returns an empty optional if the device declines the program list.
+  /// Submit the prepared job with @ref Job::submit.
+  [[nodiscard]] llvm::Expected<std::optional<Job>>
+  tryPrepareJob(std::span<const std::string> programs,
+                QDMI_Program_Format format,
+                const JobParameters& parameters = {}) const;
+
+  /// Prepare an ordered list of exact-byte programs without submitting it.
+  ///
+  /// Returns an empty optional if the device declines the program list.
+  /// Submit the prepared job with @ref Job::submit.
+  [[nodiscard]] llvm::Expected<std::optional<Job>>
+  tryPrepareJob(std::span<const std::span<const std::byte>> programs,
+                QDMI_Program_Format format,
+                const JobParameters& parameters = {}) const;
+
   /// Checks whether the device accepts a job of `count` programs in `format`
   /// with the given job parameters.
   ///
@@ -802,6 +821,14 @@ public:
   [[nodiscard]] llvm::Expected<bool>
   supportsJob(QDMI_Program_Format format, size_t count,
               const JobParameters& parameters = {}) const;
+
+  /// Checks whether jobs in this session accept a simulator seed.
+  ///
+  /// Creates a temporary job to probe the parameter without submitting it.
+  /// @return false if seeding is unsupported or jobs cannot be configured in
+  /// this session.
+  /// @see QDMI_job_set_parameter
+  [[nodiscard]] llvm::Expected<bool> supportsSeed() const;
 
   /// Retrieves an existing job by its device-provided ID.
   ///
@@ -852,9 +879,9 @@ private:
   createJob(const JobParameters& parameters) const;
 
   [[nodiscard]] llvm::Expected<std::optional<Job>>
-  submitJobImpl(QDMI_Program_Format format, std::span<const size_t> sizes,
-                std::span<const void* const> programs,
-                const JobParameters& parameters) const;
+  tryPrepareJobImpl(QDMI_Program_Format format, std::span<const size_t> sizes,
+                    std::span<const void* const> programs,
+                    const JobParameters& parameters) const;
 
   llvm::Error setCustomJobParam(QDMI_Job job, QDMI_Job_Parameter param,
                                 const CustomJobParameter& value) const;
@@ -866,10 +893,9 @@ private:
   friend class Session;
 };
 
-/// Class representing a submitted job.
+/// Class representing a QDMI job.
 ///
-/// This class provides methods to query job status and retrieve
-/// results.
+/// Owns the job handle and retains its device session.
 ///
 /// The class can only be constructed by Device instances.
 ///
@@ -881,6 +907,10 @@ public:
 
   // NOLINTNEXTLINE(misc-explicit-constructor, *-explicit-conversions)
   operator QDMI_Job() const { return job_.get(); }
+
+  /// Submit a prepared job.
+  /// @see QDMI_job_submit
+  [[nodiscard]] llvm::Error submit() const;
 
   /// @see QDMI_job_check
   [[nodiscard]] llvm::Expected<QDMI_Job_Status> check() const;
@@ -923,6 +953,9 @@ public:
 
   /// Get the number of shots
   [[nodiscard]] llvm::Expected<size_t> getNumShots() const;
+
+  /// Returns the explicit base seed of the job.
+  [[nodiscard]] llvm::Expected<uint32_t> getSeed() const;
 
   /// Returns the number of programs in input order.
   [[nodiscard]] llvm::Expected<size_t> getNumPrograms() const;
@@ -1219,6 +1252,15 @@ public:
   [[nodiscard]] llvm::Expected<size_t>
   getParametersNum(const std::vector<Site>& sites = {},
                    const std::vector<double>& params = {}) const;
+
+  /// Each alternative gives one inclusive (lower, upper) range per parameter,
+  /// in parameter order.
+  using ParameterDomain = std::vector<std::vector<std::pair<double, double>>>;
+
+  /// Return the operation's parameter domain. An empty result means its numeric
+  /// parameters are unrestricted.
+  /// @see QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN
+  [[nodiscard]] llvm::Expected<ParameterDomain> getParameterDomain() const;
 
   /// @see QDMI_OPERATION_PROPERTY_DURATION
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>

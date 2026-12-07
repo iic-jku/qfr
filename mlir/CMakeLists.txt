@@ -67,7 +67,8 @@ add_dependencies(
   MLIRQCTransformsIncGen
   MLIRQCOTransformsIncGen
   MLIRQIRTransformsIncGen
-  MLIRQTensorTransformsIncGen)
+  MLIRQTensorTransformsIncGen
+  MLIROpenQASMTransformsIncGen)
 add_subdirectory(lib)
 add_subdirectory(tools)
 

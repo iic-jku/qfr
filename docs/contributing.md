@@ -193,18 +193,16 @@ instructions on how to set up your development environment.
 
 Building the project requires a C++20-capable
 [C++ compiler](https://en.wikipedia.org/wiki/List_of_compilers#C++_compilers)
-and [CMake](https://cmake.org/) 3.29 or newer. As of September 2026, our CI
+and [CMake](https://cmake.org/) 3.29 or newer. As of November 2026, our CI
 pipeline on GitHub continuously tests the library across the following matrix of
 systems and compilers:
 
-- {code}`ubuntu-26.04`: {code}`Release` and {code}`Debug` builds using
-  {code}`gcc`
+- {code}`ubuntu-26.04`: {code}`Debug` build with coverage using {code}`gcc`
 - {code}`ubuntu-26.04-arm`: {code}`Release` build using {code}`gcc`
 - {code}`macos-26`: {code}`Release` and {code}`Debug` builds using
   {code}`AppleClang`
-- {code}`windows-2025`: {code}`Release` and {code}`Debug` builds using
-  {code}`msvc`
-- {code}`windows-11-arm`: {code}`Release` build using {code}`msvc`
+- {code}`windows-2025` and {code}`windows-11-arm`: {code}`Release` builds using
+  {code}`clang-cl`
 
 To access the latest build logs, visit the
 [GitHub Actions page](https://github.com/munich-quantum-toolkit/core/actions/workflows/ci.yml).

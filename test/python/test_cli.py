@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from mqt.core import __version__ as mqt_core_version
 from mqt.core.mlir import (
     CompilerTarget,
     OpenQASMProgram,
@@ -54,7 +53,7 @@ def test_cli_version(script_runner: ScriptRunner) -> None:
     """Test running the CLI with the --version argument."""
     ret = script_runner.run(["mqt-core", "--version"])
     assert ret.success
-    assert mqt_core_version in ret.stdout
+    assert ret.stdout.strip() == distribution("mqt-core").version
 
 
 @pytest.mark.parametrize(
@@ -69,7 +68,8 @@ def test_cli_installation_dir(script_runner: ScriptRunner, option: str, marker: 
 
 def test_cli_relocated_installation(script_runner: ScriptRunner, tmp_path: Path) -> None:
     """Resolve installation paths after moving the package, and diagnose missing files."""
-    package = Path(str(distribution("mqt-core").locate_file("mqt/core")))
+    dist = distribution("mqt-core")
+    package = Path(str(dist.locate_file("mqt/core")))
     relocated = tmp_path / "relocated package"
 
     def link_or_copy(source: str, destination: str) -> None:
@@ -82,6 +82,9 @@ def test_cli_relocated_installation(script_runner: ScriptRunner, tmp_path: Path)
     for directory in ["bin", "include", "share"]:
         shutil.copytree(package / directory, relocated / directory, copy_function=link_or_copy)
     executable = relocated / "bin" / ("mqt-core.exe" if sys.platform == "win32" else "mqt-core")
+    result = script_runner.run([str(executable), "--version"])
+    assert result.success
+    assert result.stdout.strip() == dist.version
     for option, relative in [("include-dir", "include/mqt-core"), ("cmake-dir", "share/cmake")]:
         path = relocated / relative
         result = script_runner.run([str(executable), f"--{option}"])
@@ -95,8 +98,8 @@ def test_cli_relocated_installation(script_runner: ScriptRunner, tmp_path: Path)
 
 def test_cli_execute_module() -> None:
     """Test running the CLI by executing the mqt-core module."""
-    output = check_output([sys.executable, "-m", "mqt.core", "--version"])
-    assert mqt_core_version in output.decode()
+    output = check_output([sys.executable, "-m", "mqt.core", "--version"], text=True)
+    assert output.strip() == distribution("mqt-core").version
 
 
 @pytest.mark.parametrize("subcommand", [[], ["compile"]])

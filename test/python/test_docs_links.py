@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import runpy
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -29,7 +29,8 @@ def check_links() -> Callable[[Path], list[str]]:
     Returns:
         The link-checking function from the source checkout.
     """
-    return runpy.run_path(str(Path(__file__).parents[2] / "scripts" / "check_docs_links.py"))["check_links"]
+    module = runpy.run_path(str(Path(__file__).parents[2] / "scripts" / "check_docs_links.py"))
+    return cast("Callable[[Path], list[str]]", module["check_links"])
 
 
 def test_generated_navigation(tmp_path: Path, check_links: Callable[[Path], list[str]]) -> None:

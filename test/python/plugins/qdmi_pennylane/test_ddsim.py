@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import gc
 import weakref
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import pytest
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from pennylane.measurements import CountsMP, ExpectationMP, ProbabilityMP, SampleMP, VarianceMP
     from pennylane.operation import Operator
 
-    from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
+    from mqt.core.typing import QDMISessionParameters
 
 GRAPH_EDGES = ((0, 1), (0, 2), (1, 2), (2, 3))
 
@@ -61,8 +61,8 @@ def test_seed_streams_do_not_depend_on_batching(shots: list[int]) -> None:
         qp.tape.QuantumScript([qp.Hadamard(wire) for wire in range(3)], [qp.sample(wires=range(3))], shots=count)
         for count in shots
     ]
-    batched = DDSIMDevice(wires=3, seed=17)
-    split = DDSIMDevice(wires=3, seed=17)
+    batched = DDSIMDevice(wires=3, seed=2**32 - 1)
+    split = DDSIMDevice(wires=3, seed=2**32 - 1)
 
     expected = [np.asarray(result) for result in batched.execute(tapes)]
     actual = [np.asarray(result) for batch in (tapes[:2], tapes[2:4], tapes[4:]) for result in split.execute(batch)]
@@ -75,16 +75,13 @@ def test_seed_streams_do_not_depend_on_batching(shots: list[int]) -> None:
     assert not np.array_equal(first, second)
 
 
-@pytest.mark.parametrize(
-    ("seed", "job_parameters"),
-    [(0, {}), (True, {}), (2**31, {}), (1.0, {}), (5, {"custom1": 5})],
-)
-def test_seed_validation(seed: object, job_parameters: QDMIJobParameters) -> None:
-    """Reject invalid seeds and conflicting raw DDSIM seeds before opening a session."""
+@pytest.mark.parametrize("seed", [-1, 2**32, 1.0])
+def test_seed_validation(seed: object) -> None:
+    """Reject invalid DDSIM seeds."""
     from mqt.core.plugins.pennylane import DDSIMDevice, PennyLaneConfigurationError
 
     with pytest.raises(PennyLaneConfigurationError, match="seed"):
-        DDSIMDevice(wires=1, seed=seed, job_parameters=job_parameters)  # ty: ignore[invalid-argument-type]
+        DDSIMDevice(wires=1, seed=cast("int", seed))
 
 
 @pytest.mark.parametrize("max_retries", [0, 1])
@@ -124,27 +121,13 @@ def test_seeded_shot_copies_retain_streams_on_retry(monkeypatch: pytest.MonkeyPa
     np.testing.assert_array_equal(device.execute(tape), reference.execute(tape))
 
 
-def test_seed_range_exhaustion_prevents_submission() -> None:
-    """Reject a batch whose program seeds exceed the DDSIM seed range."""
-    import pennylane as qp
-
-    from mqt.core.plugins.pennylane import DDSIMDevice, PennyLaneValidationError
-
-    device = DDSIMDevice(wires=1, seed=2**31 - 1)
-    tape = qp.tape.QuantumScript([], [qp.sample(wires=0)], shots=1)
-    with pytest.raises(PennyLaneValidationError, match="limit"):
-        device.execute([tape, tape])
-    assert device.submitted_jobs == 0
-    np.testing.assert_array_equal(device.execute(tape), [[0]])
-
-
 def test_multi_controlled_gate_uses_no_spare_device_wires() -> None:
     """Execute a gate occupying the entire session without extra target sites."""
     import pennylane as qp
 
     from mqt.core.plugins.pennylane import DDSIMDevice
 
-    device = DDSIMDevice(wires=5, job_parameters={"custom1": 42})
+    device = DDSIMDevice(wires=5, seed=42)
     tape = qp.tape.QuantumScript(
         [*(qp.Hadamard(wire) for wire in range(4)), qp.MultiControlledX(wires=range(5))],
         [qp.sample(wires=range(5))],

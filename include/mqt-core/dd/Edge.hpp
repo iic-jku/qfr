@@ -90,6 +90,14 @@ template <class Node> struct Edge {
     return Node::isTerminal(p);
   }
 
+  /// Minimum number of qubits needed to cover the root level.
+  [[nodiscard]] constexpr size_t minWidth() const {
+    return isTerminal() ? 0 : static_cast<size_t>(p->v) + 1;
+  }
+
+  /// Returns an error if width does not cover the root level.
+  [[nodiscard]] llvm::Error checkWidth(size_t width) const;
+
   /// Check whether this is a zero terminal
   ///
   /// @return whether this is a zero terminal

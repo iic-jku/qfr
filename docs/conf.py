@@ -96,11 +96,11 @@ intersphinx_mapping = {
     "numpy": ("https://numpy.org/doc/stable/", None),
     "qiskit": ("https://quantum.cloud.ibm.com/docs/api/qiskit", None),
     "pennylane": ("https://docs.pennylane.ai/en/stable/", None),
-    "mqt": ("https://mqt.readthedocs.io/en/stable", None),
-    "ddsim": ("https://mqt.readthedocs.io/projects/ddsim/en/stable", None),
-    "qmap": ("https://mqt.readthedocs.io/projects/qmap/en/stable", None),
-    "qcec": ("https://mqt.readthedocs.io/projects/qcec/en/stable", None),
-    "syrec": ("https://mqt.readthedocs.io/projects/syrec/en/stable", None),
+    "mqt": ("https://mqt.readthedocs.io/stable", None),
+    "ddsim": ("https://mqt.readthedocs.io/projects/ddsim/stable", None),
+    "qmap": ("https://mqt.readthedocs.io/projects/qmap/stable", None),
+    "qcec": ("https://mqt.readthedocs.io/projects/qcec/stable", None),
+    "syrec": ("https://mqt.readthedocs.io/projects/syrec/stable", None),
 }
 
 myst_enable_extensions = [
@@ -154,7 +154,6 @@ autoapi_python_use_implicit_namespaces = True
 autoapi_root = "api"
 autoapi_add_toctree_entry = False
 autoapi_ignore = [
-    "*/**/_version.py",
     "*/mqt/core/bench.py",
     "*/mqt/core/dd.py",
     "*/mqt/core/mlir.py",
@@ -190,7 +189,7 @@ nitpick_ignore_regex = [
     ("py:class", r"pennylane\.tape\.QuantumScriptOrBatch"),
     ("py:class", r"pennylane\.transforms\.core\.CompilePipeline"),
     ("py:class", r"pennylane\.typing\.(Result|ResultBatch)"),
-    ("py:class", r"qiskit\.primitives\.containers\.(Estimator|Sampler)PubLike"),
+    ("py:class", r"qiskit\.primitives\.containers\.EstimatorPubLike"),
     # PennyLane inherits these unqualified references without exporting their targets.
     ("py:class", r"DeviceCapabilities"),
     ("py:attr", r"capabilities"),

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 from urllib.error import HTTPError, URLError
 
 import pytest
+from typing_extensions import override
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -71,7 +72,7 @@ def test_header_drift(
 
     monkeypatch.setattr(canary.urllib.request, "urlopen", download)
     assert canary.main() == int(changed is not None)
-    if changed:
+    if bool(changed):
         assert changed in caplog.text
 
 
@@ -97,6 +98,7 @@ def test_connection_reset_during_read(canary: ModuleType, monkeypatch: pytest.Mo
 
     class DisconnectedResponse(BytesIO):
         @staticmethod
+        @override
         def read(_size: int | None = -1, /) -> bytes:
             msg = "connection reset during read"
             raise ConnectionResetError(msg)

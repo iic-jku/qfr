@@ -80,7 +80,7 @@ static Results readout(const qdmi::Job& job, size_t width, size_t shots,
   }
   if (memory) {
     const auto packed = unwrap(qdmi::detail::getPackedShots(job, programIndex));
-    auto logical = decoded(runtime::decodeOrderedShots(
+    auto logical = decoded(runtime::decodePackedReadout(
         packed.rows(), packed.count, width, shots, layout));
     result = {std::move(logical.outcomes), std::move(logical.order)};
     for (auto& [bits, count] : result.counts) {
@@ -97,9 +97,8 @@ static Results readout(const qdmi::Job& job, size_t width, size_t shots,
   return result;
 }
 
-void registerResultBindings(nb::module_& m) {
+void registerResultBindings(nb::module_& qiskit) {
   using namespace nb::literals;
-  auto qiskit = m.def_submodule("_qiskit", "Native QDMI readout for Qiskit.");
   const nb::exception<ResultDecodingError> error(qiskit, "ResultDecodingError",
                                                  PyExc_ValueError);
   error.attr("__doc__") =

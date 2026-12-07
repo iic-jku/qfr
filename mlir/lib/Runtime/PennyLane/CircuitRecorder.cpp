@@ -18,7 +18,6 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
-#include "mlir/IR/MLIRContext.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
@@ -204,28 +203,14 @@ void CircuitRecorder::emitOperation(
   for (size_t i = 0; i < indices.size(); ++i) {
     (i < numControls ? controlQubits : targets).push_back(qubits_[indices[i]]);
   }
-  const auto emit = [&](mlir::ValueRange values) {
-    if (inverse) {
-      builder.inv(values, primitive);
-    } else {
-      primitive(values);
-    }
-  };
+  llvm::SmallVector<mlir::Value> openControls;
   for (size_t i = 0; i < controlValues.size(); ++i) {
     if (!controlValues[i]) {
-      builder.x(controlQubits[i]);
+      openControls.push_back(controlQubits[i]);
     }
   }
-  if (controlQubits.empty()) {
-    emit(targets);
-  } else {
-    builder.ctrl(controlQubits, targets, emit);
-  }
-  for (size_t i = 0; i < controlValues.size(); ++i) {
-    if (!controlValues[i]) {
-      builder.x(controlQubits[i]);
-    }
-  }
+  builder.withGateModifiers(controlQubits, targets, openControls, inverse,
+                            primitive);
   initialState_ = false;
 }
 

@@ -92,17 +92,6 @@ def PromoteClassicalMemory
   }];
 }
 
-def RemoveDeadValues : Pass<"mqt-remove-dead-values", "mlir::ModuleOp"> {
-  let summary = "Remove dead values where liveness can find more than DCE";
-  let description = [{
-    Runs the upstream `remove-dead-values` pass only when liveness can remove
-    more than the preceding canonicalizer. SCF and QCO conditionals with live
-    results can skip the analysis. Unused conditional results, other region
-    branches, explicit CFG edges, calls, and non-public function definitions
-    retain the full analysis.
-  }];
-}
-
 def SimplifyClassicalControl
     : Pass<"simplify-classical-control", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::arith::ArithDialect"];
@@ -118,6 +107,8 @@ def NormalizeGlobalPhases : Pass<"normalize-global-phases", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::arith::ArithDialect",
                            "mlir::math::MathDialect", "mlir::qc::QCDialect",
                            "mlir::qco::QCODialect"];
+  let options = [Option<"dropEntryPhase", "drop-entry-phase", "bool", "false",
+                        "Discard the global phase of the program entry point">];
   let summary = "Normalize scoped QC and QCO global phases";
   let description = [{
     Combines direct `qc.gphase` and `qco.gphase` operations into at most one
@@ -135,25 +126,8 @@ def NormalizeGlobalPhases : Pass<"normalize-global-phases", "mlir::ModuleOp"> {
     The pass balances the symbolic terms and reduces their sum with
     `2 * atan(tan(angle / 2))` before adding the constant offset.
     Function, CFG, structured-control-flow, and unknown region boundaries are
-    preserved. The pass does not scan an enclosing module from individual
-    rewrite patterns.
-  }];
-}
-
-def DropGlobalPhases : Pass<"drop-global-phases", "mlir::ModuleOp"> {
-  let summary = "Discard final-program QC and QCO global phases";
-  let description = [{
-    Erases direct global phases in the function marked `mqt.entry_point`,
-    including its classical execution paths. Phases in helper functions and
-    quantum modifier bodies are retained: they can become observable relative
-    phases under coherent control or non-integer powers. Modules without an
-    entry point are unchanged.
-
-    This pass preserves measurement probabilities, not exact statevectors or
-    unitaries. Run it only when the final program's global phase is irrelevant.
-    It does not remove angle producers; subsequent dead-code elimination may
-    remove unused pure computations. Normalize modifiers separately to expose
-    further disposable phases while retaining relative phases.
+    preserved. With `drop-entry-phase`, the phase of the marked entry point
+    is discarded.
   }];
 }
 

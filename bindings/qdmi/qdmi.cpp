@@ -35,6 +35,7 @@
 
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -489,6 +490,10 @@ when the custom slot is unsupported.)pb");
       "result"_a, "program_index"_a = 0,
       "Returns an indexed result as exact bytes.");
 
+  job.def_prop_ro("seed", bindResult(&qdmi::Job::getSeed),
+                  nb::call_guard<nb::gil_scoped_release>(),
+                  "The explicit base seed of the job.");
+
   job.def_prop_ro("num_shots", bindResult(&qdmi::Job::getNumShots),
                   nb::call_guard<nb::gil_scoped_release>(),
                   "The number of shots.");
@@ -647,6 +652,10 @@ Returns:
              nb::call_guard<nb::gil_scoped_release>(),
              "Returns the list of program formats supported by the device.");
 
+  device.def("supports_seed", bindResult(&qdmi::Device::supportsSeed),
+             nb::call_guard<nb::gil_scoped_release>(),
+             "Check whether jobs in this session accept a simulator seed.");
+
   device.def("child_devices", bindResult(&qdmi::Device::getChildDevices),
              nb::call_guard<nb::gil_scoped_release>(),
              "Returns the direct child devices managed by this device.");
@@ -687,13 +696,14 @@ when the custom slot is unsupported.)pb");
       "submit_job",
       [](const qdmi::Device& self, const PythonProgram& program,
          QDMI_Program_Format format, std::optional<size_t> numShots,
+         std::optional<uint32_t> seed,
          const std::optional<PythonCustomJobParameter>& custom1,
          const std::optional<PythonCustomJobParameter>& custom2,
          const std::optional<PythonCustomJobParameter>& custom3,
          const std::optional<PythonCustomJobParameter>& custom4,
          const std::optional<PythonCustomJobParameter>& custom5) {
-        const auto parameters = toJobParameters(numShots, custom1, custom2,
-                                                custom3, custom4, custom5);
+        const auto parameters = toJobParameters(
+            numShots, seed, custom1, custom2, custom3, custom4, custom5);
         return withProgramPayload(program, [&](const auto& payload) {
           const nb::gil_scoped_release release;
           return invoke(
@@ -701,7 +711,8 @@ when the custom slot is unsupported.)pb");
         });
       },
       "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
-      nb::kw_only(), "custom1"_a.noconvert() = nb::none(),
+      nb::kw_only(), "seed"_a = nb::none(),
+      "custom1"_a.noconvert() = nb::none(),
       "custom2"_a.noconvert() = nb::none(),
       "custom3"_a.noconvert() = nb::none(),
       "custom4"_a.noconvert() = nb::none(),
@@ -712,13 +723,14 @@ when the custom slot is unsupported.)pb");
       "try_submit_job",
       [](const qdmi::Device& self, const PythonProgram& program,
          QDMI_Program_Format format, std::optional<size_t> numShots,
+         std::optional<uint32_t> seed,
          const std::optional<PythonCustomJobParameter>& custom1,
          const std::optional<PythonCustomJobParameter>& custom2,
          const std::optional<PythonCustomJobParameter>& custom3,
          const std::optional<PythonCustomJobParameter>& custom4,
          const std::optional<PythonCustomJobParameter>& custom5) {
-        const auto parameters = toJobParameters(numShots, custom1, custom2,
-                                                custom3, custom4, custom5);
+        const auto parameters = toJobParameters(
+            numShots, seed, custom1, custom2, custom3, custom4, custom5);
         return withProgramPayload(program, [&](const auto& payload) {
           const nb::gil_scoped_release release;
           return invoke(
@@ -726,7 +738,8 @@ when the custom slot is unsupported.)pb");
         });
       },
       "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
-      nb::kw_only(), "custom1"_a.noconvert() = nb::none(),
+      nb::kw_only(), "seed"_a = nb::none(),
+      "custom1"_a.noconvert() = nb::none(),
       "custom2"_a.noconvert() = nb::none(),
       "custom3"_a.noconvert() = nb::none(),
       "custom4"_a.noconvert() = nb::none(),
@@ -863,6 +876,12 @@ when the custom slot is unsupported.)pb");
                 "sites"_a.sig("...") = std::vector<qdmi::Site>{},
                 "params"_a.sig("...") = std::vector<double>{},
                 "Returns the number of parameters the operation has.");
+
+  operation.def("parameter_domain",
+                bindResult(&qdmi::Operation::getParameterDomain),
+                nb::call_guard<nb::gil_scoped_release>(),
+                "Return the operation's parameter domain. An empty list means "
+                "its numeric parameters are unrestricted.");
 
   operation.def("duration", bindResult(&qdmi::Operation::getDuration),
                 nb::call_guard<nb::gil_scoped_release>(),

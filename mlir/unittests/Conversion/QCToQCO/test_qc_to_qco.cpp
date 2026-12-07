@@ -1597,11 +1597,10 @@ module {
   }
 }
 
-TEST_F(QCToQCORegressionTest, RejectsNestedQuantumAllocationsBeforeRewriting) {
+TEST_F(QCToQCORegressionTest, RejectsUnsupportedNestedQuantumAllocations) {
   for (const auto* allocation : {
-           "%q = qc.alloc : !qc.qubit\nqc.dealloc %q : !qc.qubit",
-           "%q = memref.alloc() : memref<1x!qc.qubit>\n"
-           "memref.dealloc %q : memref<1x!qc.qubit>",
+           "%q = qc.alloc : !qc.qubit",
+           "%q = memref.alloc() : memref<1x!qc.qubit>",
            "%q = memref.alloca() : memref<1x!qc.qubit>",
        }) {
     SCOPED_TRACE(allocation);
@@ -1619,8 +1618,7 @@ TEST_F(QCToQCORegressionTest, RejectsNestedQuantumAllocationsBeforeRewriting) {
     ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
       diagnosed |=
           StringRef(diagnostic.str())
-              .contains(
-                  "quantum allocations must be in a function's entry block");
+              .contains("only quantum allocations released in the same block");
       return success();
     });
     EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
@@ -2012,6 +2010,75 @@ TEST_F(QCToQCORegressionTest, PreservesLiveQubitsAfterExplicitDeallocation) {
   EXPECT_EQ(returnOp.getOperand(0), allocations[4].getResult());
 }
 
+TEST_F(QCToQCORegressionTest, RejectsUseAfterQuantumRelease) {
+  for (StringRef body : {
+           R"mlir(%q = qc.alloc : !qc.qubit
+             qc.dealloc %q : !qc.qubit
+             qc.h %q : !qc.qubit)mlir",
+           R"mlir(%q = qc.alloc : !qc.qubit
+             qc.dealloc %q : !qc.qubit
+             qc.dealloc %q : !qc.qubit)mlir",
+           R"mlir(%a = qc.static 0 : !qc.qubit
+             qc.dealloc %a : !qc.qubit
+             %b = qc.static 0 : !qc.qubit
+             qc.h %b : !qc.qubit)mlir",
+           R"mlir(%c0 = arith.constant 0 : index
+             %q = qc.alloc : !qc.qubit
+             %r = memref.alloca() : memref<1x!qc.qubit>
+             memref.store %q, %r[%c0] : memref<1x!qc.qubit>
+             %a = memref.load %r[%c0] : memref<1x!qc.qubit>
+             memref.store %a, %r[%c0] : memref<1x!qc.qubit>
+             qc.dealloc %a : !qc.qubit
+             %b = memref.load %r[%c0] : memref<1x!qc.qubit>
+             qc.h %b : !qc.qubit)mlir",
+           R"mlir(%c0 = arith.constant 0 : index
+             %r = memref.alloc() : memref<1x!qc.qubit>
+             %q = memref.load %r[%c0] : memref<1x!qc.qubit>
+             memref.dealloc %r : memref<1x!qc.qubit>
+             qc.h %q : !qc.qubit)mlir",
+       }) {
+    SCOPED_TRACE(body.str());
+    auto moduleOp = parseSourceString<ModuleOp>(
+        "func.func @main() {" + body.str() + "\nreturn\n}", &context);
+    ASSERT_TRUE(moduleOp);
+    bool diagnosed = false;
+    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
+      diagnosed |= StringRef(diagnostic.str())
+                       .contains("quantum reference used after deallocation");
+      return success();
+    });
+    EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
+    EXPECT_TRUE(diagnosed);
+    EXPECT_TRUE(succeeded(verify(*moduleOp)));
+  }
+}
+
+TEST_F(QCToQCORegressionTest, RejectsReleasingCapturedQubitBeforeRewriting) {
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main(%condition: i1) {
+      %q = qc.alloc : !qc.qubit
+      scf.if %condition {
+        qc.dealloc %q : !qc.qubit
+      }
+      return
+    }
+  )mlir",
+                                              &context);
+  ASSERT_TRUE(moduleOp);
+  OwningOpRef<ModuleOp> original = moduleOp->clone();
+  bool diagnosed = false;
+  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
+    diagnosed |= StringRef(diagnostic.str())
+                     .contains("cannot release a captured quantum reference");
+    return success();
+  });
+  EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
+  EXPECT_TRUE(diagnosed);
+  EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
+      moduleOp->getOperation(), original->getOperation(),
+      OperationEquivalence::Flags::None));
+}
+
 TEST_F(QCToQCORegressionTest, RejectsConsumedBorrowedQubit) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     func.func @consume(%q: !qc.qubit) {
@@ -2026,8 +2093,7 @@ TEST_F(QCToQCORegressionTest, RejectsConsumedBorrowedQubit) {
   ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
     sawExpectedDiagnostic |=
         StringRef(diagnostic.str())
-            .contains(
-                "cannot convert a function that consumes a qubit argument");
+            .contains("cannot deallocate a borrowed quantum argument");
     return success();
   });
   EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));

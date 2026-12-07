@@ -96,8 +96,8 @@ int mqtCoreRunProgram(int argc, char** argv) {
   llvm::cl::opt<int64_t> shots("shots", llvm::cl::init(1024),
                                llvm::cl::desc("Number of shots"),
                                llvm::cl::cat(category));
-  llvm::cl::opt<int> seed("seed", llvm::cl::desc("Random seed (DDSIM only)"),
-                          llvm::cl::cat(category));
+  llvm::cl::opt<uint32_t> seed("seed", llvm::cl::desc("Simulator seed"),
+                               llvm::cl::cat(category));
   llvm::cl::HideUnrelatedOptions(category);
   if (!llvm::cl::ParseCommandLineOptions(
           argc, argv,
@@ -106,10 +106,13 @@ int mqtCoreRunProgram(int argc, char** argv) {
     return 1;
   }
   llvm::ExitOnError exitOnError("mqt-core: ");
-  if (deviceId.empty() || (simulate && deviceId != "mqt.ddsim.default") ||
-      (seed.getNumOccurrences() != 0 && deviceId != "mqt.ddsim.default")) {
+  if (!simulate && deviceId.empty()) {
+    llvm::errs() << "mqt-core: run requires --qdmi-device\n";
+    return 1;
+  }
+  if (simulate && deviceId != "mqt.ddsim.default") {
     llvm::errs()
-        << "run requires --qdmi-device; simulate and --seed require DDSIM\n";
+        << "mqt-core: simulate requires --qdmi-device=mqt.ddsim.default\n";
     return 1;
   }
   if (shots <= 0) {
@@ -120,7 +123,7 @@ int mqtCoreRunProgram(int argc, char** argv) {
       exitOnError(qdmi::builtin_driver::openDevice(deviceId.getValue()));
   qdmi::JobParameters parameters{.shots = static_cast<size_t>(shots)};
   if (seed.getNumOccurrences() != 0) {
-    parameters.custom[0] = seed.getValue();
+    parameters.seed = seed.getValue();
   }
   std::optional<mlir::ResultLayout> layout;
   std::optional<size_t> width;

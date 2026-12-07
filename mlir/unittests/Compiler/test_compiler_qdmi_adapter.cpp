@@ -45,6 +45,7 @@
 #include <complex>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numbers>
@@ -224,6 +225,10 @@ TEST(CompilerQDMIAdapterTest, InfersDDSIMTargetFacts) {
         << name.str();
   }
   EXPECT_TRUE(target.supportsOperation("gphase", 0, 1));
+  for (const auto* name : {"gpi", "gpi2"}) {
+    EXPECT_NE(target.findNativeCall(name, 1, {0.0}, std::nullopt), nullptr);
+  }
+  EXPECT_NE(target.findNativeCall("sqrt_iswap", 2, {}, std::nullopt), nullptr);
   EXPECT_EQ(target.supportsOperation("h", 1, 0), true);
   EXPECT_EQ(target.supportsOperation("cx", 2, 0), true);
   EXPECT_EQ(target.supportsOperation("cswap", 3, 0), true);
@@ -1315,14 +1320,18 @@ TEST(CompilerQDMIAdapterTest, EmitsOnlyAdvertisedNativeNames) {
         CompilerTarget::NativeOperations::fromOperations({
             llvm::cantFail(CompilerTarget::OperationCapability::create(
                 name, controlled ? 2 : 1, controlled ? 3 : 2, {}, std::nullopt,
-                std::nullopt, {}, controlled ? "cu" : "u2")),
+                std::nullopt, {})),
         })));
     mlir::attachTargetEnvironment(
         program->module(),
         mlir::TargetEnvironment(
             target, llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
                         QDMI_PROGRAM_FORMAT_QIRBASESTRING))));
-    EXPECT_TRUE(mlir::failed(program->copy().intoOpenQASM3()));
+    if (controlled) {
+      EXPECT_TRUE(mlir::succeeded(program->copy().intoOpenQASM3()));
+    } else {
+      EXPECT_TRUE(mlir::failed(program->copy().intoOpenQASM3()));
+    }
     auto qir = std::move(*program).intoQIR(mlir::QIRProfile::Base);
     ASSERT_TRUE(mlir::succeeded(qir));
     auto text = std::move(*qir).intoLLVMIR();
@@ -1390,6 +1399,73 @@ TEST(CompilerQDMIAdapterTest, ExecutesNativeAliasPayloadsOnDDSIM) {
   }
 }
 
+TEST(CompilerQDMIAdapterTest, NativeOpenQASM2RoundTripsOnDDSIM) {
+  const auto device = openTwoQubitDdsimDevice();
+  constexpr auto format = QDMI_PROGRAM_FORMAT_QASM2;
+  constexpr size_t shots = 5;
+  const auto submit = [&](const std::string& payload) {
+    auto job =
+        llvm::cantFail(device.submitJob(payload, format, {.shots = shots}));
+    EXPECT_TRUE(llvm::cantFail(job.wait()));
+    return job;
+  };
+  for (const auto& [gates, expected] : {
+           std::pair{"h q[0]; x q[1]; cp(pi/2) q[1], q[0]; "
+                     "cp(pi/2) q[1], q[0]; x q[1]; h q[0];",
+                     "01"},
+           // Undo the relative phase of controlled Rx(pi).
+           std::pair{"h q[0]; crx(pi) q[0], q[1]; "
+                     "barrier q; cx q[0], q[1]; s q[0]; h q[0];",
+                     "00"},
+       }) {
+    SCOPED_TRACE(gates);
+    auto source = mlir::OpenQASMProgram(
+        std::string{"OPENQASM 3; include \"stdgates.inc\"; qubit[2] q; "
+                    "bit[2] c; "} +
+        gates + " c = measure q;");
+    auto compiled = mlir::compileProgram(source, device, format);
+    MQT_ASSERT_SUCCESS(compiled);
+    const auto job = submit(compiled->payload());
+    ASSERT_EQ(llvm::cantFail(job.check()), QDMI_JOB_STATUS_DONE);
+    EXPECT_EQ(
+        llvm::cantFail(mlir::decodeCounts(llvm::cantFail(job.getCounts()), 2,
+                                          shots, compiled->resultLayout())),
+        (std::map<std::string, size_t>{{expected, shots}}));
+  }
+
+  // The declared CS must resolve independently of the shadowed base name.
+  const auto controlledS =
+      submit("OPENQASM 2.0; opaque s(theta) a; opaque cs a,b; "
+             "qreg q[2]; creg c[2]; x q[0]; h q[1]; cs q[0],q[1]; "
+             "sdg q[1]; h q[1]; measure q -> c;");
+  ASSERT_EQ(llvm::cantFail(controlledS.check()), QDMI_JOB_STATUS_DONE);
+  EXPECT_EQ(llvm::cantFail(controlledS.getCounts()),
+            (std::map<std::string, size_t>{{"01", shots}}));
+
+  // Prepare |01> with the pulses, then interfere sqrt_iSWAP's +i amplitude.
+  const auto native =
+      submit("OPENQASM 2.0; opaque i a; opaque gpi(t) a; opaque gpi2(t) a; "
+             "opaque sqrt_iswap a,b; qreg q[2]; creg c[2]; "
+             "h q[0]; gpi(pi/4) q[0]; i q[0]; s q[0]; h q[0]; "
+             "gpi2(pi/2) q[1]; h q[1]; sqrt_iswap q[0],q[1]; "
+             "sdg q[1]; cx q[0],q[1]; h q[0]; measure q -> c;");
+  ASSERT_EQ(llvm::cantFail(native.check()), QDMI_JOB_STATUS_DONE);
+  EXPECT_EQ(llvm::cantFail(native.getCounts()),
+            (std::map<std::string, size_t>{{"10", shots}}));
+
+  // A known but unadvertised name and a wrong signature must both fail.
+  for (const auto* gate : {
+           "opaque iswapdg a,b; iswapdg q[0],q[1];",
+           "opaque cp(t) a; cp(pi) q[0];",
+       }) {
+    SCOPED_TRACE(gate);
+    const auto job =
+        submit(std::string{"OPENQASM 2.0; qreg q[2]; creg c[2]; "} + gate +
+               " measure q -> c;");
+    EXPECT_EQ(llvm::cantFail(job.check()), QDMI_JOB_STATUS_FAILED);
+  }
+}
+
 TEST(CompilerQDMIAdapterTest, NativeAliasDevicesUseTheirOwnSignatures) {
   const auto target = llvm::cantFail(
       mlir::compilerTargetFromDevice(openScDevice("native-alias-sc.json")));
@@ -1423,6 +1499,7 @@ TEST(CompilerQDMIAdapterTest, NativeAliasDevicesUseTheirOwnSignatures) {
   })mlir";
   const auto device = openTwoQubitDdsimDevice();
   for (const auto format : {
+           QDMI_PROGRAM_FORMAT_QASM2,
            QDMI_PROGRAM_FORMAT_QASM3,
            QDMI_PROGRAM_FORMAT_QIRBASESTRING,
            QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING,
@@ -1444,7 +1521,10 @@ TEST(CompilerQDMIAdapterTest, NativeAliasDevicesUseTheirOwnSignatures) {
     MQT_ASSERT_SUCCESS(external);
     for (const auto* compiled : {&*synthesized, &*external}) {
       const auto& payload = compiled->payload();
-      if (format == QDMI_PROGRAM_FORMAT_QASM3) {
+      if (format == QDMI_PROGRAM_FORMAT_QASM2) {
+        EXPECT_NE(payload.find("opaque gpi(p0) q0;"), std::string::npos);
+        EXPECT_NE(payload.find("opaque sqrt_iswap q0, q1;"), std::string::npos);
+      } else if (format == QDMI_PROGRAM_FORMAT_QASM3) {
         EXPECT_NE(payload.find("gpi("), std::string::npos);
         EXPECT_NE(payload.find("sqrt_iswap $"), std::string::npos);
       } else {
@@ -1463,17 +1543,6 @@ TEST(CompilerQDMIAdapterTest, NativeAliasDevicesUseTheirOwnSignatures) {
                 std::vector<std::string>(8, "11"));
     }
   }
-  // OpenQASM 2 declares native gates as opaque gates.
-  auto qasm2 = mlir::CompiledProgram::compile(
-      mlir::OpenQASMProgram("OPENQASM 3; include \"stdgates.inc\"; "
-                            "qubit[2] q; x q[0]; cx q[0], q[1];"),
-      mlir::TargetEnvironment(
-          target, llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
-                      QDMI_PROGRAM_FORMAT_QASM2))));
-  MQT_ASSERT_SUCCESS(qasm2);
-  EXPECT_NE(qasm2->payload().find("opaque gpi(p0) q0;"), std::string::npos);
-  EXPECT_NE(qasm2->payload().find("opaque sqrt_iswap q0, q1;"),
-            std::string::npos);
 }
 
 TEST(CompilerQDMIAdapterTest, NativeAliasQIRPreservesGlobalPhase) {
@@ -1776,6 +1845,7 @@ TEST(CompilerQDMIAdapterTest, ReconstructsTerminalReceiverReadout) {
   EXPECT_EQ(layout.rawWidth, 2);
   EXPECT_EQ(layout.bits.size(), 5);
   EXPECT_EQ(llvm::cantFail(layout.decodeBits("10")), "10101");
+  EXPECT_EQ(compiled->resultWidth(), 5);
   EXPECT_EQ(compiled->payload().find("output "), std::string::npos);
   EXPECT_EQ(compiled->payload().find("= \""), std::string::npos);
   EXPECT_NE(compiled->payload().find("x $2;"), std::string::npos);
@@ -1785,6 +1855,46 @@ TEST(CompilerQDMIAdapterTest, ReconstructsTerminalReceiverReadout) {
   ASSERT_TRUE(llvm::cantFail(job.wait()));
   for (const auto& shot : llvm::cantFail(job.getShots())) {
     EXPECT_EQ(llvm::cantFail(layout.decodeBits(shot)), "10101");
+  }
+}
+
+TEST(CompilerQDMIAdapterTest, DecodesReadoutInHelpers) {
+  const auto device = openTwoQubitDdsimDevice();
+  for (const auto format :
+       {QDMI_PROGRAM_FORMAT_QASM2, QDMI_PROGRAM_FORMAT_QIRBASESTRING}) {
+    SCOPED_TRACE(format);
+    auto program = mlir::QCProgram::fromMLIRString(R"mlir(module {
+      func.func private @read(%q: !qc.qubit) -> i1 {
+        %bit = qc.measure %q : !qc.qubit -> i1
+        return %bit : i1
+      }
+      func.func @main() -> !cbit.reg<3> attributes {mqt.entry_point} {
+        %zero = arith.constant 0 : index
+        %one = arith.constant 1 : index
+        %q0 = qc.static 0 : !qc.qubit
+        %q1 = qc.static 1 : !qc.qubit
+        %bits = cbit.alloc(#cbit.init<zero>) : !cbit.reg<3>
+        qc.x %q1 : !qc.qubit
+        %first = func.call @read(%q1) : (!qc.qubit) -> i1
+        cbit.store %first, %bits[%zero] : !cbit.reg<3>
+        %second = qc.measure %q0 : !qc.qubit -> i1
+        cbit.store %second, %bits[%one] : !cbit.reg<3>
+        return %bits : !cbit.reg<3>
+      }
+    })mlir");
+    MQT_ASSERT_SUCCESS(program);
+    auto compiled =
+        mlir::CompiledProgram::serialize(std::move(*program), device, format);
+    MQT_ASSERT_SUCCESS(compiled);
+    EXPECT_EQ(compiled->resultWidth(), 3);
+    ASSERT_TRUE(compiled->resultLayout());
+    auto job = llvm::cantFail(
+        device.submitJob(compiled->payload(), format, {.shots = 1}));
+    ASSERT_TRUE(llvm::cantFail(job.wait()));
+    const auto& layout = *compiled->resultLayout();
+    const auto shots = llvm::cantFail(job.getShots());
+    ASSERT_EQ(shots.size(), 1U);
+    EXPECT_EQ(llvm::cantFail(layout.decodeBits(shots.front())), "001");
   }
 }
 
@@ -1868,10 +1978,15 @@ module {
   func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
     %zero = arith.constant 0 : index
     %q = qc.alloc : !qc.qubit
+    %other = qc.alloc : !qc.qubit
     %c = qc.measure %q : !qc.qubit -> i1
     %r = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
     cbit.store %c, %r[%zero] : !cbit.reg<1>
-    scf.if %c { func.call @helper(%c, %q) : (i1, !qc.qubit) -> () }
+    scf.if %c {
+      %d = qc.measure %other : !qc.qubit -> i1
+      func.call @helper(%d, %q) : (i1, !qc.qubit) -> ()
+    }
+    qc.dealloc %other : !qc.qubit
     qc.dealloc %q : !qc.qubit
     return %r : !cbit.reg<1>
   }
@@ -1895,6 +2010,9 @@ module {
       std::move(singleBranch), mlir::TargetEnvironment(target, bounded));
   MQT_ASSERT_SUCCESS(acceptedBranch);
   EXPECT_EQ(acceptedBranch->payload().find("if (true)"), std::string::npos);
+  auto acceptedNested = mlir::CompiledProgram::serialize(
+      nested.copy(), mlir::TargetEnvironment(target, full));
+  MQT_ASSERT_SUCCESS(acceptedNested);
   auto rejectedNested = mlir::CompiledProgram::serialize(
       std::move(nested), mlir::TargetEnvironment(target, bounded));
   EXPECT_FALSE(static_cast<bool>(rejectedNested));
@@ -2094,6 +2212,8 @@ TEST(CompilerQDMIAdapterTest, ValidatesResultLayoutSamples) {
   const mlir::ResultLayout identity{2, {size_t{0}, size_t{1}}};
   EXPECT_TRUE(identity.isIdentity());
   EXPECT_EQ(llvm::cantFail(identity.decodeBits("10")), "10");
+  EXPECT_EQ(llvm::cantFail(identity.decodeBits("10", mlir::Endianness::LSB)),
+            "01");
   const mlir::ResultLayout layout{2, {size_t{1}, std::nullopt, size_t{1}}};
   EXPECT_FALSE(layout.isIdentity());
   EXPECT_EQ(llvm::cantFail(layout.decodeBits("10")), "101");
@@ -2178,7 +2298,7 @@ TEST(CompilerQDMIAdapterTest, ExcludesUnsupportedIQMDynamicPrimitives) {
       llvm::errorToBool(mlir::compilerTargetFromDevice(device).takeError()));
 }
 
-TEST(CompilerQDMIAdapterTest, SnapshotsVersionedParameterConstraints) {
+TEST(CompilerQDMIAdapterTest, SnapshotsOperationParameterDomains) {
   const auto device =
       llvm::cantFail(qdmi::Session::openDevice("mqt.sc.default"));
   const auto operations = llvm::cantFail(device.getOperations());
@@ -2190,7 +2310,9 @@ TEST(CompilerQDMIAdapterTest, SnapshotsVersionedParameterConstraints) {
   static thread_local decltype(QDMI_device_session_query_operation_property)*
       query;
   static thread_local QDMI_Operation constrained;
-  static thread_local std::string metadata;
+  static thread_local std::vector<double> endpoints;
+  static thread_local int domainStatus;
+  domainStatus = QDMI_ERROR_INVALIDARGUMENT; // 1.4.0 or earlier device
   constrained = operation;
   query = api->device_session_query_operation_property;
   const auto restore = llvm::scope_exit(
@@ -2200,65 +2322,46 @@ TEST(CompilerQDMIAdapterTest, SnapshotsVersionedParameterConstraints) {
          const QDMI_Site* sites, size_t numParams, const double* params,
          QDMI_Operation_Property property, size_t size, void* value,
          size_t* sizeRet) -> int {
-    if (handle != constrained || property != QDMI_OPERATION_PROPERTY_CUSTOM2) {
+    if (handle != constrained ||
+        property != QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN) {
       return query(session, handle, numSites, sites, numParams, params,
                    property, size, value, sizeRet);
     }
-    if (metadata == "query-error") {
-      return QDMI_ERROR_FATAL;
+    if (domainStatus != QDMI_SUCCESS) {
+      return domainStatus;
     }
-    if (sizeRet) {
-      *sizeRet = metadata.size() + 1;
-    }
-    if (value) {
-      if (size < metadata.size() + 1) {
-        return QDMI_ERROR_INVALIDARGUMENT;
+    const auto bytes = endpoints.size() * sizeof(double);
+    if (value != nullptr) {
+      if (size < bytes) {
+        return static_cast<int>(QDMI_ERROR_INVALIDARGUMENT);
       }
-      std::memcpy(value, metadata.c_str(), metadata.size() + 1);
+      std::memcpy(value, endpoints.data(), bytes);
     }
-    return QDMI_SUCCESS;
+    if (sizeRet != nullptr) {
+      *sizeRet = bytes;
+    }
+    return static_cast<int>(QDMI_SUCCESS);
   };
-  metadata =
-      R"({"schema":"mqt.operation-parameters.v1","alternatives":[{"fixed":[1,null],"bounds":[null,[-3,3]]},{"fixed":[-1,null]}]})";
-  const auto target = llvm::cantFail(mlir::compilerTargetFromDevice(device));
-  EXPECT_EQ(target.operations().size(), 4);
-  EXPECT_TRUE(target.supportsOperation("r", 1, 2, std::nullopt, {1., 0.}));
-  EXPECT_TRUE(target.supportsOperation("r", 1, 2, std::nullopt, {-1., 0.}));
-  EXPECT_FALSE(target.supportsOperation("r", 1, 2, std::nullopt, {1., 4.}));
-  EXPECT_FALSE(target.supportsOperation("r", 1, 2, std::nullopt, {0.5, 0.}));
-  for (
-      const auto* invalid : {
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[]})",
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[{"fixed":[1]}]})",
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[null]})",
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[{"fixed":["invalid",null]}]})",
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[{"bounds":[[0],null]}]})",
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[{"bounds":[[1,0],null]}]})",
-          R"({"schema":"mqt.operation-parameters.v1","alternatives":[{"fixed":[2,null],"bounds":[[0,1],null]}]})",
-      }) {
-    metadata = invalid;
-    EXPECT_TRUE(
-        llvm::errorToBool(mlir::compilerTargetFromDevice(device).takeError()));
+  EXPECT_TRUE(llvm::cantFail(operation.getParameterDomain()).empty());
+  domainStatus = QDMI_ERROR_NOTSUPPORTED;
+  EXPECT_TRUE(llvm::cantFail(operation.getParameterDomain()).empty());
+  domainStatus = QDMI_ERROR_FATAL;
+  EXPECT_TRUE(llvm::errorToBool(operation.getParameterDomain().takeError()));
+  domainStatus = QDMI_SUCCESS;
+  endpoints = {1., 1., -3., 3., -1., -1., 0., 0.};
+  const auto standard = llvm::cantFail(mlir::compilerTargetFromDevice(device));
+  EXPECT_TRUE(standard.supportsOperation("r", 1, 2, std::nullopt, {1., 2.}));
+  EXPECT_TRUE(standard.supportsOperation("r", 1, 2, std::nullopt, {-1., 0.}));
+  EXPECT_FALSE(standard.supportsOperation("r", 1, 2, std::nullopt, {-1., 2.}));
+  for (const auto& malformed : std::vector<std::vector<double>>{
+           {},
+           {0., 1.},
+           {1., 0., 0., 1.},
+           {0., 1., 0., std::numeric_limits<double>::infinity()},
+       }) {
+    endpoints = malformed;
+    EXPECT_TRUE(llvm::errorToBool(operation.getParameterDomain().takeError()));
   }
-  metadata = R"({"schema":"unrelated","alternatives":[]})";
-  EXPECT_TRUE(llvm::cantFail(mlir::parseOperationParameterConstraints(
-                                 llvm::StringRef(metadata), 2))
-                  .empty());
-  metadata = R"({"schema":"other","note":"mqt.operation-parameters.v1"})";
-  EXPECT_TRUE(llvm::cantFail(mlir::parseOperationParameterConstraints(
-                                 llvm::StringRef(metadata), 2))
-                  .empty());
-  metadata = R"({"schema":"mqt.operation-parameters.v1")";
-  EXPECT_TRUE(llvm::errorToBool(
-      mlir::parseOperationParameterConstraints(metadata, 2).takeError()));
-  EXPECT_TRUE(llvm::errorToBool(
-      mlir::parseOperationParameterConstraints(llvm::StringRef(metadata), 2)
-          .takeError()));
-  EXPECT_TRUE(
-      llvm::errorToBool(mlir::compilerTargetFromDevice(device).takeError()));
-  metadata = "query-error";
-  EXPECT_TRUE(
-      llvm::errorToBool(mlir::compilerTargetFromDevice(device).takeError()));
 }
 
 TEST(CompilerQDMIAdapterTest, SerializesNativeIQMMoveWithReadoutLayout) {

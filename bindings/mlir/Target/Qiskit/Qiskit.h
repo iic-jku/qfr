@@ -25,8 +25,17 @@ namespace mqt::bindings::qiskit {
 
 namespace nb = nanobind;
 
-/// Register private QDMI result conversion for Qiskit.
+/// Register QDMI result conversion in the private Qiskit module.
 void registerResultBindings(nb::module_& m);
+
+/// Build the Qiskit transpiler target of a device environment, or None when no
+/// site supports single-qubit gates and measurement.
+///
+/// Calibrated placements on computational sites become instruction properties.
+/// Each signature variant of one Qiskit name gets a numeric suffix.
+[[nodiscard]] nb::object
+backendTarget(const mlir::TargetEnvironment& environment,
+              const std::string& description);
 
 /// Construct a native alias gate with its open parameters, or None for an
 /// unrecognized name or parameter count.
@@ -41,7 +50,7 @@ void registerResultBindings(nb::module_& m);
 /// Ordinary import translates gate definitions and allocates program qubits.
 /// Native import fixes circuit indices to device qubits and uses standard QC
 /// operations or opaque native calls, without reading gate definitions.
-/// The caller validates device support and placements. A complete transpiler
+/// Serialization checks device support and placements. A complete transpiler
 /// layout is retained as metadata; it does not remap circuit indices.
 ///
 /// @param circuit Borrowed Python circuit; it is neither modified nor consumed.

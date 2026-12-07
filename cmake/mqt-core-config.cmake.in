@@ -14,7 +14,7 @@ set(mqt-core_FOUND TRUE)
 set(mqt-core_Runtime_FOUND TRUE)
 set(mqt-core_Development_FOUND FALSE)
 include(CMakeFindDependencyMacro)
-find_dependency(qdmi)
+find_dependency(qdmi @QDMI_MINIMUM_VERSION@)
 
 include("${CMAKE_CURRENT_LIST_DIR}/AddMQTQDMIDevice.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/mqt-core-runtime-targets.cmake")

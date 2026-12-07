@@ -41,7 +41,6 @@ from mqt.core.plugins.qiskit import (
     CircuitValidationError,
     DDSIMBackend,
     QDMIBackend,
-    TranslationError,
     UnsupportedOperationError,
 )
 from mqt.core.qdmi import Job, ProgramFormat, open_ddsim_device, open_device
@@ -644,7 +643,7 @@ def test_qir_serializer_profile_controls_feedback(
         circuit.barrier(0)
     circuit.measure(0, 1)
     if fmt == ProgramFormat.QIR_BASE_STRING:
-        with pytest.raises(TranslationError, match=r"failed to legalize operation 'scf\.if'"):
+        with pytest.raises(UnsupportedOperationError, match=r"failed to legalize operation 'scf\.if'"):
             ddsim_backend.run(circuit, shots=8)
     else:
         assert ddsim_backend.run(circuit, shots=8).result().get_counts() == {"01": 8}
@@ -740,6 +739,7 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
         ],
     }
     device = open_builtin_device("mqt.sc.default", device_config=json.dumps(config))
+    assert not device.supports_seed()
     environment = TargetEnvironment(
         CompilerTarget.from_device(device), PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON)
     )
@@ -774,7 +774,7 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
     assert sum(instruction["name"] == "move" for instruction in instructions) == 2
 
 
-@pytest.mark.parametrize("seed", [0, 2**31])
+@pytest.mark.parametrize("seed", [-1, 1.0, 2**32])
 def test_invalid_sampling_seeds(seed: object) -> None:
     """Reject seeds outside the device integer range."""
     with pytest.raises(ValueError, match="seed"):
@@ -788,10 +788,12 @@ def test_seeded_retries_keep_circuit_streams(monkeypatch: pytest.MonkeyPatch, ma
     circuit.h(range(3))
     circuit.measure(range(3), range(3))
     backend = DDSIMBackend(num_qubits=3)
-    reference = backend.run([circuit] * 3, shots=64, memory=True, seed_simulator=17).result()
+    reference = backend.run([circuit] * 3, shots=64, memory=True, seed_simulator=2**32 - 1).result()
     expected = [reference.get_memory(index) for index in range(3)]
     assert len({tuple(memory) for memory in expected}) == 3
-    job = backend.run([circuit] * 3, shots=64, memory=True, seed_simulator=17, max_retries=max_retries)
+    job = backend.run(
+        [circuit] * 3, shots=64, memory=True, seed_simulator=np.uint32(2**32 - 1), max_retries=max_retries
+    )
     failed = job.entries[0].attempts[0].handle
     assert failed is not None
     assert failed.wait()
@@ -816,16 +818,20 @@ def test_seeded_retries_keep_circuit_streams(monkeypatch: pytest.MonkeyPatch, ma
     assert [result.get_memory(index) for index in range(3)] == expected
 
 
-def test_seed_range_covers_every_circuit() -> None:
-    """A batch can clear a default seed that would overflow on its second circuit."""
-    backend = DDSIMBackend(num_qubits=1)
-    backend.set_options(seed_simulator=2**31 - 1)
+def test_explicit_none_clears_backend_seed() -> None:
+    """Omitting the run option inherits the backend seed, including zero."""
+    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="1")
+    assert "seed_simulator" in backend.options
+    backend.set_options(seed_simulator=0)
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
-    assert backend.run(circuit, shots=1).result().get_counts() == {"0": 1}
-    with pytest.raises(ValueError, match="seed_simulator"):
-        backend.run([circuit, circuit])
-    assert backend.run([circuit, circuit], shots=1, seed_simulator=None).result().get_counts() == [{"0": 1}, {"0": 1}]
+    inherited = backend.run(circuit, shots=1).entries[0].attempts[0].handle
+    cleared = backend.run(circuit, shots=1, seed_simulator=None).entries[0].attempts[0].handle
+    assert inherited is not None
+    assert inherited.seed == 0
+    assert cleared is not None
+    with pytest.raises(RuntimeError, match="Querying simulator seed"):
+        _ = cleared.seed
 
 
 def test_serial_seed_reproducibility_and_statistics() -> None:

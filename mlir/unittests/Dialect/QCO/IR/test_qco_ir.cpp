@@ -182,29 +182,80 @@ TEST_F(QCOTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
       "Cannot mix dynamic and static qubit allocation modes");
 }
 
-TEST_F(QCOTest, BuilderRejectsDynamicAllocationOutsideEntryBlock) {
+TEST_F(QCOTest, BuilderReleasesHelperFunctionAllocations) {
+  QCOProgramBuilder builder(context.get());
+  builder.initialize();
+  auto helper = builder.createFunction("scratch", {}, [&](ValueRange) {
+    builder.h(builder.allocQubit());
+    builder.allocQubitRegister(2);
+    return SmallVector<Value>{};
+  });
+  builder.call(helper, {});
+  auto moduleOp = builder.finalize();
+  ASSERT_TRUE(moduleOp);
+  // Verification proves every helper allocation is released in its block.
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
+}
+
+TEST_F(QCOTest, BuilderRejectsReturningLocalAllocations) {
   EXPECT_DEATH(
       {
         QCOProgramBuilder builder(context.get());
         builder.initialize();
-        builder.createFunction("dynamic_helper", {}, [&](ValueRange) {
-          builder.allocQubit();
-          return SmallVector<Value>{};
+        builder.createFunction("escape", {}, [&](ValueRange) {
+          return SmallVector<Value>{builder.allocQubit()};
         });
       },
-      "Dynamic qubit allocation requires the entry block");
+      "Function must release local quantum allocations");
+}
 
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.initialize();
-        builder.createFunction("dynamic_helper", {}, [&](ValueRange) {
-          builder.allocQubitRegister(1);
-          return SmallVector<Value>{};
-        });
-      },
-      "Dynamic qubit allocation requires the entry block");
+TEST_F(QCOTest, BuilderReturnsIndependentQubitsFromCalls) {
+  QCOProgramBuilder builder(context.get());
+  builder.initialize();
+  auto producer = [&] {
+    const OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPoint(builder.getInsertionBlock()->getParentOp());
+    auto function = func::FuncOp::create(
+        builder, "produce",
+        builder.getFunctionType({}, {builder.getType<QubitType>()}));
+    function.setPrivate();
+    return function;
+  }();
+  auto forward = builder.createFunction("forward", {}, [&](ValueRange) {
+    builder.h(builder.allocQubit());
+    return builder.call(producer, {});
+  });
+  builder.sink(builder.call(forward, {}).front());
+  auto moduleOp = builder.finalize();
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
+  EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
+}
 
+TEST_F(QCOTest, VerificationRejectsAllocationInUnitaryFunction) {
+  QCOProgramBuilder builder(context.get());
+  builder.initialize();
+  builder.createUnitaryFunction("unitary_helper",
+                                {builder.getType<QubitType>()},
+                                [&](ValueRange arguments) {
+                                  builder.allocQubit();
+                                  return SmallVector<Value>{arguments.front()};
+                                });
+  auto moduleOp = builder.finalize();
+  ASSERT_TRUE(moduleOp);
+  bool rejectedUnitaryBody = false;
+  ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
+    rejectedUnitaryBody |=
+        StringRef(diagnostic.str())
+            .contains(
+                "unitary QCO function body contains an unsupported operation");
+    return success();
+  });
+  EXPECT_TRUE(failed(verify(*moduleOp)));
+  EXPECT_TRUE(rejectedUnitaryBody);
+}
+
+TEST_F(QCOTest, BuilderRejectsDynamicAllocationOutsideFunctionEntryBlocks) {
   EXPECT_DEATH(
       {
         QCOProgramBuilder builder(context.get());
@@ -1184,9 +1235,9 @@ TEST_F(QCOTest, UnitaryVerifierRejectsInvalidFunctionAndCallContracts) {
   EXPECT_TRUE(failed(call.verifySymbolUses(symbols)));
 }
 
-TEST_F(QCOTest, CleanupPrunesUnitaryFunctionsAndSignatures) {
+TEST_F(QCOTest, CleanupPrunesUnreachableUnitaryFunctions) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func private @used(%unusedTheta: f64, %q: !qco.qubit) -> !qco.qubit
+    func.func private @used(%q: !qco.qubit) -> !qco.qubit
         attributes {mqt.unitary} {
       %out = qco.x %q : !qco.qubit
       return %out : !qco.qubit
@@ -1204,18 +1255,16 @@ TEST_F(QCOTest, CleanupPrunesUnitaryFunctionsAndSignatures) {
     func.func @main() attributes {mqt.entry_point} {
       %false = arith.constant false
       %branchQ = qco.alloc : !qco.qubit
-      %branchResult = scf.if %false -> !qco.qubit {
-        %branchOut = qco.call @conditional(%branchQ)
+      %branchResult = qco.if %false args(%thenQ = %branchQ) -> !qco.qubit {
+        %branchOut = qco.call @conditional(%thenQ)
             : (!qco.qubit) -> !qco.qubit
-        scf.yield %branchOut : !qco.qubit
-      } else {
-        scf.yield %branchQ : !qco.qubit
+        qco.yield %branchOut : !qco.qubit
+      } else args(%elseQ = %branchQ) {
+        qco.yield %elseQ : !qco.qubit
       }
       qco.sink %branchResult : !qco.qubit
-      %unusedTheta = arith.constant 2.0 : f64
       %q = qco.alloc : !qco.qubit
-      %out = qco.call @used(%unusedTheta, %q)
-          : (f64, !qco.qubit) -> !qco.qubit
+      %out = qco.call @used(%q) : (!qco.qubit) -> !qco.qubit
       qco.sink %out : !qco.qubit
       return
     }
@@ -1225,15 +1274,15 @@ TEST_F(QCOTest, CleanupPrunesUnitaryFunctionsAndSignatures) {
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOCleanupPipeline(*moduleOp)));
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
-  auto used = moduleOp->lookupSymbol<func::FuncOp>("used");
-  ASSERT_TRUE(used);
-  EXPECT_EQ(used.getNumArguments(), 1);
-  auto call =
-      *mlir::mqt::getEntryPoint(*moduleOp).getBody().getOps<CallOp>().begin();
-  EXPECT_EQ(call.getNumOperands(), 1);
+  EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+  auto entry = mlir::mqt::getEntryPoint(*moduleOp);
+  ASSERT_TRUE(entry);
+  auto calls = entry.getBody().getOps<CallOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(calls));
+  auto call = *calls.begin();
+  EXPECT_EQ(call.getCallee(), "used");
   EXPECT_FALSE(moduleOp->lookupSymbol<func::FuncOp>("unused"));
   EXPECT_FALSE(moduleOp->lookupSymbol<func::FuncOp>("conditional"));
-  EXPECT_TRUE(mlir::mqt::getEntryPoint(*moduleOp));
 }
 
 TEST_F(QCOTest, TraceQubitArgumentRejectsUnsupportedSources) {
@@ -2194,7 +2243,8 @@ TEST_F(QCOTest, CanonicalizesConstantIfWithClassicalResult) {
 TEST_F(QCOTest, CanonicalizesRedundantClassicalIfResults) {
   constexpr StringLiteral mlirCode = R"mlir(
     module {
-      func.func @main(%condition: i1, %shared: i64) -> (i64, i64, i64) {
+      func.func @main(%condition: i1, %shared: i64) -> (i64, i64, i64)
+          attributes {mqt.entry_point} {
         %q0 = qco.alloc : !qco.qubit
         %same, %first, %duplicate, %extent, %q1 =
             qco.if %condition args(%arg0 = %q0)
@@ -2228,17 +2278,19 @@ TEST_F(QCOTest, CanonicalizesRedundantClassicalIfResults) {
   IfOp ifOp;
   moduleOp->walk([&](IfOp candidate) { ifOp = candidate; });
   ASSERT_TRUE(ifOp);
-  ASSERT_EQ(ifOp.getClassicalResults().size(), 1);
+  ASSERT_EQ(ifOp.getClassicalResults().size(), 2);
   ASSERT_EQ(ifOp.getLinearResults().size(), 1);
   EXPECT_EQ(ifOp.getProperties().getResultSegmentSizes(),
-            ArrayRef<int32_t>({1, 1}));
+            ArrayRef<int32_t>({2, 1}));
   for (YieldOp yield : {ifOp.thenYield(), ifOp.elseYield()}) {
-    ASSERT_EQ(yield.getTargets().size(), 2);
-    EXPECT_EQ(yield.getTargets().front().getType(),
-              ifOp.getClassicalResults().front().getType());
+    ASSERT_EQ(yield.getTargets().size(), 3);
+    EXPECT_EQ(yield.getTargets().drop_back().getTypes(),
+              ifOp.getClassicalResults().getTypes());
     EXPECT_EQ(yield.getTargets().back().getType(),
               ifOp.getLinearResults().front().getType());
   }
+  // Unused-qubit removal follows canonicalization and leaves the extent idle.
+  EXPECT_TRUE(ifOp.getClassicalResults().back().use_empty());
 
   auto main = moduleOp->lookupSymbol<func::FuncOp>("main");
   ASSERT_TRUE(main);

@@ -109,32 +109,19 @@ runPassPipeline(mlir::ModuleOp moduleOp, mlir::StringRef pipeline,
 
 /// Populate a QC-oriented cleanup pipeline on the given pass manager.
 ///
-/// Adds generic cleanup, unused-qubit removal, register shrinking, and
-/// dead-value removal.
+/// Simplifies classical values and removes unused qubits and symbols.
 void populateQCCleanupPipeline(mlir::OpPassManager& pm);
 
-/// Normalize phases, canonicalize QC, and remove unused qubits and symbols.
+/// Canonicalize QC and remove unused qubits and symbols.
 void populateQCStructuralCleanupPipeline(mlir::OpPassManager& pm);
-
-/// Simplify classical control, promote memory, and run QC structural cleanup.
-/// Preserve defined values on every syntactic loop edge.
-///
-/// Source formats cannot represent the poison backedge values introduced by
-/// RemoveDeadValues, even when those edges are unreachable.
-void populateQCExportPipeline(mlir::OpPassManager& pm);
-
-/// Lower bounded loops and quantum modifiers for flat OpenQASM 2 output.
-void populateOpenQASM2PreparationPipeline(mlir::OpPassManager& pm,
-                                          mlir::mqt::PayloadSpecAttr payload);
 
 /// Populate a QCO-oriented cleanup pipeline on the given pass manager.
 ///
-/// Adds generic cleanup, unused-qubit removal, tensor shrinking, and
-/// dead-value removal. Set @p removeUnusedValues to false to retain unused
-/// tensor slots for potential ancillas and
-/// defer signature changes until after decomposition and placement.
+/// Simplifies classical values and removes unused qubits and symbols.
+/// Set @p shrinkQubitTensors to false to retain unused tensor slots as
+/// potential ancillas until after decomposition and placement.
 void populateQCOCleanupPipeline(mlir::OpPassManager& pm,
-                                bool removeUnusedValues = true);
+                                bool shrinkQubitTensors = true);
 
 /// Populate a QIR-oriented cleanup pipeline on the given pass manager.
 ///
@@ -143,9 +130,7 @@ void populateQCOCleanupPipeline(mlir::OpPassManager& pm,
 void populateQIRCleanupPipeline(mlir::OpPassManager& pm,
                                 mlir::QIRProfile profile);
 
-/// Populate a `jeff`-oriented cleanup pipeline on the given pass manager.
-///
-/// Adds generic cleanup and dead-value removal after lowering to jeff.
+/// Canonicalize jeff IR and eliminate common subexpressions.
 void populateJeffCleanupPipeline(mlir::OpPassManager& pm);
 
 /// Run the QC-oriented cleanup pipeline on a module.

@@ -108,8 +108,9 @@ designations when every eligible value is an output. See {doc}`OpenQASM` and
 
 Use {py:func}`~mqt.core.mlir.serialize_program` for an already-native Qiskit
 circuit or `QCProgram`. It serializes without synthesis, routing, or quantum
-optimization. The caller is responsible for native gate and placement validity;
-the Qiskit backend checks these before native serialization.
+optimization. Physical site IDs must exist on the target. The payload exporter
+rejects operations, parameter values, and ordered placements that the device
+does not advertise, with the same checks for a Qiskit circuit and a `QCProgram`.
 
 For programs whose qubits already name physical sites, serialization arranges
 final measurements in ascending site order in one register. The program can
@@ -468,11 +469,27 @@ contains the following sequence, which returns the state to the original qubit:
 move(a, r); cz(r, b); move(a, r)
 ```
 
-The native CZ operand order follows the target's advertised placement. Each
-sequence returns the transferred state to its device qubit, and terminal readout
-follows the MOVE sequences. MQT Core inserts these sequences automatically when
-producing a native circuit, including after custom target stages. QCO and jeff
-compiler checkpoints retain virtual CZs.
+On a single resonator, MQT Core can keep a state there for several CZs when each
+virtual CZ supports moving either endpoint. For example, `cz(a, b)` and
+`cz(a, c)` then need only two MOVEs, one to load `a` and one to return it. MQT
+Core uses the two-pass heuristic of Hopf, Burgholzer, and Wille
+{cite:p}`hopfQuantumCircuitCompilation2026`. The first pass groups commuting CZs
+while preserving their order relative to R rotations on either endpoint. Within
+each group, the second pass favors qubits that participate in many CZs. A qubit
+can stay in the resonator across a rotation on another site if the next group
+uses it. MQT Core returns the state before measurements, barriers, direct CZs,
+or other instructions outside the schedule.
+
+The default pipeline schedules within function body blocks after
+[control-flow legalization](#control-flow-supported-by-the-output-format).
+Virtual CZs in retained loops or branches use a closed MOVE/CZ/MOVE sequence.
+The same lowering applies to asymmetric CZ routes and targets with multiple
+routing resonators. Every native CZ follows the target's advertised operand
+order.
+
+MQT Core inserts MOVEs automatically when producing a native circuit, including
+after custom target stages. QCO and jeff compiler checkpoints retain virtual
+CZs. Terminal readout uses the original device qubits.
 
 Use `compile_program(circuit, target=device)` with `submit_program`,
 `backend.run(backend.compile(qc))` through Qiskit, or the PennyLane device.
@@ -598,44 +615,21 @@ requirements.
 
 ## Metadata for device implementers
 
-The following extensions let a device library report restrictions that the
-compiler needs when preparing programs. They are MQT-specific conventions using
-QDMI custom properties.
+### Operation parameter domains
 
-### Temporary QDMI parameter metadata
+MQT Core reads `QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN` to determine which
+parameter values a device supports for each operation in the native compiler and
+Qiskit targets. The domain applies to every valid placement. For each parameter,
+the device reports an inclusive range in the operation's units. It can report
+several groups of ranges. A combination of values is supported if all its
+parameters fall within the corresponding ranges of a single group.
 
-Providers can report parameter constraints as a NUL-terminated UTF-8 JSON string
-in `QDMI_OPERATION_PROPERTY_CUSTOM2`, queried without sites or parameter values.
-This versioned metadata format is temporary and is
-**not part of the QDMI standard**. MQT Core reads it for native compiler targets
-and the generic Qiskit backend.
+For example, an RZZ gate that supports angles from 0 to π/2 radians, inclusive,
+reports `[0, π/2]`. An RX gate that supports only −π/2 and π/2 radians reports
+`[−π/2, −π/2, π/2, π/2]`, with one pair of equal bounds for each angle.
 
-For example, an RX operation restricted to two angles reports:
-
-```json
-{
-  "schema": "mqt.operation-parameters.v1",
-  "alternatives": [
-    { "fixed": [1.5707963267948966] },
-    { "fixed": [-1.5707963267948966] }
-  ]
-}
-```
-
-A bounded RZZ operation instead uses
-`"alternatives": [{"bounds": [[0, 1.5707963267948966]]}]` with the same schema.
-Alternatives form a union; `fixed` and `bounds` within one alternative both
-apply. Each supplied array has exactly `PARAMETERSNUM` entries in the
-operation's parameter order. `null` leaves that parameter unconstrained, and an
-omitted array imposes no restriction. Numeric values must be finite and use the
-native operation's units (radians for RX and RZZ). Bounds are inclusive, ordered
-pairs; a fixed value must also satisfy its bounds. The constraints apply to
-every reported placement and do not express relations between parameters.
-
-Absent properties and unknown schemas are ignored. Malformed metadata with the
-recognized schema is rejected before compilation or submission. Standardization
-of parameter constraints is tracked in
-[QDMI issue #601](https://github.com/Munich-Quantum-Software-Stack/QDMI/issues/601).
+If a device does not report a parameter domain, MQT Core treats the operation's
+numeric parameters as unrestricted.
 
 ### Temporary QDMI execution capabilities
 

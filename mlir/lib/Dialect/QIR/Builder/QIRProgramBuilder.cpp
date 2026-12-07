@@ -136,16 +136,6 @@ void QIRProgramBuilder::initialize(Type returnType) {
   setInsertionPointToStart(bodyBlock);
 }
 
-void QIRProgramBuilder::retype(Type returnType) {
-  checkFinalized();
-  auto mainFn = dyn_cast<LLVM::LLVMFuncOp>(mainFunc);
-  if (!mainFn) {
-    llvm::reportFatalUsageError("Main function not found for retyping");
-  }
-  auto funcType = LLVM::LLVMFunctionType::get(returnType, {});
-  mainFn.setType(funcType);
-}
-
 Value QIRProgramBuilder::intConstant(const int64_t value) {
   checkFinalized();
   return LLVM::ConstantOp::create(*this, getI64IntegerAttr(value)).getResult();

@@ -10,12 +10,13 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"weakref"}
+__lazy_modules__ = {"operator", "weakref"}
 
+import operator
 import weakref
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import TYPE_CHECKING, Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, SupportsIndex, TypeVar
 
 from mqt.core.qdmi import Job
 
@@ -114,12 +115,16 @@ class Batch(Generic[_Owner, _Result]):
         max_retries: int,
         on_submit: Callable[[_Owner, Sequence[int]], None] | None = None,
         group_by: Sequence[Hashable] | None = None,
+        seed: int | None = None,
         supports_programs: Callable[[_Owner, Sequence[int]], bool] | None = None,
     ) -> None:
         """Capture prepared entries, adapter callbacks, and a lifetime retry limit.
 
         ``submit`` admits the given entries as one job and returns ``None`` when
         the device declines them before submission.
+
+        Raises:
+            ValueError: If the base seed is outside the unsigned 32-bit integer domain.
         """
         self._owner_ref = weakref.ref(owner)
         self._entries = list(entries)
@@ -131,6 +136,13 @@ class Batch(Generic[_Owner, _Result]):
         self._cancelled = False
         self._on_submit = on_submit
         self._group_by = tuple(group_by) if group_by is not None else None
+        if seed is not None:
+            if isinstance(seed, SupportsIndex):
+                seed = operator.index(seed)
+            if not isinstance(seed, int) or seed not in range(2**32):
+                msg = "The base seed must be None or an unsigned 32-bit integer."
+                raise ValueError(msg)
+        self._base_seed = seed
         self._supports_programs = supports_programs
         self._group_limits: dict[Hashable, int] = {}
 
@@ -145,6 +157,10 @@ class Batch(Generic[_Owner, _Result]):
     def entries(self) -> tuple[BatchEntry[_Result], ...]:
         """Immutable snapshots without querying the provider."""
         return tuple(self._entries)
+
+    def seed_for(self, index: int) -> int | None:
+        """Return the seed for a group starting at the original program index."""
+        return None if self._base_seed is None else (self._base_seed + index) % 2**32
 
     def _set_attempt(self, index: int, attempt: JobAttempt[_Result], position: int = -1) -> None:
         entry = self._entries[index]
@@ -192,17 +208,27 @@ class Batch(Generic[_Owner, _Result]):
             key = self._group_by[index] if self._group_by is not None else index
             groups.setdefault(key, []).append(index)
         for key, group in groups.items():
-            limit = self._group_limits.get(key)
-            if limit is None or len(group) <= limit:
-                if self._admit(group, automatic=automatic):
-                    continue
-                limit = self._supported_count(group)
-                if not 0 < limit < len(group):
-                    # The device declined the group for another reason or cannot check support.
-                    self._admit_parts(group, 2, automatic=automatic)
-                    continue
-                self._group_limits[key] = limit
-            self._admit_parts(group, (len(group) + limit - 1) // limit, automatic=automatic)
+            start = 0
+            if self._base_seed is not None:
+                # A single job seed can encode only consecutive original indices.
+                for pos in range(1, len(group)):
+                    if group[pos] != group[pos - 1] + 1:
+                        self._submit_group(key, group[start:pos], automatic=automatic)
+                        start = pos
+            self._submit_group(key, group[start:] if start else group, automatic=automatic)
+
+    def _submit_group(self, key: Hashable, group: Sequence[int], *, automatic: bool) -> None:
+        limit = self._group_limits.get(key)
+        if limit is None or len(group) <= limit:
+            if self._admit(group, automatic=automatic):
+                return
+            limit = self._supported_count(group)
+            if not 0 < limit < len(group):
+                # The device declined the group for another reason or cannot check support.
+                self._admit_parts(group, 2, automatic=automatic)
+                return
+            self._group_limits[key] = limit
+        self._admit_parts(group, (len(group) + limit - 1) // limit, automatic=automatic)
 
     def _supported_count(self, group: Sequence[int]) -> int:
         """Return the largest accepted leading program count, or 0 without a support check.

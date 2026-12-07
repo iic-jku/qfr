@@ -13,24 +13,12 @@
 #include "mqt/Compiler/CompilationOptions.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 
-#include "mlir/IR/BuiltinOps.h"
-
-#include "llvm/Support/Error.h"
-
 #include <memory>
 
 namespace mlir {
 
 class OpPassManager;
 class Pass;
-
-/// Select the routing environment used by target compilation.
-///
-/// Restricts placement to usable sites and includes virtual resonator
-/// couplings. Programs with no qubits retain the supplied environment.
-[[nodiscard]] llvm::Expected<TargetEnvironment>
-createTargetCompilationEnvironment(ModuleOp moduleOp,
-                                   const TargetEnvironment& environment);
 
 /// Register target compilation passes for textual pipelines.
 ///
@@ -82,9 +70,8 @@ void populateTargetSynthesisPipeline(OpPassManager& pm,
 /// Create the `mqt-compile-for-target` pass with the given mapping controls.
 ///
 /// The pass compiles a QCO module for its attached `mqt.target_env`. Device
-/// targets restrict placement to the routing environment that
-/// createTargetCompilationEnvironment() selects for the module and run
-/// populateTargetCompilationPipeline(). Other targets run
+/// targets restrict placement to usable sites, including virtual resonator
+/// couplings, and run populateTargetCompilationPipeline(). Other targets run
 /// populateTargetSynthesisPipeline(). Afterwards, the attached environment is
 /// restored as the execution target. Run the pass with layout preservation.
 [[nodiscard]] std::unique_ptr<Pass>

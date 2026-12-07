@@ -217,11 +217,11 @@ class QCProgram final : public Program {
 public:
   explicit QCProgram(Storage storage) : Program(std::move(storage)) {}
 
-  /// Parse QC MLIR assembly.
+  /// Parse QC MLIR assembly with an explicit `mqt.entry_point`.
   [[nodiscard]] static llvm::Expected<QCProgram>
   fromMLIRString(std::string_view source);
 
-  /// Parse QC MLIR assembly from a file.
+  /// Read a QC MLIR file with a function marked `mqt.entry_point`.
   [[nodiscard]] static llvm::Expected<QCProgram>
   fromMLIRFile(const std::filesystem::path& path);
 
@@ -246,9 +246,10 @@ public:
   ///
   /// The context must own every dialect referenced by the module and must
   /// remain the module's context. The factory verifies the module and rejects
-  /// QCO and QTensor operations. QC operations are not required. Dynamic
-  /// quantum allocations require an `mqt.entry_point` function and must appear
-  /// directly in its entry block.
+  /// QCO and QTensor operations. QC operations are not required. The module
+  /// must define an `mqt.entry_point` function; all other functions must be
+  /// private. Release dynamic allocations outside its entry block in the block
+  /// that allocates them.
   [[nodiscard]] static FailureOr<QCProgram>
   fromModule(std::shared_ptr<MLIRContext> context,
              OwningOpRef<ModuleOp> moduleOp);
@@ -300,19 +301,21 @@ public:
   /// Normalize scoped global phases in place.
   [[nodiscard]] LogicalResult normalizeGlobalPhases();
 
-  /// Consume this program and translate it to portable OpenQASM 3.
+  /// Emit OpenQASM 3, preserving program qubits and reusable gate definitions.
   ///
-  /// Promote eligible classical storage to SSA values before translation.
-  /// An attached `mqt.target_env` selects native names and payload limits; if
-  /// it drops global phases, the entry-point phase is discarded.
-  /// Export consumes the program even on failure. Call copy() first to preserve
-  /// it.
+  /// Declared qubits and registers remain, unlike in compiled or
+  /// QDMI-serialized output, which removes unused ones. An attached
+  /// `mqt.target_env` selects native gate names, payload limits, and whether
+  /// to discard the entry-point phase. Export consumes this program even on
+  /// failure. Call copy() first to keep the original.
   [[nodiscard]] FailureOr<OpenQASMProgram> intoOpenQASM3() &&;
 
-  /// Consume this program and emit OpenQASM 2.
+  /// Emit OpenQASM 2, preserving program qubits and physical site indices.
   ///
-  /// Normalize and discard program-wide phase. Keep device indices and gate
-  /// calls; reject unsupported control flow, assignments, and modifiers.
+  /// Declared qubits and registers remain, as for OpenQASM 3. Preparation
+  /// inlines defined functions, unrolls bounded loops, lowers modifiers, and
+  /// discards program-wide phase. Export consumes this program even on
+  /// failure. Call copy() first to keep the original.
   [[nodiscard]] FailureOr<OpenQASMProgram> intoOpenQASM2() &&;
 
   /// Consume this program and convert it to QCO.
@@ -378,11 +381,11 @@ public:
 /// A QCO program with value semantics.
 class QCOProgram final : public Program {
 public:
-  /// Parse QCO MLIR assembly.
+  /// Parse QCO MLIR assembly with an explicit `mqt.entry_point`.
   [[nodiscard]] static llvm::Expected<QCOProgram>
   fromMLIRString(std::string_view source);
 
-  /// Parse QCO MLIR assembly from a file.
+  /// Read a QCO MLIR file with a function marked `mqt.entry_point`.
   [[nodiscard]] static llvm::Expected<QCOProgram>
   fromMLIRFile(const std::filesystem::path& path);
 
@@ -391,8 +394,9 @@ public:
   /// The context must own every dialect referenced by the module and must
   /// remain the module's context. The factory verifies the module and QCO
   /// linearity and rejects QC operations. QCO operations are not required.
-  /// Dynamic quantum allocations require an `mqt.entry_point` function and
-  /// must appear directly in its entry block.
+  /// The module must define an `mqt.entry_point` function; all other functions
+  /// must be private. Release dynamic allocations outside its entry block in
+  /// the block that allocates them.
   [[nodiscard]] static FailureOr<QCOProgram>
   fromModule(std::shared_ptr<MLIRContext> context,
              OwningOpRef<ModuleOp> moduleOp);

@@ -631,7 +631,7 @@ out = measure q;
   auto pair = moduleOp->lookupSymbol<func::FuncOp>("pair");
   ASSERT_TRUE(pair);
   EXPECT_TRUE(pair.isPrivate());
-  EXPECT_TRUE(mqt::isUnitaryFunction(pair));
+  EXPECT_TRUE(mlir::mqt::isUnitaryFunction(pair));
   const std::array<Type, 3> expectedTypes{
       Float64Type::get(&context),
       qc::QubitType::get(&context),
@@ -641,7 +641,7 @@ out = measure q;
   EXPECT_EQ(std::distance(pair.getOps<qc::CallOp>().begin(),
                           pair.getOps<qc::CallOp>().end()),
             0);
-  auto entry = mqt::getEntryPoint(*moduleOp);
+  auto entry = mlir::mqt::getEntryPoint(*moduleOp);
   ASSERT_TRUE(entry);
   size_t pairCalls = 0;
   entry.walk([&](qc::CallOp) { ++pairCalls; });
@@ -662,7 +662,7 @@ mcx q[0], q[1], q[2];
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  auto entry = mqt::getEntryPoint(*moduleOp);
+  auto entry = mlir::mqt::getEntryPoint(*moduleOp);
   ASSERT_TRUE(entry);
   EXPECT_EQ(llvm::range_size(entry.getOps<qc::XOp>()), 1);
   EXPECT_EQ(llvm::range_size(entry.getOps<qc::CallOp>()), 1);
@@ -902,12 +902,12 @@ _mqt_entry0 q;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  auto entry = mqt::getEntryPoint(*moduleOp);
+  auto entry = mlir::mqt::getEntryPoint(*moduleOp);
   ASSERT_TRUE(entry);
   for (const auto* const name : {"main", "_mqt_entry", "_mqt_entry0"}) {
     auto gate = moduleOp->lookupSymbol<func::FuncOp>(name);
     ASSERT_TRUE(gate);
-    EXPECT_TRUE(mqt::isUnitaryFunction(gate));
+    EXPECT_TRUE(mlir::mqt::isUnitaryFunction(gate));
     EXPECT_NE(entry, gate);
   }
 }
@@ -969,14 +969,14 @@ bit result = measure q;
 
   auto repeated = moduleOp->lookupSymbol<func::FuncOp>("repeated");
   ASSERT_TRUE(repeated);
-  EXPECT_FALSE(mqt::isUnitaryFunction(repeated));
+  EXPECT_FALSE(mlir::mqt::isUnitaryFunction(repeated));
   auto wrapper = moduleOp->lookupSymbol<func::FuncOp>("wrapper");
   ASSERT_TRUE(wrapper);
-  EXPECT_FALSE(mqt::isUnitaryFunction(wrapper));
+  EXPECT_FALSE(mlir::mqt::isUnitaryFunction(wrapper));
   EXPECT_EQ(std::distance(repeated.getOps<scf::ForOp>().begin(),
                           repeated.getOps<scf::ForOp>().end()),
             1);
-  auto entry = mqt::getEntryPoint(*moduleOp);
+  auto entry = mlir::mqt::getEntryPoint(*moduleOp);
   ASSERT_TRUE(entry);
   auto calls = entry.getOps<func::CallOp>();
   ASSERT_EQ(std::distance(calls.begin(), calls.end()), 1);
@@ -2190,8 +2190,8 @@ x q;
   auto wrapper = moduleOp->lookupSymbol<func::FuncOp>("wrapper");
   ASSERT_TRUE(looped);
   ASSERT_TRUE(wrapper);
-  EXPECT_TRUE(mqt::isUnitaryFunction(looped));
-  EXPECT_TRUE(mqt::isUnitaryFunction(wrapper));
+  EXPECT_TRUE(mlir::mqt::isUnitaryFunction(looped));
+  EXPECT_TRUE(mlir::mqt::isUnitaryFunction(wrapper));
   EXPECT_EQ(std::distance(wrapper.getOps<qc::CallOp>().begin(),
                           wrapper.getOps<qc::CallOp>().end()),
             1);

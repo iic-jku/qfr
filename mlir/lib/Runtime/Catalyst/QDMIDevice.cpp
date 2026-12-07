@@ -104,18 +104,30 @@ static uint64_t parseContext(const char* kwargs) {
 
 Context::Context(const qdmi::Device& device, JobParameters parameters,
                  std::optional<QDMI_Program_Format> programFormat,
-                 mlir::CompilationOptions options)
+                 mlir::CompilationOptions options, std::optional<uint32_t> seed)
     : runtime::Context(device, unwrap(mlir::targetEnvironmentFromDevice(
                                    device, programFormat))),
       parameters_(std::move(parameters)),
-      qubits_(unwrap(device.getQubitsNum())), options_(std::move(options)) {}
+      qubits_(unwrap(device.getQubitsNum())), options_(std::move(options)) {
+  if (seed) {
+    nextSeed_.emplace(*seed);
+  }
+}
+
+std::optional<uint32_t> Context::reserveSeeds(size_t count) {
+  return nextSeed_
+             ? std::optional{nextSeed_->fetch_add(static_cast<uint32_t>(count),
+                                                  std::memory_order_relaxed)}
+             : std::nullopt;
+}
 
 std::shared_ptr<Context>
 Context::create(const qdmi::Device& device, JobParameters parameters,
                 std::optional<QDMI_Program_Format> programFormat,
-                mlir::CompilationOptions options) {
+                mlir::CompilationOptions options,
+                std::optional<uint32_t> seed) {
   auto context = std::shared_ptr<Context>(new Context(
-      device, std::move(parameters), programFormat, std::move(options)));
+      device, std::move(parameters), programFormat, std::move(options), seed));
   auto& entries = registry();
   const std::scoped_lock lock(entries.mutex);
   require(entries.next < UINT64_MAX - 1, "QDMI context ID space exhausted.");
@@ -137,8 +149,9 @@ const mlir::CompilationOptions& Context::options() const noexcept {
 }
 
 llvm::Expected<qdmi::Job> Context::submit(const mlir::CompiledProgram& program,
-                                          size_t shots) const {
-  qdmi::JobParameters parameters{.shots = shots};
+                                          size_t shots,
+                                          std::optional<uint32_t> seed) const {
+  qdmi::JobParameters parameters{.shots = shots, .seed = seed};
   for (size_t i = 0; i < parameters_.size(); ++i) {
     if (parameters_[i]) {
       parameters.custom[i] = std::visit(
@@ -201,7 +214,9 @@ const runtime::Readout& QDMIDevice::read(bool samples) {
                                                         context_->options()));
     }
     if (!job_) {
-      auto job = unwrap(context_->submit(*compiled_, shots_));
+      const auto seed = catalystSeed_ ? std::optional{(*catalystSeed_)++}
+                                      : context_->reserveSeeds(1);
+      auto job = unwrap(context_->submit(*compiled_, shots_, seed));
       require(unwrap(job.wait()) && unwrap(job.check()) == QDMI_JOB_STATUS_DONE,
               "QDMI job did not complete successfully.");
       job_ = std::move(job);
@@ -247,8 +262,9 @@ void QDMIDevice::SetDeviceShots(size_t shots) {
 }
 size_t QDMIDevice::GetDeviceShots() const { return shots_; }
 void QDMIDevice::SetDevicePRNG(std::mt19937* generator) {
-  require(generator == nullptr, "Catalyst PRNG seeding is unsupported; use the "
-                                "QDMI provider's job parameters.");
+  catalystSeed_ = generator != nullptr
+                      ? std::optional{static_cast<uint32_t>((*generator)())}
+                      : std::nullopt;
 }
 
 void QDMIDevice::NamedOperation(
@@ -328,7 +344,7 @@ void QDMIDevice::PartialSample(DataView<double, 2>& samples,
   auto output = samples.begin();
   const auto append = [&](const std::string& bits) {
     for (const auto wire : indices) {
-      *output++ = static_cast<double>(bits[bits.size() - wire - 1] - '0');
+      *output++ = static_cast<double>(bits[wire] - '0');
     }
   };
   if (!result.order.empty()) {
@@ -395,7 +411,7 @@ double QDMIDevice::Expval(ObsIdType observable) {
   for (const auto& [bits, count] : result.outcomes) {
     bool odd = false;
     for (const auto wire : parity) {
-      odd = odd != (bits[bits.size() - wire - 1] == '1');
+      odd = odd != (bits[wire] == '1');
     }
     if (odd) {
       negative += count;

@@ -15,7 +15,7 @@ import struct
 import subprocess
 import sys
 from collections import Counter
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -97,7 +97,7 @@ def test_custom_property_types(ddsim_device: Device) -> None:
         assert ddsim_device.query_custom_property(CustomProperty.CUSTOM5, value_type) is None
     assert ddsim_device.query_custom_operations(CustomProperty.CUSTOM5) is None
     with pytest.raises(TypeError, match="value_type must be exactly"):
-        ddsim_device.query_custom_property(CustomProperty.CUSTOM1, cast("type[bytes]", list))
+        ddsim_device.query_custom_property(CustomProperty.CUSTOM1, list)  # ty: ignore[no-matching-overload] Exercise an unsupported type.
 
 
 def test_job_lifecycle(ddsim_device: Device) -> None:
@@ -154,7 +154,7 @@ cx q[0], q[1];
 c = measure q;
 """
     job = submit_program(
-        qasm3_program, target=ddsim_device, program_format=ProgramFormat.QIR_BASE_STRING, num_shots=32, custom1=17
+        qasm3_program, target=ddsim_device, program_format=ProgramFormat.QIR_BASE_STRING, num_shots=32, seed=17
     )
     assert job.program_format == ProgramFormat.QIR_BASE_STRING
     job.wait()
@@ -193,12 +193,12 @@ c = measure q;
 def test_device_submit_job_handles_custom_parameters(ddsim_device: Device) -> None:
     """Test that submit_job forwards custom job parameters to DDSIM."""
     job = ddsim_device.submit_job(
-        "OPENQASM 3.0; qubit q; bit c = measure q;", ProgramFormat.QASM3, 1, custom1=7, custom3=2
+        "OPENQASM 3.0; qubit q; bit c = measure q;", ProgramFormat.QASM3, 1, seed=7, custom3=2
     )
     job.wait()
     assert job.check() == Job.Status.DONE
 
-    with pytest.raises(ValueError, match=r"Setting custom parameter: Invalid argument\."):
+    with pytest.raises(RuntimeError, match=r"Setting custom parameter: Not supported\."):
         ddsim_device.submit_job("OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom1="value")
     with pytest.raises(ValueError, match=r"Setting custom parameter: Invalid argument\."):
         ddsim_device.submit_job("OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom2="value")
@@ -214,22 +214,22 @@ def test_device_submit_job_handles_custom_parameters(ddsim_device: Device) -> No
 def test_custom_parameter_bytes_preserve_seed(ddsim_device: Device, submission: str) -> None:
     """Packed native values reach direct and compiler submission unchanged."""
     source = 'OPENQASM 3.0; include "stdgates.inc"; qubit q; bit c; h q; c = measure q;'
-    seed = struct.pack("@i", 1234567)
+    packed_workers = struct.pack("@i", 1)
     if submission == "text":
-        expected = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, custom1=1234567)
-        actual = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, custom1=seed)
+        expected = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, seed=0, custom3=1)
+        actual = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, seed=0, custom3=packed_workers)
     elif submission == "binary":
         compiled = compile_program(source, output=OutputFormat.QIR_BASE)
         payload = compiled.to_bitcode()
-        expected = ddsim_device.submit_job(payload, ProgramFormat.QIR_BASE_MODULE, 64, custom1=1234567)
-        actual = ddsim_device.submit_job(payload, ProgramFormat.QIR_BASE_MODULE, 64, custom1=seed)
+        expected = ddsim_device.submit_job(payload, ProgramFormat.QIR_BASE_MODULE, 64, seed=0, custom3=1)
+        actual = ddsim_device.submit_job(payload, ProgramFormat.QIR_BASE_MODULE, 64, seed=0, custom3=packed_workers)
     elif submission == "compiled":
         compiled = compile_program(source, target=ddsim_device)
-        expected = submit_program(compiled, target=ddsim_device, num_shots=64, custom1=1234567)
-        actual = submit_program(compiled, target=ddsim_device, num_shots=64, custom1=seed)
+        expected = submit_program(compiled, target=ddsim_device, num_shots=64, seed=0, custom3=1)
+        actual = submit_program(compiled, target=ddsim_device, num_shots=64, seed=0, custom3=packed_workers)
     else:
-        expected = submit_program(source, target=ddsim_device, num_shots=64, custom1=1234567)
-        actual = submit_program(source, target=ddsim_device, num_shots=64, custom1=seed)
+        expected = submit_program(source, target=ddsim_device, num_shots=64, seed=0, custom3=1)
+        actual = submit_program(source, target=ddsim_device, num_shots=64, seed=0, custom3=packed_workers)
     expected.wait()
     actual.wait()
     assert actual.get_shots() == expected.get_shots()

@@ -19,6 +19,7 @@
 #include "qdmi/constants.h"
 
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/Error.h"
@@ -27,6 +28,7 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/Program.h"
 
 #include <algorithm>
 #include <array>
@@ -515,6 +517,22 @@ discoverFiles(const std::filesystem::path& cwd) {
        }) {
     if (auto error = appendFragments(files, directory)) {
       return error;
+    }
+  }
+
+  if (auto value = llvm::sys::Process::GetEnv("MQT_CORE_QDMI_MANIFEST_DIRS")) {
+    llvm::SmallVector<llvm::StringRef> directories;
+    llvm::StringRef(*value).split(directories, llvm::sys::EnvPathSeparator,
+                                  /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+    for (const auto directory : directories) {
+      auto path = pathFromString(directory);
+      if (!path) {
+        return path.takeError();
+      }
+      if (auto error =
+              appendFragments(files, resolvePath(std::move(*path), cwd))) {
+        return error;
+      }
     }
   }
 

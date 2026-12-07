@@ -18,8 +18,8 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Transforms/LegalizePayloadControlFlow.h"
-#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
@@ -66,6 +66,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/Casting.h"
 
 #include <algorithm>
@@ -2866,10 +2867,12 @@ collectSwitch(mlir::scf::IndexSwitchOp switchOp, ExportedCircuit& containing,
   return circuit;
 }
 
-static void validateCircuit(const ExportedCircuit& circuit,
-                            const VersionedTranslation& translation,
-                            bool allowsAssignment,
-                            llvm::StringSet<>& calledGates) {
+static void
+validateCircuit(const ExportedCircuit& circuit,
+                const VersionedTranslation& translation, bool allowsAssignment,
+                llvm::StringSet<>& calledGates,
+                const mlir::CompilerTarget* executableTarget = nullptr) {
+  using Kind = ExportedInstruction::Kind;
   for (const auto& instruction : circuit.instructions) {
     if (instruction.kind == ExportedInstruction::Kind::Gate &&
         !translation.supportsGate(instruction.gate)) {
@@ -2899,9 +2902,23 @@ static void validateCircuit(const ExportedCircuit& circuit,
       throw std::runtime_error(
           "Qiskit output requires target capability 'classical-assignment'");
     }
+    if (executableTarget != nullptr && (instruction.kind == Kind::Measure ||
+                                        instruction.kind == Kind::Reset)) {
+      const llvm::StringRef name =
+          instruction.kind == Kind::Measure ? "measure" : "reset";
+      const mlir::CompilerTarget::SiteId site = instruction.qubits.front();
+      if (!executableTarget->supportsOperation(name, 1, 0,
+                                               llvm::ArrayRef(site))) {
+        throw std::runtime_error(
+            ("target operation cannot be emitted as native Qiskit " + name +
+             " on qubit " + llvm::Twine(site))
+                .str());
+      }
+    }
     if (instruction.controlFlow) {
       for (const auto& block : instruction.controlFlow->blocks) {
-        validateCircuit(block, translation, allowsAssignment, calledGates);
+        validateCircuit(block, translation, allowsAssignment, calledGates,
+                        executableTarget);
       }
     }
   }
@@ -3069,10 +3086,6 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                   const TargetUse use) {
   auto moduleOp = program.module();
   auto function = mlir::mqt::getEntryPoint(moduleOp);
-  if (!function) {
-    throw std::runtime_error(
-        "QC to Qiskit export requires an mqt.entry_point function");
-  }
   std::optional<mlir::mqt::QubitLayout> layout;
   if (const auto attr = moduleOp->getAttr(mlir::mqt::kLayoutAttr)) {
     auto parsed = mlir::mqt::QubitLayout::fromAttr(
@@ -3146,7 +3159,12 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
     validateCircuit(definition.circuit, *translation, allowsAssignment,
                     calledGates);
   }
-  validateCircuit(circuit, *translation, allowsAssignment, calledGates);
+  const auto* executableTarget = use == TargetUse::QPY && target != nullptr &&
+                                         target->hasDeviceConstraints()
+                                     ? target
+                                     : nullptr;
+  validateCircuit(circuit, *translation, allowsAssignment, calledGates,
+                  executableTarget);
   for (auto external : moduleOp.getOps<mlir::func::FuncOp>()) {
     if (!external.isExternal() || !calledGates.contains(external.getName())) {
       continue;
@@ -3248,8 +3266,9 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
     throw nb::value_error(attached.error().str().c_str());
   }
   const auto& environment = attached.environment();
-  if (environment.dropsGlobalPhases()) {
-    mlir::mqt::dropGlobalPhases(program.module());
+  if (environment.dropsGlobalPhases() &&
+      failed(mlir::mqt::normalizeAndDropEntryPhase(program.module()))) {
+    throw std::runtime_error("failed to discard the global phase");
   }
   return exportCircuitImpl(std::move(program), &environment.target(),
                            &environment.payloadSpecification(), use);

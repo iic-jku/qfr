@@ -138,17 +138,6 @@ TEST(QCOToQCRegressionTest, RejectsUnsupportedDynamicTensorOwnership) {
              %rest, %q = qtensor.extract %tensor[%index] : tensor<?x!qco.qubit>
              qco.sink %q : !qco.qubit
              qtensor.dealloc %rest : tensor<?x!qco.qubit>)mlir",
-           R"mlir(%size = arith.constant 2 : index
-             %zero = arith.constant 0 : index
-             %one = arith.constant 1 : index
-             %tensor = qtensor.alloc(%size) : tensor<2x!qco.qubit>
-             %rest, %q = qtensor.extract %tensor[%zero] : tensor<2x!qco.qubit>
-             %next = scf.for %i = %zero to %one step %one
-                 iter_args(%incomplete = %rest) -> (tensor<2x!qco.qubit>) {
-               scf.yield %incomplete : tensor<2x!qco.qubit>
-             }
-             %full = qtensor.insert %q into %next[%zero] : tensor<2x!qco.qubit>
-             qtensor.dealloc %full : tensor<2x!qco.qubit>)mlir",
        }) {
     auto moduleOp = parseSourceString<ModuleOp>(
         std::string(
@@ -199,9 +188,24 @@ TEST(QCOToQCRegressionTest, RejectsBorrowedTensorConsumption) {
 
 TEST(QCOToQCRegressionTest, RejectsIncompleteOrReorderedBorrowedRegisters) {
   MLIRContext context;
-  context.loadDialect<qco::QCODialect, qtensor::QTensorDialect,
-                      arith::ArithDialect, func::FuncDialect>();
+  context
+      .loadDialect<qco::QCODialect, qtensor::QTensorDialect,
+                   arith::ArithDialect, func::FuncDialect, scf::SCFDialect>();
   for (const auto* source : {
+           R"mlir(module { func.func @loop() {
+             %size = arith.constant 2 : index
+             %zero = arith.constant 0 : index
+             %one = arith.constant 1 : index
+             %tensor = qtensor.alloc(%size) : tensor<2x!qco.qubit>
+             %rest, %q = qtensor.extract %tensor[%zero] : tensor<2x!qco.qubit>
+             %next = scf.for %i = %zero to %one step %one
+                 iter_args(%incomplete = %rest) -> (tensor<2x!qco.qubit>) {
+               scf.yield %incomplete : tensor<2x!qco.qubit>
+             }
+             %full = qtensor.insert %q into %next[%zero] : tensor<2x!qco.qubit>
+             qtensor.dealloc %full : tensor<2x!qco.qubit>
+             return
+           } })mlir",
            R"mlir(module {
              func.func private @missing(%reg: tensor<2x!qco.qubit>)
                  -> tensor<2x!qco.qubit> {
@@ -226,8 +230,7 @@ TEST(QCOToQCRegressionTest, RejectsIncompleteOrReorderedBorrowedRegisters) {
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ScopedDiagnosticHandler handler(&context,
                                     [](Diagnostic&) { return success(); });
-    EXPECT_EQ(failed(qco::verifyLinearity(*moduleOp)),
-              StringRef(source).contains("@reordered"));
+    EXPECT_TRUE(failed(qco::verifyLinearity(*moduleOp)));
     EXPECT_TRUE(failed(runQCOToQCConversion(*moduleOp)));
     EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
         moduleOp->getOperation(), original->getOperation(),

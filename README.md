@@ -92,7 +92,7 @@ device = open_ddsim_device(13)
 
 
 def run(benchmark: shor.Shor) -> dict[str, int]:
-    job = submit_program(benchmark.generate(), target=device, program_format=program_format, num_shots=64, custom1=17)
+    job = submit_program(benchmark.generate(), target=device, program_format=program_format, num_shots=64, seed=17)
     job.wait()
     return job.get_counts()
 

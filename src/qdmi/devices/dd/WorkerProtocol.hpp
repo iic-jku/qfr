@@ -27,7 +27,7 @@ struct WorkerRequest {
   /// Borrows the job's payload or the decoded frame until execution returns.
   llvm::StringRef program;
   uint64_t shots = 0;
-  std::optional<uint64_t> seed;
+  std::optional<uint32_t> seed;
   bool captureOutput = false;
   uint64_t maxWorkers = 1;
   bool automaticWorkers = true;

@@ -117,6 +117,7 @@ add_mlir_library(
   PARTIAL_SOURCES_INTENDED
   Pipeline.cpp
   ResonatorRouting.cpp
+  ResonatorScheduler.cpp
   TerminalReadout.cpp
   TargetCompilation.cpp
   ADDITIONAL_HEADER_DIRS

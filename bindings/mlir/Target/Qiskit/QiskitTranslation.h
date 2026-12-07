@@ -173,6 +173,13 @@ public:
     return std::get_if<Number>(&storage_);
   }
 
+  [[nodiscard]] std::optional<double> numericValue() const {
+    if (const auto* number = getNumber()) {
+      return number->value;
+    }
+    return std::nullopt;
+  }
+
   [[nodiscard]] const Symbol* getSymbol() const {
     return std::get_if<Symbol>(&storage_);
   }

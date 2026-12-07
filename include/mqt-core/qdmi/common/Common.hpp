@@ -40,7 +40,7 @@
 namespace qdmi {
 /// Custom scalars use their native C++ representation.
 ///
-/// Byte spans borrow an exact, nonempty payload until the synchronous
+/// Byte spans borrow an exact, nonempty payload until the preparation or
 /// submission call returns.
 using CustomJobParameter =
     std::variant<std::string, bool, int, double, std::span<const std::byte>>;
@@ -49,6 +49,8 @@ using CustomJobParameter =
 struct JobParameters {
   /// The number of shots, or the device default if empty.
   std::optional<size_t> shots;
+  /// Base seed for reproducible simulator execution.
+  std::optional<uint32_t> seed;
   /// The values of the custom job parameters `CUSTOM1` to `CUSTOM5`.
   std::array<std::optional<CustomJobParameter>, 5> custom{};
 };
@@ -463,6 +465,8 @@ constexpr auto toString(const QDMI_Operation_Property prop) -> const char* {
     return "SITES";
   case QDMI_OPERATION_PROPERTY_MEANSHUTTLINGSPEED:
     return "MEAN SHUTTLING SPEED";
+  case QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN:
+    return "PARAMETER DOMAIN";
   case QDMI_OPERATION_PROPERTY_MAX:
     return "MAX";
   case QDMI_OPERATION_PROPERTY_CUSTOM1:

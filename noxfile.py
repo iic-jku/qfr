@@ -8,7 +8,10 @@
 # Licensed under the MIT License
 
 # /// script
-# dependencies = ["nox"]
+# dependencies = [
+#   "nox>=2026.10.20",
+#   "mqt-nox~=1.0.2",
+# ]
 # ///
 
 """Nox sessions."""
@@ -16,51 +19,29 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import os
 import re
 import shutil
-import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+import mqt.nox
+import mqt.nox.utils
 import nox
 
-if TYPE_CHECKING:
-    from collections.abc import Generator, Sequence
-
-
-nox.needs_version = ">=2025.10.16"
+nox.needs_version = ">=2026.10.20"
 nox.options.default_venv_backend = "uv"
 # uv copies files into environments on macOS, and macOS validates every new native library on its
 # first load. Hard links let later session environments reuse files that were already validated.
 # Linux and Windows already use hard links by default.
 os.environ.setdefault("UV_LINK_MODE", "hardlink")
 
-if os.environ.get("CI", None):
-    nox.options.error_on_missing_interpreters = True
-
 PYTHON_ALL_VERSIONS = ["3.11", "3.12", "3.13", "3.14", "3.15"]
-
-
-@contextlib.contextmanager
-def preserve_lockfile() -> Generator[None]:
-    """Preserve the lockfile by moving it to a temporary directory."""
-    with tempfile.TemporaryDirectory() as temp_dir_name:
-        shutil.move("uv.lock", f"{temp_dir_name}/uv.lock")
-        try:
-            yield
-        finally:
-            shutil.move(f"{temp_dir_name}/uv.lock", "uv.lock")
 
 
 @nox.session(reuse_venv=True, default=True)
 def lint(session: nox.Session) -> None:
     """Run the linter."""
-    if shutil.which("prek") is None:
-        session.install("prek")
-
-    session.run("prek", "run", "--all-files", *session.posargs, external=True)
+    mqt.nox.lint(session)
 
 
 @nox.session(name="cpp-lint", reuse_venv=True, venv_backend="uv")
@@ -136,164 +117,80 @@ def cpp_lint(session: nox.Session) -> None:
         session.error(f"cpp-linter reported {result[1]} finding(s)")
 
 
-def _run_tests(
-    session: nox.Session,
-    *,
-    install_args: Sequence[str] = (),
-    groups: Sequence[str] = (),
-    uv_run_args: Sequence[str] = (),
-    pytest_run_args: Sequence[str] = (),
-) -> None:
-    env = {"UV_PROJECT_ENVIRONMENT": session.virtualenv.location}
-    if shutil.which("cmake") is None:
-        session.install("cmake")
-    if shutil.which("ninja") is None:
-        session.install("ninja")
-
-    # install build and test dependencies on top of the existing environment
-    session.run(
-        "uv",
-        "sync",
-        "--inexact",
-        "--only-group",
-        "build",
-        "--only-group",
-        "test",
-        *install_args,
-        env=env,
-    )
-    session.run(
-        "uv",
-        "sync",
-        "--inexact",
-        "--no-dev",  # do not auto-install dev dependencies
-        "--no-build-isolation-package",
-        "mqt-core",  # build the project without isolation
-        *(arg for group in groups for arg in ("--group", group)),
-        *install_args,
-        env=env,
-    )
-    session.run(
-        "uv",
-        "run",
-        "--no-sync",  # do not sync as everything is already installed
-        *uv_run_args,
-        "pytest",
-        *pytest_run_args,
-        *session.posargs,
-        "--cov-config=pyproject.toml",
-        env=env,
-    )
-
-
 @nox.session(python=PYTHON_ALL_VERSIONS, reuse_venv=True, default=True)
 def tests(session: nox.Session) -> None:
     """Run the test suite."""
-    _run_tests(session)
-
-
-@nox.session(name="catalyst", python="3.14", reuse_venv=True)
-def catalyst(session: nox.Session) -> None:
-    """Run the optional Catalyst integration suite."""
-    _run_tests(session, groups=["catalyst"], pytest_run_args=["-n0", "test/python/plugins/qdmi_pennylane"])
-
-
-@nox.session(name="catalyst-dev", python="3.14", reuse_venv=True)
-def catalyst_dev(session: nox.Session) -> None:
-    """Test current Catalyst with its required PennyLane development wheel.
-
-    Set CATALYST_WHEEL to an official wheel artifact on platforms without
-    TestPyPI nightly wheels, such as Linux aarch64.
-    """
-    _run_tests(
-        session,
-        uv_run_args=[
-            "--prerelease=allow",
-            "--with",
-            os.environ.get("CATALYST_WHEEL", "pennylane-catalyst>=0.16.0.dev0"),
-            "--index=https://test.pypi.org/simple",
-            # TestPyPI also contains stale releases of dependencies such as xdsl.
-            "--index-strategy=unsafe-best-match",
-        ],
-        pytest_run_args=["-n0", "test/python/plugins/qdmi_pennylane"],
-    )
+    mqt.nox.tests(session, build_isolation=False)
 
 
 @nox.session(python=PYTHON_ALL_VERSIONS, reuse_venv=True, venv_backend="uv", default=True)
 def minimums(session: nox.Session) -> None:
     """Test the minimum versions of dependencies."""
-    with preserve_lockfile():
-        _run_tests(
-            session,
-            install_args=["--resolution=lowest-direct"],
-            pytest_run_args=["-Wdefault"],
-        )
-        env = {"UV_PROJECT_ENVIRONMENT": session.virtualenv.location}
-        session.run("uv", "tree", "--frozen", env=env)
+    mqt.nox.minimums(session, build_isolation=False)
+
+
+@nox.session(name="catalyst", python="3.14", reuse_venv=True)
+def catalyst(session: nox.Session) -> None:
+    """Run the Catalyst integration tests."""
+    mqt.nox.tests(
+        session,
+        build_isolation=False,
+        install_args=["--group", "catalyst"],
+        pytest_args=["-n0", "test/python/plugins/qdmi_pennylane"],
+    )
+
+
+@nox.session(reuse_venv=True, venv_backend="uv", python=PYTHON_ALL_VERSIONS)
+def qiskit(session: nox.Session) -> None:
+    """Test against Qiskit's main branch."""
+    mqt.nox.qiskit(session, build_isolation=False)
+
+
+@nox.session(name="catalyst-dev", python="3.14", reuse_venv=True)
+def catalyst_dev(session: nox.Session) -> None:
+    """Run the Catalyst integration tests with development builds of Catalyst and PennyLane.
+
+    Set CATALYST_WHEEL to an official wheel artifact on platforms without
+    TestPyPI nightly wheels, such as Linux aarch64.
+    """
+    mqt.nox.utils.install(session, build_isolation=False, groups=["test"])
+    session.run(
+        "uv",
+        "run",
+        "--no-sync",
+        "--prerelease=allow",
+        "--with",
+        os.environ.get("CATALYST_WHEEL", "pennylane-catalyst>=0.16.0.dev0"),
+        "--index=https://test.pypi.org/simple",
+        # TestPyPI also contains stale releases of dependencies such as xdsl.
+        "--index-strategy=unsafe-best-match",
+        "pytest",
+        "-n0",
+        "test/python/plugins/qdmi_pennylane",
+        *session.posargs,
+        "--cov-config=pyproject.toml",
+    )
 
 
 @nox.session(name="qiskit-compat", python="3.11", reuse_venv=True, venv_backend="uv")
 @nox.parametrize("qiskit_minor", ["2.5"])
 def qiskit_compat(session: nox.Session, qiskit_minor: str) -> None:
     """Test compiler integration against older supported Qiskit minors."""
-    _run_tests(
-        session,
-        uv_run_args=["--with", f"qiskit~={qiskit_minor}.0"],
-        pytest_run_args=[
-            "test/python/test_mlir_qiskit_translation.py",
-            "test/python/test_mlir_qiskit_target.py",
-            "test/python/test_mlir_parameter_binding.py",
-            "test/python/test_mlir_loops.py",
-            "test/python/test_mlir_integer_interchange.py",
-        ],
-    )
-
-
-@nox.session(reuse_venv=True, venv_backend="uv", python=PYTHON_ALL_VERSIONS)
-def qiskit(session: nox.Session) -> None:
-    """Test shipping C API adapters against Qiskit main."""
-    env = {"UV_PROJECT_ENVIRONMENT": session.virtualenv.location}
-    if shutil.which("cmake") is None:
-        session.install("cmake")
-    if shutil.which("ninja") is None:
-        session.install("ninja")
-    session.run(
-        "uv",
-        "sync",
-        "--locked",
-        "--inexact",
-        "--only-group",
-        "build",
-        "--only-group",
-        "test",
-        env=env,
-    )
-    session.run(
-        "uv",
-        "sync",
-        "--locked",
-        "--inexact",
-        "--no-dev",
-        "--no-build-isolation-package",
-        "mqt-core",
-        env=env,
-    )
-    session.run(
-        "uv",
-        "pip",
-        "install",
-        "--reinstall",
-        "qiskit @ git+https://github.com/Qiskit/qiskit.git",
-        env=env,
-    )
+    mqt.nox.utils.install(session, build_isolation=False, groups=["test"])
     session.run(
         "uv",
         "run",
         "--no-sync",
+        "--with",
+        f"qiskit~={qiskit_minor}.0",
         "pytest",
+        "test/python/test_mlir_qiskit_translation.py",
+        "test/python/test_mlir_qiskit_target.py",
+        "test/python/test_mlir_parameter_binding.py",
+        "test/python/test_mlir_loops.py",
+        "test/python/test_mlir_integer_interchange.py",
         *session.posargs,
         "--cov-config=pyproject.toml",
-        env=env,
     )
 
 
@@ -324,14 +221,11 @@ def docs(session: nox.Session) -> None:
 
     env = {
         "UV_PROJECT_ENVIRONMENT": session.virtualenv.location,
-        "SKBUILD_CMAKE_BUILD_TYPE": "MinSizeRel",
         "MQT_CORE_QDMI_CONFIG_FILE": str(registry.resolve()),
         "MQT_CORE_QDMI_CONFIG_JSON": registry.read_text(encoding="utf-8"),
         # Let scikit-build-core generate the MLIR reference pages while it
         # builds the extension used to execute the documentation examples.
-        # The docs exercise only the DDSIM provider. The common Python package
-        # configuration enables unity builds.
-        "SKBUILD_CMAKE_ARGS": "-DBUILD_MQT_CORE_DOCUMENTATION=ON;-DBUILD_MQT_CORE_QDMI_SC_DEVICE=OFF",
+        "SKBUILD_CMAKE_ARGS": "-DBUILD_MQT_CORE_DOCUMENTATION=ON",
     }
 
     session.run(
@@ -373,68 +267,11 @@ def docs(session: nox.Session) -> None:
 @nox.session(reuse_venv=True, venv_backend="uv")
 def stubs(session: nox.Session) -> None:
     """Generate type stubs for Python bindings using nanobind."""
-    env = {
-        "UV_PROJECT_ENVIRONMENT": session.virtualenv.location,
-        # Stub generation only imports the extension modules, so this build
-        # favors compilation speed over optimized code. The settings match the
-        # documentation build, which lets both sessions share a build tree.
-        "SKBUILD_CMAKE_BUILD_TYPE": "MinSizeRel",
-        "SKBUILD_CMAKE_ARGS": "-DBUILD_MQT_CORE_QDMI_SC_DEVICE=OFF",
-    }
-
-    session.run("uv", "sync", "--inexact", "--only-group", "build", env=env)
-    session.run(
-        "uv",
-        "sync",
-        "--no-dev",
-        "--group",
-        "build",
-        "--no-build-isolation-package",
-        "mqt-core",  # build the project without isolation
-        env=env,
+    mqt.nox.stubs(
+        session,
+        modules=["mqt.core._core", "mqt.core.bench", "mqt.core.dd", "mqt.core.qdmi", "mqt.core.mlir"],
+        stubgen_args=["--pattern-file", "bindings/patterns.txt"],
     )
-
-    package_root = Path(__file__).parent / "python" / "mqt" / "core"
-
-    session.run(
-        "python",
-        "-m",
-        "nanobind.stubgen",
-        "--recursive",
-        "--include-private",
-        "--output-dir",
-        str(package_root),
-        "--module",
-        "mqt.core._core",
-        "--module",
-        "mqt.core.bench",
-        "--module",
-        "mqt.core.dd",
-        "--module",
-        "mqt.core.qdmi",
-        "--module",
-        "mqt.core.mlir",
-        "--pattern-file",
-        "bindings/patterns.txt",
-    )
-
-    pyi_files = list(package_root.glob("**/*.pyi"))
-
-    if not pyi_files:
-        session.warn("No .pyi files found")
-        return
-
-    if shutil.which("prek") is None:
-        session.install("prek")
-
-    # Allow both 0 (no issues) and 1 as success codes for fixing up stubs
-    success_codes = [0, 1]
-    session.run("prek", "run", "license-tools", "--files", *pyi_files, external=True, success_codes=success_codes)
-    session.run("prek", "run", "ruff-check", "--files", *pyi_files, external=True, success_codes=success_codes)
-    session.run("prek", "run", "ruff-format", "--files", *pyi_files, external=True, success_codes=success_codes)
-
-    # Run ruff-check again to ensure everything is clean
-    session.run("prek", "run", "ruff-check", "--files", *pyi_files, external=True)
 
 
 if __name__ == "__main__":

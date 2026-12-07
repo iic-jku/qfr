@@ -12,18 +12,26 @@
 
 #include "qdmi/Parameters.hpp"
 
+#include "Array.hpp"
 #include "QDMIContext.h"
+#include "QDMIReadout.h"
 #include "Result.hpp"
 
+#include "nanobind/stl/map.h"
 #include "nanobind/stl/optional.h"
 #include "nanobind/stl/shared_ptr.h"
+#include "nanobind/stl/string.h"
+#include "nanobind/stl/string_view.h"
 #include "nanobind/stl/variant.h"
 #include "nanobind/stl/vector.h"
 
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <cstdint>
+#include <map>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -34,6 +42,42 @@ void registerQDMIRuntime(nb::module_& module) {
   using namespace nb::literals;
   auto runtimeModule =
       module.def_submodule("_qdmi", "Shared native QDMI execution support.");
+  nb::class_<runtime::Readout>(
+      runtimeModule, "Readout",
+      "Logical outcomes of a completed QDMI job, with bit zero on the left.")
+      .def(nb::new_([](const qdmi::Job& job, size_t width, size_t shots,
+                       size_t programIndex,
+                       const std::optional<mlir::ResultLayout>& layout) {
+             const nb::gil_scoped_release release;
+             return runtime::readout(job, width, shots, programIndex, layout,
+                                     false);
+           }),
+           "job"_a, "result_width"_a, "shots"_a, "program_index"_a = 0,
+           "result_layout"_a = nb::none())
+      .def(
+          "counts",
+          [](const runtime::Readout& result) {
+            return std::map<std::string_view, size_t>(result.outcomes.begin(),
+                                                      result.outcomes.end());
+          },
+          nb::call_guard<nb::gil_scoped_release>(),
+          "Return counts for all output bits.")
+      .def(
+          "counts",
+          [](const runtime::Readout& result, const std::vector<size_t>& bits) {
+            const nb::gil_scoped_release release;
+            return runtime::marginalCounts(result, bits);
+          },
+          "bits"_a, "Return counts in the requested bit order.")
+      .def(
+          "probabilities",
+          [](const runtime::Readout& result, const std::vector<size_t>& bits) {
+            return ownedArray([&] {
+              const nb::gil_scoped_release release;
+              return runtime::marginalProbabilities(result, bits);
+            }());
+          },
+          "bits"_a, "Return probabilities in the requested bit order.");
   nb::class_<runtime::Context>(runtimeModule, "Context",
                                "Retain a QDMI device and target snapshot.")
       .def(nb::new_([](qdmi::Device device) {
@@ -84,19 +128,19 @@ destinations indexed by format.
           "try_submit",
           [](const runtime::Context& context,
              const std::vector<const mlir::CompiledProgram*>& programs,
-             size_t shots,
+             size_t shots, std::optional<uint32_t> seed,
              const std::optional<PythonCustomJobParameter>& custom1,
              const std::optional<PythonCustomJobParameter>& custom2,
              const std::optional<PythonCustomJobParameter>& custom3,
              const std::optional<PythonCustomJobParameter>& custom4,
              const std::optional<PythonCustomJobParameter>& custom5,
              const mlir::TargetEnvironment* destination) {
-            const auto parameters = toJobParameters(shots, custom1, custom2,
-                                                    custom3, custom4, custom5);
+            const auto parameters = toJobParameters(
+                shots, seed, custom1, custom2, custom3, custom4, custom5);
             const nb::gil_scoped_release release;
             return unwrap(context.trySubmit(programs, parameters, destination));
           },
-          "programs"_a, "num_shots"_a, nb::kw_only(),
+          "programs"_a, "num_shots"_a, nb::kw_only(), "seed"_a = nb::none(),
           "custom1"_a.noconvert() = nb::none(),
           "custom2"_a.noconvert() = nb::none(),
           "custom3"_a.noconvert() = nb::none(),
@@ -107,6 +151,7 @@ destinations indexed by format.
 Args:
     programs: Programs with one payload format.
     num_shots: Nonnegative shot count applied to every program.
+    seed: Optional base seed for the program group.
     custom1: First provider-specific job parameter.
     custom2: Second provider-specific job parameter.
     custom3: Third provider-specific job parameter.
@@ -117,19 +162,19 @@ Args:
       .def(
           "supports",
           [](const runtime::Context& context, const QDMI_Program_Format format,
-             const size_t count, size_t shots,
+             const size_t count, size_t shots, std::optional<uint32_t> seed,
              const std::optional<PythonCustomJobParameter>& custom1,
              const std::optional<PythonCustomJobParameter>& custom2,
              const std::optional<PythonCustomJobParameter>& custom3,
              const std::optional<PythonCustomJobParameter>& custom4,
              const std::optional<PythonCustomJobParameter>& custom5) {
-            const auto parameters = toJobParameters(shots, custom1, custom2,
-                                                    custom3, custom4, custom5);
+            const auto parameters = toJobParameters(
+                shots, seed, custom1, custom2, custom3, custom4, custom5);
             const nb::gil_scoped_release release;
             return unwrap(context.supports(format, count, parameters));
           },
           "program_format"_a, "count"_a, "num_shots"_a, nb::kw_only(),
-          "custom1"_a.noconvert() = nb::none(),
+          "seed"_a = nb::none(), "custom1"_a.noconvert() = nb::none(),
           "custom2"_a.noconvert() = nb::none(),
           "custom3"_a.noconvert() = nb::none(),
           "custom4"_a.noconvert() = nb::none(),
@@ -140,6 +185,7 @@ Args:
     program_format: Payload format of every program.
     count: Positive number of programs in the job.
     num_shots: Nonnegative shot count applied to every program.
+    seed: Optional base seed for the program group.
     custom1: First provider-specific job parameter.
     custom2: Second provider-specific job parameter.
     custom3: Third provider-specific job parameter.

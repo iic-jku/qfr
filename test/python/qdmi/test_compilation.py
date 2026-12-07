@@ -66,7 +66,7 @@ def test_runtime_controlled_fractional_power(ddsim_device: Device, program_forma
       output bit[2] result;
       result = measure q;
     """
-    job = submit_program(source, target=ddsim_device, program_format=program_format, num_shots=16, custom1=17)
+    job = submit_program(source, target=ddsim_device, program_format=program_format, num_shots=16, seed=17)
     assert job.wait()
     assert job.get_counts() == {"11": 16}
 
@@ -87,7 +87,7 @@ def test_computed_classical_outputs(ddsim_device: Device, program_format: Progra
     """
     capture = program_format == ProgramFormat.QIR_ADAPTIVE_MODULE
     job = submit_program(
-        source, target=ddsim_device, program_format=program_format, num_shots=4, custom1=17, custom2=capture
+        source, target=ddsim_device, program_format=program_format, num_shots=4, seed=17, custom2=capture
     )
     assert job.wait()
     assert job.get_counts() == {"01001": 4}
@@ -263,7 +263,7 @@ def test_runtime_indices_and_integer_powers(ddsim_device: Device, program_format
       output bit result;
       result = measure q;
     """
-    job = submit_program(source, target=ddsim_device, program_format=program_format, num_shots=16, custom1=17)
+    job = submit_program(source, target=ddsim_device, program_format=program_format, num_shots=16, seed=17)
     job.wait()
     assert job.get_counts() == {"1": 16}
 
@@ -297,7 +297,7 @@ def test_indexed_openqasm_device_execution(ddsim_device: Device) -> None:
     compiled = compile_program(source, target=ddsim_device, output=OutputFormat.OPENQASM3)
     assert "for int " not in compiled.source
     assert "switch (" not in compiled.source
-    job = ddsim_device.submit_job(compiled.source, ProgramFormat.QASM3, num_shots=32, custom1=17)
+    job = ddsim_device.submit_job(compiled.source, ProgramFormat.QASM3, num_shots=32, seed=17)
     job.wait()
     assert job.get_counts() == {"11": 32}
 
@@ -314,7 +314,7 @@ def test_shor_device_execution(
 
     def run(benchmark: shor.Shor) -> dict[str, int]:
         job = submit_program(
-            benchmark.generate(), target=ddsim_device, program_format=program_format, num_shots=shots, custom1=17
+            benchmark.generate(), target=ddsim_device, program_format=program_format, num_shots=shots, seed=17
         )
         job.wait()
         counts = job.get_counts()
@@ -350,7 +350,7 @@ def test_qpe_device_execution(ddsim_device: Device, method: qpe.Method, program_
     """Recover QPE's exact phase through mapped OpenQASM and QIR execution."""
     benchmark = qpe.QPE(qpe.Options(precision=8, phase=Fraction(3, 8), method=method))
     job = submit_program(
-        benchmark.generate(), target=ddsim_device, program_format=program_format, num_shots=32, custom1=17
+        benchmark.generate(), target=ddsim_device, program_format=program_format, num_shots=32, seed=17
     )
     job.wait()
     counts = job.get_counts()
@@ -392,7 +392,7 @@ def test_result_bit_order(ddsim_device: Device, program_format: ProgramFormat) -
 def test_repeat_until_success_device_execution(ddsim_device: Device) -> None:
     """Preserve phase-sensitive RUS results through target placement and QIR."""
     benchmark = repeat_until_success.RepeatUntilSuccess()
-    job = submit_program(benchmark.generate(), target=ddsim_device, num_shots=4096, custom1=17)
+    job = submit_program(benchmark.generate(), target=ddsim_device, num_shots=4096, seed=17)
     job.wait()
     assert benchmark.evaluate(job.get_counts()).total_variation_distance < 0.02
 
@@ -405,9 +405,9 @@ def test_submission_forms() -> None:
     assert isinstance(program, CompiledProgram)
     assert program.program_format == ProgramFormat.QASM3
     jobs = (
-        submit_program(program, target=device, custom1=7),
-        submit_program(BELL, target=device, custom1=7),
-        submit_program(BELL, target="mqt.ddsim.default", custom1=7),
+        submit_program(program, target=device, seed=7),
+        submit_program(BELL, target=device, seed=7),
+        submit_program(BELL, target="mqt.ddsim.default", seed=7),
     )
     del device
     for job in jobs:
@@ -511,7 +511,7 @@ def test_payload_forward_branching(ddsim_device: Device, program_format: Program
 @pytest.mark.parametrize("program_format", [ProgramFormat.QASM3, ProgramFormat.QIR_BASE_MODULE])
 def test_compiled_terminal_sampling_retains_state(ddsim_device: Device, program_format: ProgramFormat) -> None:
     """Eligible compiled payloads expose all lazy results without changing shots."""
-    job = submit_program(BELL, target=ddsim_device, num_shots=64, program_format=program_format, custom1=7)
+    job = submit_program(BELL, target=ddsim_device, num_shots=64, program_format=program_format, seed=7)
     job.wait()
     shots = job.get_shots()
     for _ in range(2):
@@ -607,7 +607,7 @@ def test_qir_results(ddsim_device: Device, program_format: ProgramFormat, *, cap
     """QIR sampling exposes counts, shots, captured records, and eligible retained states."""
     source = 'OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; h q[0]; bit[2] c = measure q;'
     job = submit_program(
-        source, target=ddsim_device, program_format=program_format, num_shots=8, custom1=7, custom2=capture
+        source, target=ddsim_device, program_format=program_format, num_shots=8, seed=7, custom2=capture
     )
     assert job.wait()
     shots = job.get_shots()

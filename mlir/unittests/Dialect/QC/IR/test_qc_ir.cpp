@@ -32,6 +32,8 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/Block.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
@@ -419,29 +421,80 @@ TEST_F(QCTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
       "Cannot mix dynamic and static qubit allocation modes");
 }
 
-TEST_F(QCTest, BuilderRejectsDynamicAllocationOutsideEntryBlock) {
-  EXPECT_DEATH(
-      {
-        QCProgramBuilder builder(context.get());
-        builder.initialize();
-        builder.createFunction("dynamic_helper", {}, [&](ValueRange) {
-          builder.allocQubit();
-          return SmallVector<Value>{};
-        });
-      },
-      "Dynamic qubit allocation requires the entry block");
+TEST_F(QCTest, BuilderReleasesHelperFunctionAllocations) {
+  QCProgramBuilder builder(context.get());
+  builder.initialize();
+  auto helper = builder.createFunction("scratch", {}, [&](ValueRange) {
+    builder.h(builder.allocQubit());
+    builder.allocQubitRegister(2);
+    return SmallVector<Value>{};
+  });
+  builder.call(helper, {});
+  auto moduleOp = builder.finalize();
+  ASSERT_TRUE(moduleOp);
+  // Verification proves every helper allocation is released in its block.
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
+}
 
-  EXPECT_DEATH(
-      {
-        QCProgramBuilder builder(context.get());
-        builder.initialize();
-        builder.createFunction("dynamic_helper", {}, [&](ValueRange) {
-          builder.allocQubitRegister(1);
-          return SmallVector<Value>{};
-        });
-      },
-      "Dynamic qubit allocation requires the entry block");
+TEST_F(QCTest, BuilderCanForwardFreshQubitsInDynamicPrograms) {
+  QCProgramBuilder builder(context.get());
+  builder.initialize();
+  builder.allocQubit();
+  OpBuilder declarations(builder.getInsertionBlock()->getParentOp());
+  auto fresh = func::FuncOp::create(
+      declarations, builder.getLoc(), "fresh",
+      declarations.getFunctionType({}, {QubitType::get(context.get())}));
+  fresh.setPrivate();
+  auto wrapper = builder.createFunction(
+      "forward", {}, [&](ValueRange) { return builder.call(fresh, {}); });
+  builder.h(builder.call(wrapper, {}).front());
+  auto moduleOp = builder.finalize();
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
+}
 
+TEST_F(QCTest, BuilderRejectsReturningLocalAllocations) {
+  enum class Resource : uint8_t { Qubit, Register, RegisterElement };
+  for (auto resource :
+       {Resource::Qubit, Resource::Register, Resource::RegisterElement}) {
+    EXPECT_DEATH(
+        {
+          QCProgramBuilder builder(context.get());
+          builder.initialize();
+          builder.createFunction("escape", {}, [&](ValueRange) {
+            if (resource == Resource::Qubit) {
+              return SmallVector<Value>{builder.allocQubit()};
+            }
+            auto reg = builder.allocQubitRegister(1);
+            return SmallVector<Value>{resource == Resource::Register ? reg.value
+                                                                     : reg[0]};
+          });
+        },
+        "QC functions must not return released qubits");
+  }
+}
+
+TEST_F(QCTest, VerificationRejectsAllocationInUnitaryFunction) {
+  QCProgramBuilder builder(context.get());
+  builder.initialize();
+  builder.createUnitaryFunction("unitary_helper",
+                                {builder.getType<QubitType>()},
+                                [&](ValueRange) { builder.allocQubit(); });
+  auto moduleOp = builder.finalize();
+  ASSERT_TRUE(moduleOp);
+  bool rejectedUnitaryBody = false;
+  ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
+    rejectedUnitaryBody |=
+        StringRef(diagnostic.str())
+            .contains(
+                "unitary QC function body contains an unsupported operation");
+    return success();
+  });
+  EXPECT_TRUE(failed(verify(*moduleOp)));
+  EXPECT_TRUE(rejectedUnitaryBody);
+}
+
+TEST_F(QCTest, BuilderRejectsDynamicAllocationOutsideFunctionEntryBlocks) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
@@ -845,10 +898,9 @@ TEST_F(QCTest, UnitaryVerifierRejectsInvalidFunctionAndCallContracts) {
   EXPECT_TRUE(failed(call.verifySymbolUses(symbols)));
 }
 
-TEST_F(QCTest, CleanupPrunesUnitaryFunctionsAndSignatures) {
+TEST_F(QCTest, CleanupPrunesUnreachableUnitaryFunctions) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func private @used(%theta: f64, %unusedTheta: f64,
-                            %q: !qc.qubit, %unusedQubit: !qc.qubit)
+    func.func private @used(%theta: f64, %q: !qc.qubit)
         attributes {mqt.unitary} {
       qc.rz(%theta) %q : !qc.qubit
       return
@@ -863,17 +915,13 @@ TEST_F(QCTest, CleanupPrunesUnitaryFunctionsAndSignatures) {
     }
     func.func @main() attributes {mqt.entry_point} {
       %theta = arith.constant 1.0 : f64
-      %unusedTheta = arith.constant 2.0 : f64
       %q = qc.alloc : !qc.qubit
-      %unusedQubit = qc.alloc : !qc.qubit
       %false = arith.constant false
       scf.if %false {
         qc.call @conditional(%q) : !qc.qubit
       }
-      qc.call @used(%theta, %unusedTheta, %q, %unusedQubit)
-          : f64, f64, !qc.qubit, !qc.qubit
+      qc.call @used(%theta, %q) : f64, !qc.qubit
       qc.dealloc %q : !qc.qubit
-      qc.dealloc %unusedQubit : !qc.qubit
       return
     }
   })mlir",
@@ -882,15 +930,14 @@ TEST_F(QCTest, CleanupPrunesUnitaryFunctionsAndSignatures) {
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCCleanupPipeline(*moduleOp)));
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
-  auto used = moduleOp->lookupSymbol<func::FuncOp>("used");
-  ASSERT_TRUE(used);
-  EXPECT_EQ(used.getNumArguments(), 2);
-  auto call =
-      *mlir::mqt::getEntryPoint(*moduleOp).getBody().getOps<CallOp>().begin();
-  EXPECT_EQ(call.getNumOperands(), 2);
+  auto entry = mlir::mqt::getEntryPoint(*moduleOp);
+  ASSERT_TRUE(entry);
+  auto calls = entry.getBody().getOps<CallOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(calls));
+  auto call = *calls.begin();
+  EXPECT_EQ(call.getCallee(), "used");
   EXPECT_FALSE(moduleOp->lookupSymbol<func::FuncOp>("unused"));
   EXPECT_FALSE(moduleOp->lookupSymbol<func::FuncOp>("conditional"));
-  EXPECT_TRUE(mlir::mqt::getEntryPoint(*moduleOp));
 }
 
 TEST_F(QCTest, DirectSingleQubitPowBuilder) {

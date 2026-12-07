@@ -34,7 +34,6 @@
 
 #include <cassert>
 #include <cstddef>
-#include <cstdint>
 #include <optional>
 
 using namespace mlir;

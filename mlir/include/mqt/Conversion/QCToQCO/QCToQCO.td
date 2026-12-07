@@ -13,10 +13,11 @@ def QCToQCO : Pass<"qc-to-qco", "mlir::ModuleOp"> {
 
   let description = [{
     Convert QC references to linear QCO values and thread their current state
-    through gates, functions and structured control flow. A program allocates
-    qubits in the entry block of its `mqt.entry_point` function. Helpers can group existing
-    qubits in local reference buffers. Nested regions can use qubits through
-    supported SCF operations. Control flow with block successors is unsupported.
+    through gates, functions and structured control flow. Helpers and SCF
+    regions can allocate scratch qubits and registers and release them in the
+    same block. Allocations in the program entry block can live until the
+    program ends. Reference buffers that group existing qubits must be in a
+    function's entry block. Control flow with block successors is unsupported.
 
     Private helpers may borrow fixed-size rank-one qubit memrefs with identity
     layout and default memory space. These become qubit tensors. Each updated

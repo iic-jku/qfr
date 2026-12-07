@@ -223,18 +223,6 @@ createRoutingTarget(ModuleOp moduleOp, const CompilerTarget& physical) {
   return *routing;
 }
 
-llvm::Expected<TargetEnvironment>
-createTargetCompilationEnvironment(ModuleOp moduleOp,
-                                   const TargetEnvironment& environment) {
-  auto routing = createRoutingTarget(moduleOp, environment.target());
-  if (!routing) {
-    return routing.takeError();
-  }
-  return *routing
-             ? TargetEnvironment(**routing, environment.payloadSpecification())
-             : environment;
-}
-
 // Keep the physical target and payload on the module while passes route.
 static llvm::Expected<TargetEnvironment>
 attachRoutingTarget(ModuleOp moduleOp, const TargetEnvironment& physical,
@@ -330,7 +318,7 @@ static void populateTargetPreparationCleanup(OpPassManager& pm) {
   // The module cleanup owns canonicalization and dead symbols.
   pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
   // Defer tensor shrinking until decomposition and placement.
-  populateQCOCleanupPipeline(pm, /*removeUnusedValues=*/false);
+  populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
 }
 
 namespace {
@@ -366,7 +354,7 @@ protected:
       signalPassFailure();
       return;
     }
-    if (failed(mqt::verifyQuantumAllocations(getOperation()))) {
+    if (failed(mqt::verifyEntryBlockQuantumAllocations(getOperation()))) {
       signalPassFailure();
       return;
     }
@@ -453,9 +441,7 @@ protected:
     }
     if (failed(verifyInputLayout(getOperation()))) {
       signalPassFailure();
-      return;
     }
-    markAnalysesPreserved<TargetEnvironmentAnalysis>();
   }
 
 private:
@@ -611,7 +597,7 @@ static void populateTargetCompilationPipeline(
   pm.addPass(qco::createUnrollLoopsForPayload());
   pm.addPass(createSCCPPass());
   // Unrolling exposes static register indices and tensor slots.
-  populateQCOCleanupPipeline(pm, /*removeUnusedValues=*/false);
+  populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
   pm.addPass(qco::createLegalizeControlFlow());
   populateDecompositionAndPlacement(pm, target);
   pm.addPass(qco::createFuseTwoQubitGates(target));

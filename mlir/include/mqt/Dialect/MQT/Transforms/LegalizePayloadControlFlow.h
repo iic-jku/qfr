@@ -117,11 +117,6 @@ private:
 [[nodiscard]] std::optional<llvm::APInt>
 getExactConstantTripCount(scf::ForOp loop);
 
-/// Legalize native QC control flow against an in-memory payload contract.
-[[nodiscard]] LogicalResult
-legalizePayloadControlFlow(ModuleOp moduleOp,
-                           const PayloadSpecification& payload);
-
 /// Add payload legality rules and switch lowering for SCF control flow.
 ///
 /// Reject other branch interfaces except scf.execute_region. Callers can add

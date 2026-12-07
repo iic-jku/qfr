@@ -455,15 +455,14 @@ static LogicalResult mergeParameterizedRotations(RotationOp op,
   if (mqt::valueToConstantDouble(sum) == 0.) {
     rewriter.replaceOp(last, op.getQubitIn());
   } else {
-    // Reuse the first gate so the common equatorial axis is unchanged.
-    rewriter.moveOpBefore(op, last);
-    rewriter.modifyOpInPlace(op, [&] { op.getThetaMutable().assign(sum); });
-    rewriter.replaceOp(last, op.getQubitOut());
+    // Erasing the old gates lets the driver revisit their angle producers.
+    auto merged = cast<RotationOp>(op->clone());
+    merged.getThetaMutable().assign(sum);
+    rewriter.insert(merged);
+    rewriter.replaceOp(last, merged.getQubitOut());
   }
   for (auto gate : llvm::reverse(llvm::drop_end(chain))) {
-    if (gate != op || op->use_empty()) {
-      rewriter.eraseOp(gate);
-    }
+    rewriter.eraseOp(gate);
   }
   return success();
 }

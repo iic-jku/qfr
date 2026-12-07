@@ -24,6 +24,7 @@
 #include <array>
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -791,10 +792,16 @@ TEST_F(DDSimulatorDeviceTest, SubmitJobRejectsIncompatiblePayloadKinds) {
 
 TEST_F(DDSimulatorDeviceTest, SubmitJobValidatesCustomParameters) {
   constexpr auto program = "OPENQASM 3.0; qubit q; bit c = measure q;";
+  ASSERT_TRUE(value(device.supportsSeed()));
   const auto job =
       value(device.submitJob(program, QDMI_PROGRAM_FORMAT_QASM3,
-                             {.shots = 10, .custom = {7, std::nullopt, 4}}));
+                             {
+                                 .shots = 10,
+                                 .seed = UINT32_MAX,
+                                 .custom = {std::nullopt, std::nullopt, 4},
+                             }));
   ASSERT_TRUE(value(job.wait()));
+  EXPECT_EQ(value(job.getSeed()), UINT32_MAX);
   EXPECT_EQ(value(job.getCounts()), (std::map<std::string, size_t>{{"0", 10}}));
   EXPECT_EQ(errorStatus([&] {
               return device.submitJob(program, QDMI_PROGRAM_FORMAT_QASM3,

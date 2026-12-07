@@ -10,12 +10,15 @@
 
 #pragma once
 
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/DenseMap.h"
+
+#include <vector>
 
 namespace mlir::qco {
 /// Verify linear uses, static roots, and positional quantum state flow.
@@ -24,8 +27,9 @@ namespace mlir::qco {
 /// exactly one use, static indices are unique in the entry block, and function
 /// and structured-control-flow results continue quantum arguments in order.
 /// In SSA regions, an extracted slot stays unavailable until reinsertion.
-/// Checks compare constant indices and dynamic SSA identity; disjointness of
-/// other index values is a program precondition.
+/// Registers crossing function or structured region boundaries must be
+/// complete. Checks compare constant indices and dynamic SSA identity;
+/// disjointness of other index values is a program precondition.
 [[nodiscard]] LogicalResult verifyLinearity(Operation* root);
 
 /// Verify linearity and retain the wire origins used for positional checks.
@@ -40,6 +44,13 @@ namespace mlir::qco {
 [[nodiscard]] LogicalResult collectWireOrigins(Operation* root,
                                                DenseMap<Value, Value>& origins);
 
+/// Check that QCO allocations are released in their defining block.
+///
+/// Allocations in @p programEntry are exempt. Can run before the function
+/// body has been structurally verified.
+[[nodiscard]] LogicalResult
+verifyScopedAllocations(func::FuncOp function, Block* programEntry = nullptr);
+
 /// Check tensor lifetimes while the IR remains unchanged.
 class TensorLifetimeAnalysis {
 public:
@@ -47,13 +58,9 @@ public:
   [[nodiscard]] bool isComplete(Value tensor, unsigned depth = 0);
 
 private:
-  DenseMap<Value, Value> callResults_;
-};
+  // Store the result and each region argument in operand order.
+  ArrayRef<Value> getContinuations(OpOperand& use);
 
-/// Check that extracted tensor slots are restored at calls and region exits.
-///
-/// Slot identity and disjoint extractions are program preconditions; known
-/// violations and positional region correspondence are checked separately.
-/// Returns false at nesting depth 64 or greater to bound recursive stack use.
-[[nodiscard]] bool hasCompleteTensorLifetime(Value tensor, unsigned depth = 0);
+  DenseMap<Operation*, std::vector<Value>> continuations_;
+};
 } // namespace mlir::qco

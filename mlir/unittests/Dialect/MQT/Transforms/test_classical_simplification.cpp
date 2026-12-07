@@ -395,36 +395,4 @@ TEST_F(ClassicalSimplificationTest, PromotesWideSnapshotComparisons) {
   check();
 }
 
-TEST_F(ClassicalSimplificationTest, RemovesDeadLoopCarriedValues) {
-  // The loop carries `%dead` only into itself, which canonicalization keeps.
-  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func @main(%n: index) -> i64 {
-        %c0 = arith.constant 0 : index
-        %c1 = arith.constant 1 : index
-        %zero = arith.constant 0 : i64
-        %one = arith.constant 1 : i64
-        %r:2 = scf.for %i = %c0 to %n step %c1
-            iter_args(%live = %zero, %dead = %zero) -> (i64, i64) {
-          %l = arith.addi %live, %one : i64
-          %d = arith.addi %dead, %one : i64
-          scf.yield %l, %d : i64, i64
-        }
-        return %r#0 : i64
-      }
-    }
-  )mlir",
-                                              &context_);
-  ASSERT_TRUE(moduleOp);
-  PassManager manager(&context_);
-  manager.addPass(mqt::createRemoveDeadValues());
-  ASSERT_TRUE(succeeded(manager.run(*moduleOp)));
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("main");
-  auto result =
-      cast<func::ReturnOp>(function.front().getTerminator()).getOperand(0);
-  auto loop = result.getDefiningOp<scf::ForOp>();
-  ASSERT_TRUE(loop);
-  EXPECT_EQ(loop.getNumResults(), 1U);
-}
-
 } // namespace

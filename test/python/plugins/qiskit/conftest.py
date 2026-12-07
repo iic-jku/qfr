@@ -24,6 +24,9 @@ from mqt.core.qdmi import Device, Job, ProgramFormat
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from unittest.mock import MagicMock
+
+    from test_mock_backend import MockQDMIDevice
 
     from mqt.core.mlir import CompiledProgram, ResultLayout
     from mqt.core.typing import QDMIJobParameters
@@ -145,8 +148,10 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
             num_shots: int,
             *,
             destination: TargetEnvironment | None = None,
+            seed: int | None = None,
             **parameters: Unpack[QDMIJobParameters],
         ) -> Job | None:
+            assert seed is None
             return submit_programs(self.device, programs, num_shots, destination=destination, **parameters)
 
         @staticmethod
@@ -162,23 +167,34 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     native_readout = job_module.readout
 
     def readout(
-        job: Job, width: int, shots: int, program_index: int, layout: ResultLayout | None, *, memory: bool
+        job: Job | MockQDMIDevice.MockJob | MagicMock,
+        width: int,
+        shots: int,
+        program_index: int,
+        layout: ResultLayout | None,
+        *,
+        memory: bool,
     ) -> dict[str, Any]:
         if isinstance(job, Job):
             return native_readout(job, width, shots, program_index, layout, memory=memory)
         if not width:
             return {"counts": {}, "memory": []} if memory else {"counts": {}}
-        values = job.get_shots(program_index) if memory else job.get_counts(program_index)
-        if not memory and any(not isinstance(count, Integral) or count < 0 for count in values.values()):
+        if memory:
+            samples = job.get_shots(program_index)
+            try:
+                decoded_shots = decode_shots(samples, width, shots, layout)
+            except (ValueError, RuntimeError) as exc:
+                raise job_module.ResultDecodingError(str(exc)) from exc
+            encoded = [hex(int(bits, 2)) for bits in decoded_shots]
+            return {"memory": encoded, "counts": dict(Counter(encoded))}
+        counts = job.get_counts(program_index)
+        if any(not isinstance(count, Integral) or count < 0 for count in counts.values()):
             msg = "Invalid QDMI histogram: counts must be nonnegative integers."
             raise job_module.ResultDecodingError(msg)
         try:
-            decoded = (decode_shots if memory else decode_counts)(values, width, shots, layout)
+            decoded_counts = decode_counts(counts, width, shots, layout)
         except (ValueError, RuntimeError) as exc:
             raise job_module.ResultDecodingError(str(exc)) from exc
-        if memory:
-            encoded = [hex(int(bits, 2)) for bits in decoded]
-            return {"memory": encoded, "counts": dict(Counter(encoded))}
-        return {"counts": {hex(int(bits, 2)): count for bits, count in decoded.items()}}
+        return {"counts": {hex(int(bits, 2)): count for bits, count in decoded_counts.items()}}
 
     monkeypatch.setattr(job_module, "readout", readout)

@@ -656,7 +656,7 @@ device = open_ddsim_device(9)
 for method in (qpe.Method.STANDARD, qpe.Method.ITERATIVE):
     phase_estimation = qpe.QPE(qpe.Options(precision=8, phase=Fraction(3, 8), method=method))
     compiled = compile_program(phase_estimation.generate(), target=device)
-    job = submit_program(compiled, target=device, num_shots=64, custom1=17)
+    job = submit_program(compiled, target=device, num_shots=64, seed=17)
     job.wait()
     assert job.get_counts() == {"01100000": 64}
     assert phase_estimation.evaluate(job.get_counts()).total_variation_distance < 1e-12
@@ -669,7 +669,7 @@ analytic reference; finite samples generally have nonzero distance.
 ```{code-cell} ipython3
 approximate = qpe.QPE(qpe.Options(precision=8, phase=Fraction(1, 3), method=qpe.Method.ITERATIVE))
 compiled = compile_program(approximate.generate(), target=device)
-job = submit_program(compiled, target=device, num_shots=4096, custom1=17)
+job = submit_program(compiled, target=device, num_shots=4096, seed=17)
 job.wait()
 evaluation = approximate.evaluate(job.get_counts())
 assert evaluation.total_variation_distance < 0.08
@@ -720,7 +720,7 @@ rus = repeat_until_success.RepeatUntilSuccess(
 )
 device = open_ddsim_device(5)
 compiled = compile_program(rus.generate(), target=device)
-job = submit_program(compiled, target=device, num_shots=4096, custom1=17)
+job = submit_program(compiled, target=device, num_shots=4096, seed=17)
 job.wait()
 counts = job.get_counts()
 print(f"Counts: {counts}")

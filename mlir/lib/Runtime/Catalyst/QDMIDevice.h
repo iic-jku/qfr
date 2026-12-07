@@ -27,6 +27,7 @@
 #include "llvm/Support/Error.h"
 
 #include <array>
+#include <atomic>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -53,22 +54,28 @@ public:
   static std::shared_ptr<Context>
   create(const qdmi::Device& device, JobParameters parameters = {},
          std::optional<QDMI_Program_Format> programFormat = std::nullopt,
-         mlir::CompilationOptions options = {});
+         mlir::CompilationOptions options = {},
+         std::optional<uint32_t> seed = std::nullopt);
   ~Context();
+  /// Reserve consecutive program seeds across submissions from this device.
+  [[nodiscard]] std::optional<uint32_t> reserveSeeds(size_t count);
   [[nodiscard]] uint64_t id() const noexcept;
   [[nodiscard]] size_t qubits() const noexcept;
   [[nodiscard]] const mlir::CompilationOptions& options() const noexcept;
   /// Submit one compiled program with the retained job parameters.
   [[nodiscard]] llvm::Expected<qdmi::Job>
-  submit(const mlir::CompiledProgram& program, size_t shots) const;
+  submit(const mlir::CompiledProgram& program, size_t shots,
+         std::optional<uint32_t> seed) const;
 
 private:
   explicit Context(const qdmi::Device& device, JobParameters parameters,
                    std::optional<QDMI_Program_Format> programFormat,
-                   mlir::CompilationOptions options);
+                   mlir::CompilationOptions options,
+                   std::optional<uint32_t> seed);
   JobParameters parameters_;
   size_t qubits_;
   mlir::CompilationOptions options_;
+  std::optional<std::atomic<uint32_t>> nextSeed_;
   uint64_t id_ = 0;
 };
 
@@ -125,6 +132,7 @@ private:
   const runtime::Readout& read(bool samples = false);
 
   std::shared_ptr<Context> context_;
+  std::optional<uint32_t> catalystSeed_;
   pennylane::CircuitRecorder recorder_;
   llvm::SmallVector<ObservableWires> observables_;
   ObsIdType firstObservable_ = 0;

@@ -24,7 +24,6 @@
 #include "llvm/ADT/Twine.h"
 
 #include <array>
-#include <cassert>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -105,8 +104,12 @@ std::optional<StandardGate> getStandardGate(Operation* op) {
 
 std::string controlledGateName(const llvm::StringRef base,
                                const size_t numControls) {
-  assert((numControls == 1 || numControls == 2) &&
-         "named controls require one or two controls");
+  if (base == "u" && numControls == 1) {
+    return "cu3";
+  }
+  if (numControls != 1 && numControls != 2) {
+    return {};
+  }
   return (llvm::Twine(numControls == 1 ? "c" : "cc") + base).str();
 }
 
@@ -114,9 +117,20 @@ LogicalResult emitStandardGate(OpBuilder& builder, const Location loc,
                                const StandardGate gate, ValueRange parameters,
                                ValueRange qubits) {
   const auto& descriptor = getStandardGateDescriptor(gate);
-  if (descriptor.operationName.empty() ||
-      parameters.size() != descriptor.parameterCount ||
-      qubits.size() != descriptor.targetCount) {
+  if (parameters.size() != descriptor.parameterCount ||
+      qubits.size() != descriptor.controlCount + descriptor.targetCount) {
+    return failure();
+  }
+  if (gate == StandardGate::CU) {
+    POp::create(builder, loc, qubits.front(), parameters[3]);
+    CtrlOp::create(builder, loc, qubits.take_front(), qubits.drop_front(),
+                   [&](ValueRange targets) {
+                     UOp::create(builder, loc, targets.front(), parameters[0],
+                                 parameters[1], parameters[2]);
+                   });
+    return success();
+  }
+  if (descriptor.operationName.empty()) {
     return failure();
   }
   OperationState state(loc, descriptor.operationName);

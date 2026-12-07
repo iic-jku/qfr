@@ -10,6 +10,7 @@
 
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
@@ -48,12 +49,16 @@ std::optional<double> attributeToDouble(Attribute attr) {
   return std::nullopt;
 }
 
-std::optional<double> valueToDouble(Value value) {
-  Attribute attr;
-  if (!matchPattern(value, m_Constant(&attr))) {
-    return std::nullopt;
+static Attribute getLiteral(Value value) {
+  if (auto literal = value.getDefiningOp<arith::ConstantOp>()) {
+    return literal.getValue();
   }
-  return attributeToDouble(attr);
+  Attribute attr;
+  return matchPattern(value, m_Constant(&attr)) ? attr : Attribute{};
+}
+
+std::optional<double> valueToDouble(Value value) {
+  return attributeToDouble(getLiteral(value));
 }
 
 static Value constantOperand(OpBuilder& builder, Operation* op, Value operand,
@@ -133,8 +138,7 @@ static Attribute evaluate(Value value, DenseMap<Value, Attribute>& cache) {
     if (nextOperand == 0) {
       // A failed dependency leaves every pending ancestor cached as failed.
       auto entry = cache.try_emplace(current).first;
-      Attribute attr;
-      if (matchPattern(current, m_Constant(&attr))) {
+      if (auto attr = getLiteral(current)) {
         entry->second = attr;
         stack.pop_back();
         continue;
@@ -175,8 +179,7 @@ Attribute valueToConstantAttr(Value value) {
   if (isa<BlockArgument>(value)) {
     return {};
   }
-  Attribute literal;
-  if (matchPattern(value, m_Constant(&literal))) {
+  if (auto literal = getLiteral(value)) {
     return literal;
   }
   // Start small for unary and binary expressions.

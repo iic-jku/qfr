@@ -15,6 +15,8 @@
 #include "gtest/gtest.h"
 #include "qdmi/constants.h"
 
+#include "llvm/Support/Program.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <optional>
@@ -164,15 +166,33 @@ TEST(DeviceRegistry, PreservesEmbeddedNullInLengthDelimitedSessionValues) {
             QDMI_ERROR_INVALIDARGUMENT);
 }
 
-TEST(DeviceRegistry, MergesEnvironmentJsonOverExplicitFile) {
+TEST(DeviceRegistry, MergesInstalledManifestsAndExplicitConfiguration) {
   const TemporaryDirectory directory;
-  const auto path = directory.write("environment.json", R"({
+  const ScopedCurrentPath currentPath(directory.path());
+  std::ignore = directory.write("ignored.qdmi.json", "{");
+  const auto manifest = directory.write("provider/device.qdmi.json", R"({
     "schema-version": 1,
     "qdmi": {"devices": [{
       "id": "environment", "library": "file.so", "prefix": "FILE",
-      "session": {"custom1": "from-file", "custom2": "preserved"}
+      "session": {"custom1": "from-manifest", "custom2": "preserved", "custom3": "installed"}
     }]}
   })");
+  const auto later = directory.write("other/device.qdmi.json", R"({
+    "schema-version": 1,
+    "qdmi": {"devices": [{
+      "id": "environment", "session": {"custom2": "from-second-directory"}
+    }]}
+  })");
+  const auto path = directory.write("environment.json", R"({
+    "schema-version": 1,
+    "qdmi": {"devices": [{
+      "id": "environment", "session": {"custom1": "from-file", "custom3": "explicit"}
+    }]}
+  })");
+  const ScopedEnvironmentVariable manifestPath(
+      "MQT_CORE_QDMI_MANIFEST_DIRS",
+      manifest.parent_path().string() + llvm::sys::EnvPathSeparator +
+          llvm::sys::EnvPathSeparator + later.parent_path().string());
   const ScopedEnvironmentVariable configFile("MQT_CORE_QDMI_CONFIG_FILE",
                                              path.string());
   const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON", R"({
@@ -185,10 +205,11 @@ TEST(DeviceRegistry, MergesEnvironmentJsonOverExplicitFile) {
   const auto registry = value(qdmi::detail::DeviceRegistry::discover());
   const auto* definition = findDefinition(registry, "environment");
   ASSERT_NE(definition, nullptr);
-  EXPECT_EQ(definition->library, directory.path() / "file.so");
+  EXPECT_EQ(definition->library, manifest.parent_path() / "file.so");
   EXPECT_EQ(definition->prefix, "FILE");
   EXPECT_EQ(definition->session.custom1, "from-json");
-  EXPECT_EQ(definition->session.custom2, "preserved");
+  EXPECT_EQ(definition->session.custom2, "from-second-directory");
+  EXPECT_EQ(definition->session.custom3, "explicit");
 }
 
 TEST(DeviceRegistry, DeviceConfigurationSourceReplacesAtomically) {

@@ -18,18 +18,17 @@
 
 #include "gtest/gtest.h"
 
-#include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/IR/Builders.h"
-#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Verifier.h"
 
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/JSON.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <variant>
@@ -39,6 +38,8 @@ using namespace mlir;
 
 namespace {
 
+using Interactions = std::multiset<std::pair<llvm::StringRef, llvm::StringRef>>;
+
 struct Scenario {
   const char* name;
   std::vector<int64_t> qubits;
@@ -47,6 +48,8 @@ struct Scenario {
   const char* source;
   size_t expectedMoves = 2;
   bool reversed = false;
+  size_t expectedCZs = 1;
+  Interactions expectedInteractions;
 };
 
 constexpr const char* BELL_SOURCE =
@@ -56,6 +59,30 @@ constexpr const char* EARLY_MEASUREMENT_SOURCE =
     "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
     "h q[0]; c[0]=measure q[0]; h q[1]; h q[2]; cz q[1],q[2]; "
     "c[1]=measure q[1]; c[2]=measure q[2];";
+
+// Reserving QB1 for the end of the first patch lets it stay in the resonator
+// through the rotation and the final CZ. Choosing QB1 first by degree leaves
+// the CZ between QB3 and QB4 to run before QB1 can be loaded again.
+const Scenario PATCH_BRIDGE{
+    "PatchBridge",
+    {5, 17, 19, 23},
+    {{5, 2}, {17, 2}, {19, 2}, {23, 2}},
+    {{2, 5}, {2, 17}, {2, 19}, {2, 23}},
+    "OPENQASM 3; bit[4] c; cz $5,$17; cz $5,$19; cz $5,$23; "
+    "cz $19,$23; r(1,0) $19; cz $5,$19; "
+    "c[0]=measure $5; c[1]=measure $17; c[2]=measure $19; "
+    "c[3]=measure $23;",
+    4,
+    true,
+    5,
+    {
+        {"QB1", "QB2"},
+        {"QB1", "QB3"},
+        {"QB1", "QB4"},
+        {"QB3", "QB4"},
+        {"QB1", "QB3"},
+    },
+};
 
 const std::vector<Scenario> SCENARIOS{
     {"Star", {5, 17}, {{5, 2}, {17, 2}}, {{5, 2}, {17, 2}}, BELL_SOURCE},
@@ -69,14 +96,20 @@ const std::vector<Scenario> SCENARIOS{
         true,
     },
     {"SingleMove", {5, 17}, {{5, 2}}, {{5, 2}, {17, 2}}, BELL_SOURCE},
+    // The first two CZs can share QB1 on CR. The route through CR2 keeps
+    // multi-resonator targets on the per-CZ lowering path.
     {
         "TwoResonators",
-        {5, 17, 19},
-        {{5, 2}, {17, 3}},
-        {{17, 2}, {19, 3}},
-        "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
-        "h q[0]; cz q[0],q[1]; cz q[1],q[2]; c=measure q;",
-        4,
+        {5, 17, 19, 23},
+        {{5, 2}, {17, 2}, {19, 2}, {19, 3}},
+        {{5, 2}, {17, 2}, {19, 2}, {23, 3}},
+        "OPENQASM 3; bit[4] c; cz $5,$17; cz $5,$19; cz $19,$23; "
+        "c[0]=measure $5; c[1]=measure $17; c[2]=measure $19; "
+        "c[3]=measure $23;",
+        6,
+        false,
+        3,
+        {{"QB1", "QB2"}, {"QB1", "QB3"}, {"QB3", "QB4"}},
     },
     {
         "Swap",
@@ -86,6 +119,8 @@ const std::vector<Scenario> SCENARIOS{
         "OPENQASM 3; include \"stdgates.inc\"; bit[2] c; h $5; swap $5,$17; "
         "c[0]=measure $5; c[1]=measure $17;",
         6,
+        false,
+        3,
     },
     {
         "EarlyMeasurement",
@@ -100,6 +135,22 @@ const std::vector<Scenario> SCENARIOS{
         {{5, 2}, {17, 2}},
         {{5, 2}, {17, 2}},
         BELL_SOURCE,
+    },
+    PATCH_BRIDGE,
+    // Both the first pair and the last pair of CZs have disjoint endpoints.
+    // Emitting them in input order takes at least three load/unload pairs.
+    {
+        "ReorderCycle",
+        {5, 17, 19, 23},
+        {{5, 2}, {17, 2}, {19, 2}, {23, 2}},
+        {{5, 2}, {17, 2}, {19, 2}, {23, 2}},
+        "OPENQASM 3; bit[4] c; cz $5,$17; cz $19,$23; cz $5,$19; "
+        "cz $17,$23; c[0]=measure $5; c[1]=measure $17; "
+        "c[2]=measure $19; c[3]=measure $23;",
+        4,
+        false,
+        4,
+        {{"QB1", "QB2"}, {"QB3", "QB4"}, {"QB1", "QB3"}, {"QB2", "QB4"}},
     },
 };
 
@@ -124,7 +175,7 @@ static CompilerTarget starTarget(const Scenario& scenario,
     return result;
   };
   std::vector<CompilerTarget::Coupling> couplings{
-      {5, 2}, {17, 2}, {17, 3}, {19, 3}, {4, 2},
+      {5, 2}, {17, 2}, {19, 2}, {23, 2}, {17, 3}, {19, 3}, {23, 3}, {4, 2},
   };
   if (directCoupling) {
     couplings.emplace_back(5, 17);
@@ -138,6 +189,7 @@ static CompilerTarget starTarget(const Scenario& scenario,
           llvm::cantFail(CompilerTarget::Site::create(5, "QB1")),
           llvm::cantFail(CompilerTarget::Site::create(17, "QB2")),
           llvm::cantFail(CompilerTarget::Site::create(19, "QB3")),
+          llvm::cantFail(CompilerTarget::Site::create(23, "QB4")),
       },
       CompilerTarget::Connectivity::fromCouplings(couplings),
       CompilerTarget::NativeOperations::fromOperations({
@@ -171,40 +223,75 @@ TEST_P(ResonatorRouting,
   const auto value = llvm::cantFail(
       llvm::json::parse(std::get<IQMJSONProgram>(*output).source()));
   const auto& instructions = *value.getAsObject()->getArray("instructions");
+  const bool checkBridgeOrder = StringRef(scenario.name) == PATCH_BRIDGE.name;
+  bool sawBridgeRotation = false;
   size_t moves = 0;
+  size_t czs = 0;
+  Interactions interactions;
   bool measured = false;
-  for (size_t index = 0; index < instructions.size(); ++index) {
-    const auto& instruction = *instructions[index].getAsObject();
+  const llvm::json::Array* resident = nullptr;
+  for (const auto& entry : instructions) {
+    const auto& instruction = *entry.getAsObject();
     const auto name = instruction.getString("name");
+    const auto& locus = *instruction.getArray("locus");
     if (name == "move") {
       EXPECT_FALSE(measured);
       ++moves;
-      EXPECT_TRUE(instruction.getArray("locus")->back() == "CR" ||
-                  instruction.getArray("locus")->back() == "CR2");
+      ASSERT_EQ(locus.size(), 2U);
+      EXPECT_TRUE(locus.back() == "CR" || locus.back() == "CR2");
+      if (resident == nullptr) {
+        resident = &locus;
+      } else {
+        EXPECT_EQ(*resident, locus);
+        resident = nullptr;
+      }
     }
     if (name == "cz") {
-      const auto& locus = *instruction.getArray("locus");
-      EXPECT_TRUE((scenario.reversed ? locus.front() : locus.back()) == "CR" ||
-                  (scenario.reversed ? locus.front() : locus.back()) == "CR2");
-      ASSERT_GT(index, 0U);
-      ASSERT_LT(index + 1, instructions.size());
-      EXPECT_EQ(instructions[index - 1].getAsObject()->getString("name"),
-                "move");
-      EXPECT_EQ(instructions[index + 1].getAsObject()->getString("name"),
-                "move");
-      EXPECT_EQ(*instructions[index - 1].getAsObject()->getArray("locus"),
-                *instructions[index + 1].getAsObject()->getArray("locus"));
+      ++czs;
+      ASSERT_NE(resident, nullptr);
+      ASSERT_EQ(locus.size(), 2U);
+      EXPECT_EQ(scenario.reversed ? locus.front() : locus.back(),
+                resident->back());
+      const auto& stationary = scenario.reversed ? locus.back() : locus.front();
+      EXPECT_NE(stationary, resident->front());
+      const auto moving = resident->front().getAsString();
+      const auto other = stationary.getAsString();
+      ASSERT_TRUE(moving && other);
+      interactions.insert(std::minmax(*moving, *other));
+    }
+    if (checkBridgeOrder && name == "prx") {
+      ASSERT_FALSE(sawBridgeRotation);
+      EXPECT_EQ(locus, (llvm::json::Array{"QB3"}));
+      const auto* args = instruction.getObject("args");
+      ASSERT_NE(args, nullptr);
+      EXPECT_EQ(args->getNumber("angle"), 1.0);
+      EXPECT_EQ(args->getNumber("phase"), 0.0);
+      // The QB3 rotation separates the two QB1-QB3 CZs and follows QB3-QB4.
+      EXPECT_EQ(interactions.count({"QB1", "QB3"}), 1U);
+      EXPECT_EQ(interactions.count({"QB3", "QB4"}), 1U);
+      sawBridgeRotation = true;
     }
     if (name == "measure") {
+      EXPECT_EQ(resident, nullptr);
       measured = true;
     }
     if (name == "measure" || name == "prx") {
-      for (const auto& site : *instruction.getArray("locus")) {
-        EXPECT_TRUE(site == "QB1" || site == "QB2" || site == "QB3");
+      for (const auto& site : locus) {
+        EXPECT_TRUE(site == "QB1" || site == "QB2" || site == "QB3" ||
+                    site == "QB4");
+        if (resident != nullptr) {
+          EXPECT_NE(site, resident->front());
+        }
       }
     }
   }
+  EXPECT_EQ(resident, nullptr);
   EXPECT_EQ(moves, scenario.expectedMoves);
+  EXPECT_EQ(czs, scenario.expectedCZs);
+  if (!scenario.expectedInteractions.empty()) {
+    EXPECT_EQ(interactions, scenario.expectedInteractions);
+  }
+  EXPECT_EQ(sawBridgeRotation, checkBridgeOrder);
 }
 
 INSTANTIATE_TEST_SUITE_P(Placements, ResonatorRouting,
@@ -213,8 +300,8 @@ INSTANTIATE_TEST_SUITE_P(Placements, ResonatorRouting,
                            return info.param.name;
                          });
 
-TEST_P(ResonatorRouting, ExportsTargetCompiledCheckpointsThroughQC) {
-  const auto& scenario = GetParam();
+TEST(ResonatorRouting, ExportsTargetCompiledCheckpointsThroughQC) {
+  const auto& scenario = PATCH_BRIDGE;
   const TargetEnvironment environment(
       starTarget(scenario), llvm::cantFail(PayloadSpecification::create(
                                 {.id = "iqm-json"}, {}, true)));
@@ -347,6 +434,34 @@ TEST(ResonatorRouting, LowersStaticQCThroughTextualPassPipeline) {
   EXPECT_EQ(instructions[4].getAsObject()->getString("name"), "measure");
 }
 
+TEST(ResonatorRouting, PreservesCZMultiplicityAndRotationDependencies) {
+  auto program = llvm::cantFail(QCProgram::fromOpenQASMString(
+      "OPENQASM 3; cz $5,$17; cz $17,$5; barrier $5,$17; "
+      "cz $5,$19; cz $17,$19; r(1,0) $17; cz $17,$19;"));
+  const TargetEnvironment environment(
+      starTarget(PATCH_BRIDGE),
+      llvm::cantFail(
+          PayloadSpecification::forProgramFormat(ProgramFormat::OpenQASM3)));
+  registerTargetCompilationPasses();
+  ASSERT_TRUE(succeeded(runPassPipeline(
+      program.module(), "mqt-lower-resonator-cz", {}, &environment, true)));
+  auto compiled = CompiledProgram::serialize(std::move(program), environment);
+  ASSERT_TRUE(static_cast<bool>(compiled))
+      << llvm::toString(compiled.takeError());
+  const auto [before, after] =
+      StringRef(compiled->payload()).split("barrier $");
+  ASSERT_FALSE(after.empty()) << compiled->payload();
+  EXPECT_EQ(before.count("move $"), 2U) << before.str();
+  EXPECT_EQ(before.count("cz $"), 2U) << before.str();
+  EXPECT_EQ(after.count("move $"), 2U) << after.str();
+  EXPECT_EQ(after.count("cz $"), 3U) << after.str();
+  // Site 19 occupies the bus. The two CZs involving site 17 must straddle
+  // its rotation, regardless of where the independent CZ on site 5 runs.
+  const auto [preRotation, postRotation] = after.split("r(");
+  EXPECT_EQ(preRotation.count("cz $2, $17;"), 1U) << preRotation.str();
+  EXPECT_EQ(postRotation.count("cz $2, $17;"), 1U) << postRotation.str();
+}
+
 TEST(ResonatorPlacement, PlacementRequiresGateAndMeasurement) {
   using Capability = CompilerTarget::OperationCapability;
   using Tuple = CompilerTarget::SiteTuple;
@@ -453,36 +568,6 @@ TEST(ResonatorPlacement, RequiresCompilerTargetableUnarySignature) {
           llvm::cantFail(Capability::create("measure", 1, 0)),
       })));
   EXPECT_EQ(target.placeableSites(), (std::vector<int64_t>{0, 1}));
-}
-
-TEST(ResonatorPlacement, PreservesExistingMoveSymbol) {
-  auto input = llvm::cantFail(runDefaultPipeline(
-      CompilerInput(OpenQASMProgram(
-          "OPENQASM 3; include \"stdgates.inc\"; "
-          "qubit[2] q; bit[2] c; h q[0]; cz q[0],q[1]; c=measure q;")),
-      ProgramFormat::QCO));
-  auto program = std::get<QCOProgram>(std::move(input));
-  auto module = program.module();
-  OpBuilder builder(module.getContext());
-  auto original = func::FuncOp::create(module.getLoc(), "move",
-                                       builder.getFunctionType({}, {}));
-  module.getBody()->push_back(original);
-  builder.setInsertionPointToStart(original.addEntryBlock());
-  func::ReturnOp::create(builder, module.getLoc());
-  TargetEnvironment environment(
-      starTarget(SCENARIOS.front()),
-      llvm::cantFail(PayloadSpecification::create({.id = "qasm3"}, {}, true)));
-  auto output = runDefaultPipeline(CompilerInput(std::move(program)),
-                                   ProgramFormat::QC, environment);
-  ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
-  auto result = std::get<QCProgram>(*output).module();
-  EXPECT_TRUE(result.lookupSymbol<func::FuncOp>("move"));
-  size_t calls = 0;
-  result.walk([&](func::CallOp op) {
-    EXPECT_NE(op.getCallee(), "move");
-    ++calls;
-  });
-  EXPECT_EQ(calls, 2U);
 }
 
 } // namespace

@@ -21,6 +21,7 @@
 #include <cassert>
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -123,12 +124,12 @@ int setShots(MQT_DDSIM_QDMI_Device_Job job, const size_t shots) {
       job, QDMI_DEVICE_JOB_PARAMETER_SHOTSNUM, sizeof(size_t), &shots);
 }
 
-int setSeed(MQT_DDSIM_QDMI_Device_Job job, const int seed) {
+int setSeed(MQT_DDSIM_QDMI_Device_Job job, const uint32_t seed) {
   if (job == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
   return MQT_DDSIM_QDMI_device_job_set_parameter(
-      job, QDMI_DEVICE_JOB_PARAMETER_CUSTOM1, sizeof(int), &seed);
+      job, QDMI_DEVICE_JOB_PARAMETER_SEED, sizeof(seed), &seed);
 }
 
 int submitAndWait(MQT_DDSIM_QDMI_Device_Job job, size_t timeoutSeconds) {

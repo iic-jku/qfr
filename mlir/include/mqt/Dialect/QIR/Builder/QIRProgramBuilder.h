@@ -105,10 +105,6 @@ public:
   /// Finalizing an executable QIR program requires i64.
   void initialize(Type returnType);
 
-  /// Change the entry point return type during construction.
-  /// The type must be i64 when the program is finalized.
-  void retype(Type returnType);
-
   //===--------------------------------------------------------------------===//
   // Constants
   //===--------------------------------------------------------------------===//

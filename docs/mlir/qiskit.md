@@ -76,11 +76,13 @@ Gate applicability keeps its original qubit order. The target needs a known,
 positive qubit count and a connected routing graph. Global phase is always
 allowed as circuit metadata.
 
-Default device snapshots include the controlled gates CX, CY, and CZ. To include
-other standard gates with one closed control, one target, and the same
-parameters as their base gate, pass an explicit `operation_names` list or import
-a gate set. Examples include CP, CRZ, CU1, and CU3. Qiskit's four-parameter CU
-carries an additional phase and is unsupported.
+Device snapshots retain CX, CY, and CZ for routing. To select additional
+controlled gates, pass their names in `operation_names` or import a gate set.
+For example, `cu3(theta, phi, lam)` applies U3 under one closed control.
+`cu(theta, phi, lam, gamma)` also applies a relative phase of `gamma` when the
+control is one. The two gates agree at `gamma = 0`. Native submission can
+preserve an advertised `cu` instruction. During synthesis, the compiler lowers
+it to a controlled U and a phase on the control.
 
 By default, the importer warns when it omits an unsupported instruction. These
 include other custom gates, open controls, unsupported angle bounds,
@@ -106,12 +108,13 @@ The compiler imports circuit operations without changing the source circuit. By
 default, import allocates program qubits and translates gate definitions. For a
 circuit already compiled for a device, use
 `QCProgram.from_qiskit(circuit, native=True)`. Circuit indices then denote
-device qubits, and gate names, parameters, and ordered operands become opaque
-calls. Definitions are not inspected. The caller must validate device support
-and placements. Device gates must act on device qubits and have scalar
-parameters; lower annotated operations, matrix unitaries, and permutations
-before native import. Represent global phase with `circuit.global_phase`. Layout
-metadata does not remap circuit indices.
+physical sites. The importer translates standard gates and matrix unitaries to
+QC operations. Receiver-defined gates and the compound `cu` keep their names,
+scalar parameters, and ordered operands as external calls. Import skips gate
+definitions and preserves circuit indices independently of layout metadata. To
+check a placed Qiskit circuit against a device and prepare its executable
+payload, use `serialize_program(circuit, target=device)`. The selected payload
+must support the operations the circuit uses.
 
 Export creates a new circuit and preserves parameter identities across nested
 control flow. Both `QCProgram.to_qiskit()` and `QCOProgram.to_qiskit()` consume

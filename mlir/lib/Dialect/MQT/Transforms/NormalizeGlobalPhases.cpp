@@ -32,13 +32,13 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
+#include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cassert>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -56,35 +56,6 @@ namespace {
 
 struct Add final {};
 struct Negate final {};
-
-// Keep the low bits until the sum has been reduced to the principal interval.
-struct ConstantPhase {
-  double angle;
-  double error = 0.0;
-
-  void add(ConstantPhase other) {
-    if (other.angle == -other.error) {
-      return;
-    }
-    const auto [sum, residual] = twoSum(angle, other.angle);
-    error += other.error + residual;
-    angle = sum;
-  }
-
-  [[nodiscard]] bool isZero() const {
-    if (angle == -error) {
-      return true;
-    }
-    // Elide encoded whole turns only while their phase factor is still unity
-    // within tolerance. A large multiple of binary64 2π can lose phase.
-    return error == 0.0 && std::abs(angle) >= 2.0 * std::numbers::pi &&
-           classifyPhaseGate(angle) == PhaseGate::Identity;
-  }
-
-  [[nodiscard]] double reduced() const {
-    return normalizeAngle(normalizeAngle(angle) + error);
-  }
-};
 
 using PhaseInstruction = std::variant<Value, Add, Negate>;
 
@@ -238,6 +209,10 @@ private:
                                      op == entryToDrop_ ? op : nullptr);
       for (auto& nested : op->getRegions()) {
         isolated.normalizeRegion(nested);
+        if (isolated.discarded_) {
+          // A discarded angle can leave an otherwise unexportable calculation.
+          eliminateTriviallyDeadOps(rewriter, nested);
+        }
       }
     } else {
       for (auto& nested : op->getRegions()) {
@@ -362,6 +337,7 @@ private:
       if (isa<qc::GPhaseOp, qco::GPhaseOp>(op)) {
         if (discard) {
           rewriter.eraseOp(&op);
+          discarded_ = true;
           continue;
         }
         auto angle = op.getOperand(0);
@@ -382,7 +358,11 @@ private:
           (next == block.begin() || &*std::prev(next) != current)) {
         insertionPoint = next;
       }
-      if (!phase || discard) {
+      if (!phase) {
+        continue;
+      }
+      if (discard) {
+        discarded_ = true;
         continue;
       }
       insertionPoint = next;
@@ -432,6 +412,7 @@ private:
 
   RewriterBase& rewriter;
   Operation* entryToDrop_;
+  bool discarded_ = false;
   // Scalar values retain their meaning; each isolated scope owns its cache.
   DenseMap<Value, Attribute> constants_;
 };
@@ -442,7 +423,10 @@ struct NormalizeGlobalPhases final
 
 protected:
   void runOnOperation() override {
-    if (failed(normalizeGlobalPhases(getOperation()))) {
+    IRRewriter rewriter(&getContext());
+    auto moduleOp = getOperation();
+    auto entry = dropEntryPhase ? getEntryPoint(moduleOp) : nullptr;
+    if (failed(GlobalPhaseNormalizer(rewriter, entry).run(moduleOp))) {
       signalPassFailure();
     }
   }
@@ -457,6 +441,11 @@ LogicalResult normalizeGlobalPhases(ModuleOp moduleOp) {
 
 LogicalResult normalizeGlobalPhases(ModuleOp moduleOp, RewriterBase& rewriter) {
   return GlobalPhaseNormalizer(rewriter, nullptr).run(moduleOp);
+}
+
+LogicalResult normalizeAndDropEntryPhase(ModuleOp moduleOp) {
+  IRRewriter rewriter(moduleOp.getContext());
+  return normalizeAndDropEntryPhase(moduleOp, rewriter);
 }
 
 LogicalResult normalizeAndDropEntryPhase(ModuleOp moduleOp,

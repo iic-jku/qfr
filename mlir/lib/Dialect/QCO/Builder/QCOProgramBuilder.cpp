@@ -165,6 +165,13 @@ func::FuncOp QCOProgramBuilder::createFunction(
   }
   disposeLinearValues();
   func::ReturnOp::create(*this, results);
+  auto ordinaryResults =
+      function.getResultTypes().take_front(firstQuantumResult);
+  if (llvm::any_of(ordinaryResults, isLinearQubitType) &&
+      failed(verifyScopedAllocations(function))) {
+    llvm::reportFatalUsageError(
+        "Function must release local quantum allocations");
+  }
   TensorLifetimeAnalysis lifetimes;
   for (auto argument : quantumArguments) {
     auto value = block->getArgument(argument);
@@ -1597,12 +1604,12 @@ void QCOProgramBuilder::checkFinalized() const {
 void QCOProgramBuilder::ensureAllocationMode(
     const AllocationMode requestedMode) {
   if (requestedMode == AllocationMode::Dynamic) {
-    auto entryPoint = mqt::getEntryPoint(*moduleOp_);
-    if (!entryPoint || entryPoint.getBody().empty() ||
-        getInsertionBlock() != &entryPoint.getBody().front()) {
+    auto* block = getInsertionBlock();
+    auto function = dyn_cast_or_null<func::FuncOp>(
+        block != nullptr ? block->getParentOp() : nullptr);
+    if (!function || block != &function.getBody().front()) {
       llvm::reportFatalUsageError(
-          "Dynamic qubit allocation requires the entry block of the "
-          "mqt.entry_point function");
+          "Dynamic qubit allocation requires the entry block of a function");
     }
   }
   if (allocationMode == AllocationMode::Unset) {

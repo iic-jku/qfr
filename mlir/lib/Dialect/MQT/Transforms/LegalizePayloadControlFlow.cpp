@@ -456,15 +456,6 @@ void populatePayloadControlFlowPatternsAndLegality(
   patterns.add<LowerSCFIndexSwitch>(patterns.getContext(), support);
 }
 
-LogicalResult legalizePayloadControlFlow(ModuleOp moduleOp,
-                                         const PayloadSpecification& payload) {
-  auto support = PayloadControlSupport::forPayload(payload);
-  ConversionTarget target(*moduleOp.getContext());
-  RewritePatternSet patterns(moduleOp.getContext());
-  populatePayloadControlFlowPatternsAndLegality(target, patterns, support);
-  return applyPartialConversion(moduleOp, target, std::move(patterns));
-}
-
 namespace {
 
 struct LegalizeControlFlow final

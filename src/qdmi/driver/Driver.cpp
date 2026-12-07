@@ -12,13 +12,13 @@
 
 #include "qdmi/common/Common.hpp"
 #include "qdmi/common/Diagnostics.hpp"
-#include "qdmi/driver/DriverExtension.hpp"
 
 #include "DeviceRegistry.hpp"
 #include "SessionConfig.hpp"
 
 #include "qdmi/client.h"
 #include "qdmi/device.h"
+#include "qdmi/driver/DriverExtension.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -512,6 +512,8 @@ namespace {
 [[nodiscard]] QDMI_Device_Job_Parameter
 toDeviceJobParameter(const QDMI_Job_Parameter& param) {
   switch (param) {
+  case QDMI_JOB_PARAMETER_SEED:
+    return QDMI_DEVICE_JOB_PARAMETER_SEED;
   case QDMI_JOB_PARAMETER_SHOTSNUM:
     return QDMI_DEVICE_JOB_PARAMETER_SHOTSNUM;
   case QDMI_JOB_PARAMETER_CUSTOM1:
@@ -584,6 +586,8 @@ toDeviceJobProperty(const QDMI_Job_Property& prop) {
     return QDMI_DEVICE_JOB_PROPERTY_ID;
   case QDMI_JOB_PROPERTY_PROGRAMFORMAT:
     return QDMI_DEVICE_JOB_PROPERTY_PROGRAMFORMAT;
+  case QDMI_JOB_PROPERTY_SEED:
+    return QDMI_DEVICE_JOB_PROPERTY_SEED;
   case QDMI_JOB_PROPERTY_SHOTSNUM:
     return QDMI_DEVICE_JOB_PROPERTY_SHOTSNUM;
   case QDMI_JOB_PROPERTY_QUEUEPOSITION:
@@ -997,7 +1001,7 @@ uint32_t QDMI_driver_get_client_abi_version() {
   return QDMI_CLIENT_ABI_VERSION;
 }
 
-// The private C ABI fixes these exported symbol names.
+// The driver C ABI fixes these exported symbol names.
 // NOLINTBEGIN(readability-identifier-naming)
 extern "C" QDMI_DRIVER_EXPORT int
 MQT_CORE_QDMI_driver_add_manifest_v1(const char* const manifestPath) {

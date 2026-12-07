@@ -547,6 +547,7 @@ mqt\.core\.mlir\.submit_program$:
         target: str | mqt.core.qdmi.Device,
         num_shots: int = 1024,
         program_format: mqt.core.qdmi.ProgramFormat | None = None,
+        seed: int | None = None,
         custom1: str | bool | float | bytes | None = None,
         custom2: str | bool | float | bytes | None = None,
         custom3: str | bool | float | bytes | None = None,
@@ -555,3 +556,128 @@ mqt\.core\.mlir\.submit_program$:
         options: CompilationOptions | None = None,
     ) -> mqt.core.qdmi.Job:
         \doc
+
+# Specialize the input type emitted by nanobind's std::filesystem::path caster.
+mqt\.core\.mlir\.CompilationOptions\.__init__$:
+    \import os
+    def __init__(
+        self,
+        *,
+        seed: int | None = None,
+        enable_timing: bool = False,
+        enable_statistics: bool = False,
+        mapping: MappingOptions = ...,
+        trace_file: str | bytes | os.PathLike[str | bytes] | None = None,
+    ) -> None: ...
+
+mqt\.core\.mlir\.CompilationOptions\.trace_file$:
+    \import os, pathlib
+    @property
+    def trace_file(self) -> pathlib.Path | None:
+        \doc
+    @trace_file.setter
+    def trace_file(self, arg: str | bytes | os.PathLike[str | bytes] | None, /) -> None: ...
+
+mqt\.core\.mlir\.(QCProgram|QCOProgram)\.from_mlir_file$:
+    \import os
+    @staticmethod
+    def from_mlir_file(path: str | bytes | os.PathLike[str | bytes]) -> \1:
+        \doc
+
+mqt\.core\.mlir\.QCProgram\.from_openqasm_file$:
+    \import os
+    @staticmethod
+    def from_openqasm_file(path: str | bytes | os.PathLike[str | bytes]) -> QCProgram:
+        \doc
+
+mqt\.core\.mlir\.JeffProgram\.from_file$:
+    \import os
+    @staticmethod
+    def from_file(path: str | bytes | os.PathLike[str | bytes]) -> JeffProgram:
+        \doc
+
+mqt\.core\.mlir\.(?:JeffProgram|IQMJSONProgram|OpenQASMProgram)\.write$:
+    \import os
+    def write(self, path: str | bytes | os.PathLike[str | bytes]) -> None:
+        \doc
+
+mqt\.core\.mlir\.QIRProgram\.write_bitcode$:
+    \import os
+    def write_bitcode(self, path: str | bytes | os.PathLike[str | bytes], *, copy: bool = False) -> None:
+        \doc
+
+mqt\.core\.qdmi\.Session\.__init__$:
+    \import os
+    def __init__(
+        self,
+        *,
+        driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
+        token: str | None = None,
+        auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
+        auth_url: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        project_id: str | None = None,
+        custom1: str | None = None,
+        custom2: str | None = None,
+        custom3: str | None = None,
+        custom4: str | None = None,
+        custom5: str | None = None,
+    ) -> None: ...
+
+mqt\.core\.qdmi\.open_device$:
+    \import os
+    def open_device(
+        device_id: str,
+        *,
+        driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
+        token: str | None = None,
+        auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
+        auth_url: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        project_id: str | None = None,
+        custom1: str | None = None,
+        custom2: str | None = None,
+        custom3: str | None = None,
+        custom4: str | None = None,
+        custom5: str | None = None,
+    ) -> Device:
+        \doc
+
+mqt\.core\.qdmi\.builtin_driver\.add_manifest$:
+    \import os
+    def add_manifest(manifest_path: str | bytes | os.PathLike[str | bytes]) -> None:
+        \doc
+
+mqt\.core\.qdmi\.builtin_driver\.open_device$:
+    \import os, mqt.core.qdmi
+    def open_device(
+        device_id: str,
+        *,
+        driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
+        base_url: str | None = None,
+        token: str | None = None,
+        auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
+        auth_url: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        device_config: str | None = None,
+        device_config_file: str | bytes | os.PathLike[str | bytes] | None = None,
+        custom1: str | None = None,
+        custom2: str | None = None,
+        custom3: str | None = None,
+        custom4: str | None = None,
+        custom5: str | None = None,
+    ) -> mqt.core.qdmi.Device:
+        \doc
+
+mqt\.core\.(?:dd\.Control|qdmi\.(?:Job|Device(?:\.(?:Site|Operation))?))\.(__eq__|__ne__)$:
+    \from typing_extensions import override
+    @override
+    def \1(self, arg: object, /) -> bool: ...
+
+mqt\.core\.dd\.Control\.__hash__$:
+    \from typing_extensions import override
+    @override
+    def __hash__(self) -> int: ...

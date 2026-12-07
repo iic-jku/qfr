@@ -6,10 +6,25 @@
 #
 # Licensed under the MIT License
 
-"""Native QDMI readout for Qiskit."""
+"""Qiskit backend integration."""
+
+import qiskit.transpiler
 
 import mqt.core.mlir
 import mqt.core.qdmi
+
+def backend_target(environment: mqt.core.mlir.TargetEnvironment, description: str) -> qiskit.transpiler.Target | None:
+    """Build the Qiskit transpiler target of a device environment.
+
+    Args:
+        environment: Device target and payload capabilities.
+        description: Description of the Qiskit target.
+
+    Returns:
+        The native operations on computational sites with their calibration, and
+        the supported control flow, or None if no site supports single-qubit gates
+        and measurement.
+    """
 
 class ResultDecodingError(ValueError):
     """The provider result violates its declared shot count or output layout."""

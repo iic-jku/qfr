@@ -167,22 +167,6 @@ def test_simulate_rejects_state_from_different_package() -> None:
     target_package.dec_ref_vec(target_zero)
 
 
-def test_entry_func_required() -> None:
-    """Programs without a func.func raise ValueError."""
-    # Top-level qco op satisfies dialect checks but provides no entry function.
-    program = QCOProgram.from_mlir_str("""
-module {
-  %theta = arith.constant 0.0 : f64
-  qco.gphase(%theta)
-}
-""")
-    package = DDPackage(1)
-    with pytest.raises(ValueError, match=r"no func\.func"):
-        program.build_functionality(package)
-    with pytest.raises(ValueError, match=r"no func\.func"):
-        build_functionality(program)
-
-
 @pytest.mark.parametrize(
     "kind",
     [

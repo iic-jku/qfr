@@ -12,9 +12,9 @@
 
 #include "qdmi/common/Common.hpp"
 #include "qdmi/common/DeviceConfiguration.hpp"
-#include "qdmi/driver/DriverExtension.hpp"
 
 #include "qdmi/client.h"
+#include "qdmi/driver/DriverExtension.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -615,6 +616,52 @@ Operation::getParametersNum(const std::vector<Site>& sites,
   return queryProperty<size_t>(QDMI_OPERATION_PROPERTY_PARAMETERSNUM, sites,
                                params);
 }
+Expected<Operation::ParameterDomain> Operation::getParameterDomain() const {
+  auto endpoints = queryBuffer<std::vector<double>>(
+      [&](size_t size, void* value, size_t* sizeRet) {
+        const auto status = api().device_query_operation_property(
+            device_, operation_, 0, nullptr, 0, nullptr,
+            QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN, size, value, sizeRet);
+        // A 1.4.0 or earlier driver or device may reject the new identifier on
+        // the size query.
+        return value == nullptr && status == QDMI_ERROR_INVALIDARGUMENT
+                   ? static_cast<int>(QDMI_ERROR_NOTSUPPORTED)
+                   : status;
+      },
+      "Sizing operation parameter domain",
+      "Reading operation parameter domain");
+  if (!endpoints) {
+    return endpoints.takeError();
+  }
+  if (!*endpoints) {
+    return ParameterDomain{};
+  }
+  auto count = getParametersNum();
+  if (!count) {
+    return count.takeError();
+  }
+  const auto& data = **endpoints;
+  if (data.empty() || *count == 0 || data.size() % 2 != 0 ||
+      data.size() / 2 % *count != 0) {
+    return makeError(QDMI_ERROR_INVALIDARGUMENT,
+                     "Incomplete operation parameter domain");
+  }
+  ParameterDomain result;
+  for (size_t offset = 0; offset < data.size();) {
+    auto& row = result.emplace_back();
+    row.reserve(*count);
+    for (size_t i = 0; i < *count; ++i) {
+      const auto lo = data.at(offset++);
+      const auto hi = data.at(offset++);
+      if (!std::isfinite(lo) || !std::isfinite(hi) || lo > hi) {
+        return makeError(QDMI_ERROR_INVALIDARGUMENT,
+                         "Invalid operation parameter range");
+      }
+      row.emplace_back(lo, hi);
+    }
+  }
+  return result;
+}
 Expected<std::optional<uint64_t>>
 Operation::getDuration(const std::vector<Site>& sites,
                        const std::vector<double>& params) const {
@@ -926,6 +973,16 @@ Expected<Job> requireJob(Expected<std::optional<Job>> job) {
   }
   return std::move(**job);
 }
+
+Expected<std::optional<Job>>
+submitPreparedJob(Expected<std::optional<Job>> job) {
+  if (job && *job) {
+    if (auto error = (*job)->submit()) {
+      return error;
+    }
+  }
+  return job;
+}
 } // namespace
 
 Expected<Job> Device::submitJob(const std::string& program,
@@ -964,6 +1021,13 @@ Expected<std::optional<Job>>
 Device::trySubmitJob(const std::span<const std::string> programs,
                      const QDMI_Program_Format format,
                      const JobParameters& parameters) const {
+  return submitPreparedJob(tryPrepareJob(programs, format, parameters));
+}
+
+Expected<std::optional<Job>>
+Device::tryPrepareJob(const std::span<const std::string> programs,
+                      const QDMI_Program_Format format,
+                      const JobParameters& parameters) const {
   if (isBinaryProgramFormat(format)) {
     return qdmi::makeError(
         QDMI_ERROR_INVALIDARGUMENT,
@@ -981,7 +1045,7 @@ Device::trySubmitJob(const std::span<const std::string> programs,
     sizes.push_back(bytes->size());
     pointers.push_back(bytes->data());
   }
-  return submitJobImpl(format, sizes, pointers, parameters);
+  return tryPrepareJobImpl(format, sizes, pointers, parameters);
 }
 
 Expected<Job>
@@ -995,6 +1059,12 @@ Expected<std::optional<Job>>
 Device::trySubmitJob(const std::span<const std::span<const std::byte>> programs,
                      const QDMI_Program_Format format,
                      const JobParameters& parameters) const {
+  return submitPreparedJob(tryPrepareJob(programs, format, parameters));
+}
+
+Expected<std::optional<Job>> Device::tryPrepareJob(
+    const std::span<const std::span<const std::byte>> programs,
+    const QDMI_Program_Format format, const JobParameters& parameters) const {
   std::vector<size_t> sizes;
   std::vector<const void*> pointers;
   sizes.reserve(programs.size());
@@ -1003,7 +1073,7 @@ Device::trySubmitJob(const std::span<const std::span<const std::byte>> programs,
     sizes.push_back(program.size());
     pointers.push_back(program.data());
   }
-  return submitJobImpl(format, sizes, pointers, parameters);
+  return tryPrepareJobImpl(format, sizes, pointers, parameters);
 }
 
 Expected<Job> Device::createJob(const JobParameters& parameters) const {
@@ -1026,6 +1096,15 @@ Expected<Job> Device::createJob(const JobParameters& parameters) const {
       }
     }
   }
+  if (parameters.seed) {
+    if (auto error =
+            qdmi::checkError(api().job_set_parameter(
+                                 jobWrapper, QDMI_JOB_PARAMETER_SEED,
+                                 sizeof(*parameters.seed), &*parameters.seed),
+                             "Setting simulator seed")) {
+      return error;
+    }
+  }
   // Devices check program support against the configured shot count.
   if (const auto& shots = parameters.shots) {
     const auto result = api().job_set_parameter(
@@ -1041,10 +1120,10 @@ Expected<Job> Device::createJob(const JobParameters& parameters) const {
 }
 
 Expected<std::optional<Job>>
-Device::submitJobImpl(const QDMI_Program_Format format,
-                      const std::span<const size_t> sizes,
-                      const std::span<const void* const> programs,
-                      const JobParameters& parameters) const {
+Device::tryPrepareJobImpl(const QDMI_Program_Format format,
+                          const std::span<const size_t> sizes,
+                          const std::span<const void* const> programs,
+                          const JobParameters& parameters) const {
   auto job = createJob(parameters);
   if (!job) {
     return job.takeError();
@@ -1066,9 +1145,6 @@ Device::submitJobImpl(const QDMI_Program_Format format,
       return error;
     }
   }
-  if (auto error = qdmi::checkError(api().job_submit(*job), "Submitting job")) {
-    return error;
-  }
   return std::optional<Job>{std::move(*job)};
 }
 
@@ -1086,6 +1162,29 @@ Expected<bool> Device::supportsJob(const QDMI_Program_Format format,
     return false;
   }
   if (auto error = qdmi::checkError(result, "Checking program support")) {
+    return error;
+  }
+  return true;
+}
+
+Expected<bool> Device::supportsSeed() const {
+  QDMI_Job job = nullptr;
+  auto result = api().device_create_job(device_, &job);
+  if (result == QDMI_SUCCESS) {
+    const Job probe{job, session_};
+    result =
+        api().job_set_parameter(probe, QDMI_JOB_PARAMETER_SEED, 0, nullptr);
+    // Drivers and devices built before QDMI 1.4.1 may reject the seed enum.
+    if (result == QDMI_ERROR_INVALIDARGUMENT) {
+      return false;
+    }
+  }
+  if (result == QDMI_ERROR_NOTSUPPORTED ||
+      result == QDMI_ERROR_PERMISSIONDENIED) {
+    return false;
+  }
+  if (auto error =
+          qdmi::checkError(result, "Checking simulator seed support")) {
     return error;
   }
   return true;
@@ -1128,6 +1227,10 @@ Error Device::setCustomJobParam(QDMI_Job job, const QDMI_Job_Parameter param,
   }
   return qdmi::checkError(api().job_set_parameter(job, param, size, data),
                           "Setting custom parameter");
+}
+
+Error Job::submit() const {
+  return qdmi::checkError(api().job_submit(job_.get()), "Submitting job");
 }
 
 Expected<QDMI_Job_Status> Job::check() const {
@@ -1230,6 +1333,17 @@ Expected<size_t> Job::getNumShots() const {
     return error;
   }
   return numShots;
+}
+
+Expected<uint32_t> Job::getSeed() const {
+  uint32_t seed = 0;
+  if (auto error = qdmi::checkError(
+          api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_SEED,
+                                   sizeof(seed), &seed, nullptr),
+          "Querying simulator seed")) {
+    return error;
+  }
+  return seed;
 }
 
 Expected<size_t> Job::getNumPrograms() const {

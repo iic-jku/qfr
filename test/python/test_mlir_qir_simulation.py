@@ -35,10 +35,11 @@ def test_compiled_qir_preserves_phase_and_program(output: OutputFormat) -> None:
     before = str(program)
     np.testing.assert_allclose(program.simulate(), expected, atol=1e-12)
     np.testing.assert_allclose(simulate(program), expected, atol=1e-12)
-    counts = program.sample(shots=1024, seed=71)
+    # nanobind accepts NumPy integer scalars through the integer protocol.
+    counts = program.sample(shots=1024, seed=np.uint32(2**32 - 1))  # ty: ignore[invalid-argument-type]
     assert set(counts) == {"10", "11"}
     assert abs(counts["11"] - 512) < 6 * np.sqrt(1024 / 4)
-    assert sample(program, shots=1024, seed=71) == counts
+    assert sample(program, shots=1024, seed=2**32 - 1) == counts
     assert program.sample(shots=0) == {}
     assert str(program) == before
 

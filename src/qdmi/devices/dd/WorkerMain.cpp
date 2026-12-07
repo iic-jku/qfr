@@ -18,9 +18,11 @@
 #include "mqt/Dialect/QIR/Execution/JIT/Session.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
+#include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 #include "qdmi/common/Diagnostics.hpp"
 
 #include "NativeCommands.h"
+#include "Operations.hpp"
 #include "WorkerProtocol.hpp"
 #include "WorkerTransport.hpp"
 
@@ -42,6 +44,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -63,7 +66,7 @@ struct Execution {
   const WorkerStream* stream_;
   std::string_view program_;
   size_t numShots_;
-  std::optional<uint64_t> seed_;
+  std::optional<uint32_t> seed_;
   bool captureQIROutput_;
   size_t maxWorkers_;
   bool automaticWorkers_;
@@ -87,10 +90,15 @@ struct Execution {
     }
     return slots.count;
   }
-  bool qasmProgram() {
+  bool qasmProgram(bool nativeOpenQASM2) {
     auto qcProgram = mlir::QCProgram::fromOpenQASMString(program_);
     if (!qcProgram) {
       qdmi::diagnostics::error("{0}", llvm::toString(qcProgram.takeError()));
+      return false;
+    }
+    if (nativeOpenQASM2 &&
+        llvm::failed(mlir::qc::detail::defineNativeOpenQASM2OpaqueGates(
+            qcProgram->module(), qdmi::dd::supportsFixedOperation))) {
       return false;
     }
     auto qcoProgram = std::move(*qcProgram).intoQCO();
@@ -107,9 +115,9 @@ struct Execution {
       mlir::qco::DDSamplingState retainedState;
       const size_t workers = automaticWorkers_ ? 0 : maxWorkers_;
       auto counts = mlir::qco::sample(
-          entryPoint, numShots_, seed_.value_or(0),
-          mlir::qco::DDArgumentBindings{}, nullptr, &retainedState,
-          {.maxQubits = maxQubits_}, workers, [&](size_t desired) {
+          entryPoint, numShots_, seed_, mlir::qco::DDArgumentBindings{},
+          nullptr, &retainedState, {.maxQubits = maxQubits_}, workers,
+          [&](size_t desired) {
             return requestWorkers(std::min(desired, maxWorkers_));
           });
       if (llvm::failed(counts)) {
@@ -146,14 +154,14 @@ struct Execution {
                              : ::qir::ADAPTIVE_PROFILE;
     const bool sampling = numShots_ != 0;
     const bool capture = sampling && captureQIROutput_;
+    const auto seed = seed_ ? *seed_ : std::random_device{}();
     std::optional<raw_string_ostream> output;
     auto created = ::qir::JitSession::create(
         irBytes, "QDMI job",
         sampling ? ::qir::Execution::Sampling
                  : ::qir::Execution::StateExtraction,
-        sampling ? seed_ : std::nullopt,
-        capture ? &output.emplace(qirOutput_.emplace()) : nullptr, maxQubits_,
-        profile);
+        seed, capture ? &output.emplace(qirOutput_.emplace()) : nullptr,
+        maxQubits_, profile);
     if (!created) {
       llvm::errs() << llvm::toString(created.takeError()) << "\n";
       return false;
@@ -229,9 +237,7 @@ struct Execution {
         counts_.insert(std::move(entry));
       }
     } else {
-      const auto streams = ::dd::makeShotStreams(
-          numShots_, streamCount,
-          seed_ ? *seed_ : ::qir::Runtime::generateRandomSeed());
+      const auto streams = ::dd::makeShotStreams(numShots_, streamCount, seed);
       struct StreamResult {
         std::string shots;
         std::string records;
@@ -377,7 +383,7 @@ qdmi::dd::WorkerResponse execute(const qdmi::dd::WorkerRequest& request,
   const bool qasm = request.format == QDMI_PROGRAM_FORMAT_QASM2 ||
                     request.format == QDMI_PROGRAM_FORMAT_QASM3;
   response.succeeded =
-      qasm ? execution.qasmProgram()
+      qasm ? execution.qasmProgram(request.format == QDMI_PROGRAM_FORMAT_QASM2)
            : execution.qirProgram(
                  static_cast<QDMI_Program_Format>(request.format));
   if (response.succeeded) {

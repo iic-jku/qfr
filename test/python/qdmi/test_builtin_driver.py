@@ -151,7 +151,7 @@ device = open_ddsim_device(1)
 results = []
 for workers in (0, 4):
     job = device.submit_job(program, ProgramFormat.QIR_ADAPTIVE_STRING, 1024,
-                            custom1=17, custom2=True, custom3=workers)
+                            seed=0, custom2=True, custom3=workers)
     assert job.wait()
     results.append([job.get_counts(), job.get_shots()])
 print(json.dumps(results))
@@ -190,9 +190,7 @@ def test_adaptive_qir_histogram_preserves_bit_order() -> None:
     device = open_ddsim_device(2)
     results = []
     for capture in (False, True):
-        job = device.submit_job(
-            program, ProgramFormat.QIR_ADAPTIVE_STRING, 1024, custom1=17, custom2=capture, custom3=4
-        )
+        job = device.submit_job(program, ProgramFormat.QIR_ADAPTIVE_STRING, 1024, seed=17, custom2=capture, custom3=4)
         assert job.wait()
         counts = job.get_counts()
         assert set(counts) == {"10", "11"}

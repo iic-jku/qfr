@@ -15,7 +15,6 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
-#include "mqt/Dialect/MQT/Transforms/LegalizePayloadControlFlow.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
@@ -66,8 +65,8 @@
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
-#include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/DialectConversion.h"
@@ -141,6 +140,11 @@ void registerQIRClassicalTensorDialects(DialectRegistry& registry) {
   tensor::registerBufferizableOpInterfaceExternalModels(registry);
 }
 
+/// Bufferize classical tensors and expose strided-copy loops before lowering.
+///
+/// Load the dialects registered by `registerQIRClassicalTensorDialects` first.
+static LogicalResult prepareQIRClassicalMemory(ModuleOp moduleOp);
+
 FailureOr<std::optional<PayloadSpecification>>
 prepareQIRTarget(ModuleOp moduleOp, QIRProfile profile, LoweringState& state,
                  function_ref<LogicalResult(OpPassManager&)> runPipeline,
@@ -171,8 +175,8 @@ prepareQIRTarget(ModuleOp moduleOp, QIRProfile profile, LoweringState& state,
     }
     OpPassManager preparation(ModuleOp::getOperationName());
     preparation.addPass(mqt::createPromoteClassicalMemory());
-    if (failed(runPipeline(preparation)) ||
-        failed(mqt::legalizePayloadControlFlow(moduleOp, payload))) {
+    preparation.addPass(mqt::createLegalizeControlFlow());
+    if (failed(runPipeline(preparation))) {
       return failure();
     }
     // QIR can classify a while loop as counted after dependence analysis.
@@ -205,7 +209,7 @@ finalizeQIRMetadata(ModuleOp moduleOp, QIRProfile profile,
   return payload ? qir::validateCapabilities(moduleOp, *payload) : success();
 }
 
-LogicalResult prepareQIRClassicalMemory(ModuleOp moduleOp) {
+static LogicalResult prepareQIRClassicalMemory(ModuleOp moduleOp) {
   // Read-only tensors and explicit destinations need no alias analysis.
   bufferization::BufferizationOptions options;
   options.allowUnknownOps = true;
@@ -425,7 +429,7 @@ static LogicalResult convertUnitaryToCallOp(
 
   std::string nativeName;
   SmallVector<Value> callParameters(parameters);
-  bool aliasCall = false;
+  bool nativeDeclaration = false;
   if (state.nativeTarget) {
     auto unitary = cast<UnitaryOpInterface>(op.getOperation());
     SmallVector<Value> qubits(controls);
@@ -451,11 +455,16 @@ static LogicalResult convertUnitaryToCallOp(
           callParameters.push_back(parameter);
         }
       }
-      fnName = nativeName;
-      aliasCall = true;
+      nativeDeclaration = true;
       if (alias->globalPhase != 0.) {
         emitNativePhase(rewriter, op, -alias->globalPhase, state);
       }
+    }
+    if (!genericControls && !controls.empty() && fnName == genericName) {
+      nativeDeclaration = true;
+    }
+    if (nativeDeclaration) {
+      fnName = nativeName;
     }
   }
   auto call = qir::emitQISCall(rewriter, op, op.getLoc(), callParameters,
@@ -464,7 +473,7 @@ static LogicalResult convertUnitaryToCallOp(
     call->setAttr(qir::QIR_NATIVE_NAME_ATTR,
                   rewriter.getStringAttr(nativeName));
   }
-  if (aliasCall) {
+  if (nativeDeclaration) {
     auto declaration = SymbolTable::lookupNearestSymbolFrom<LLVM::LLVMFuncOp>(
         call, call.getCalleeAttr());
     for (auto index = callParameters.size();
@@ -855,9 +864,10 @@ nameOpaqueQIRGates(ModuleOp moduleOp,
         }
       }
       const auto* capability =
-          target->findOperation(name, sites.size(), values, sites).capability;
+          target->findNativeCall(name, sites.size(), values, sites);
       if (capability == nullptr) {
-        return call.emitError("external gate is not native for the target");
+        return call.emitError("external gate is not native for the target: ")
+               << name;
       }
       call->setAttr(qir::QIR_NATIVE_NAME_ATTR,
                     StringAttr::get(ctx, (Twine("__quantum__qis__") +
@@ -916,6 +926,10 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
                                       bool allowComputedOutputs) {
   auto funcOp = mqt::getEntryPoint(cast<ModuleOp>(moduleOp));
   bool hasInvalidMemory = false;
+  const auto isQubitRegister = [](Type type) {
+    auto memref = dyn_cast<MemRefType>(type);
+    return memref && isa<QubitType>(memref.getElementType());
+  };
   moduleOp->walk([&](Operation* operation) {
     operation->removeAttr(qir::QIR_NATIVE_NAME_ATTR);
     if (isa<cbit::AllocOp, MeasureOp>(operation) &&
@@ -924,18 +938,36 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
                            "allocations in the entry function");
       hasInvalidMemory = true;
     }
-    if (!isa<func::CallOp, func::CallIndirectOp>(operation)) {
-      return;
-    }
-    const auto isQubitRegister = [](Type type) {
-      auto memref = dyn_cast<MemRefType>(type);
-      return memref && isa<QubitType>(memref.getElementType());
-    };
-    if (llvm::any_of(operation->getOperandTypes(), isQubitRegister) ||
-        llvm::any_of(operation->getResultTypes(), isQubitRegister)) {
-      operation->emitError("QIR conversion requires quantum-register calls to "
-                           "be inlined; compile the program before export");
+
+    // Quantum registers lower to pointers. Passing one to an operation
+    // lowered separately can request an incompatible memref descriptor.
+    if (auto function = dyn_cast<func::FuncOp>(operation);
+        function && !function.isExternal() &&
+        llvm::any_of(function.getArguments(), [&](Value argument) {
+          return !argument.use_empty() && isQubitRegister(argument.getType());
+        })) {
+      function.emitError("QIR conversion requires quantum-register calls to "
+                         "be inlined; compile the program before export");
       hasInvalidMemory = true;
+    }
+    const bool isCall = isa<func::CallOp, func::CallIndirectOp>(operation);
+    const bool transfersValue =
+        isCall ||
+        isa<BranchOpInterface, RegionBranchOpInterface,
+            RegionBranchTerminatorOpInterface, arith::SelectOp, func::ReturnOp>(
+            operation);
+    if (transfersValue &&
+        (llvm::any_of(operation->getOperandTypes(), isQubitRegister) ||
+         llvm::any_of(operation->getResultTypes(), isQubitRegister))) {
+      operation->emitError(
+          isCall ? "QIR conversion requires quantum-register calls to be "
+                   "inlined; compile the program before export"
+                 : "QIR conversion does not support selecting or forwarding "
+                   "quantum register handles");
+      hasInvalidMemory = true;
+    }
+    if (!isCall) {
+      return;
     }
     const auto isRegister = [](Type type) {
       return isa<cbit::RegisterType>(type);

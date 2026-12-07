@@ -182,6 +182,15 @@ the GIL. Concurrent calls into a shared device or job must satisfy the device
 implementation's thread safety requirements; releasing the GIL does not
 serialize device access.
 
+### Simulator seed
+
+On devices that support seeded execution, pass `seed` to set an unsigned 32-bit
+seed and read it back with `job.seed`. For a program list, the property returns
+the supplied base seed. Reading it on an unseeded job reports
+`QDMI_ERROR_BADSTATE`. Devices without seed support report
+`QDMI_ERROR_NOTSUPPORTED`. A driver or device built against QDMI 1.4.0 may
+report `QDMI_ERROR_INVALIDARGUMENT` for the seed parameter or property.
+
 ### Custom job parameter types
 
 The `custom1` through `custom5` arguments of
@@ -232,4 +241,3 @@ capabilities; hardware-only SC models do not accept programs for execution.
 | Device `CUSTOM2`    | `mqt.compiler-target.v1:all-to-all-homogeneous`      |
 | Device `CUSTOM3`    | `mqt.payload-capabilities.v1` JSON                   |
 | Operation `CUSTOM1` | `mqt.compiler-target.v1:arbitrary-positive-controls` |
-| Operation `CUSTOM2` | `mqt.operation-parameters.v1` JSON                   |

@@ -289,11 +289,10 @@ Explain each map's domain and direction beside its API. Review technical
 references as well as guides for unnecessary shorthand; precision does not
 require unexplained compound names.
 
-When terminology is uncertain, record the term, affected uses, source evidence,
-and proposed action in an audit for review. Lack of a source is a reason to
-investigate, not proof that a term was invented. Coordinate approved terminology
-changes across guides, API descriptions, and examples without silently renaming
-public symbols.
+When terminology is uncertain, give reviewers the term, affected uses, source
+evidence, and proposed wording. Lack of a source is a reason to investigate, not
+proof that a term was invented. Coordinate approved terminology changes across
+guides, API descriptions, and examples without silently renaming public symbols.
 
 ### Reviewing prose
 
@@ -328,7 +327,11 @@ workflow details on demand. Define outcomes and constraints rather than
 prescribing each step. Complete authorized work through relevant validation;
 repeat checks only for new changes, failures, or unresolved concerns.
 
-Plans and audit files should preserve useful decisions, not log routine tasks.
+Keep working notes with the task. When someone else needs to resume it, record
+the open question, the evidence so far, and the next step. Document a lasting
+design constraint where contributors maintain the affected subsystem and link to
+the specification or maintainer decision that establishes it.
+
 Benchmark only when requested or needed to answer a concrete performance
 question. Keep ad hoc experiments outside the repository unless explicitly
 requested.
@@ -633,6 +636,9 @@ infrastructure. Adapt the useful principles from the [MLIR Testing Guide]
 - Verify input and successful output around pass-pipeline tests.
 - Expose behavioral fixes through an existing workflow when possible; add a
   focused regression only for a contract it cannot cover.
+- Add MLIR unit tests to the executable of their area (`Dialect`, `Conversion`,
+  `Target`, or `Compiler`). Each executable links its own copy of the static
+  MLIR libraries, so a new one costs a full link.
 
 ### Debugging
 

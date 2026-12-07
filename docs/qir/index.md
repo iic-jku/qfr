@@ -55,7 +55,7 @@ base_llvm = base.to_llvm_ir(copy=True)
 print(base_llvm)
 ```
 
-For synchronous simulation, the program provides `sample(shots=1024, seed=0)`
+For synchronous simulation, the program provides `sample(shots=1024, seed=None)`
 and `simulate()` without consuming it. These use the bundled DDSIM worker;
 `simulate()` returns an uncollapsed NumPy statevector in QIR runtime qubit
 order, which can differ from source-circuit order after compilation. It rejects
@@ -97,11 +97,11 @@ programs unless `copy=True` is set.
 
 For a synchronous result, pass LLVM text as `str` or bitcode as `bytes` to
 `sample` or `simulate`. MQT Core reads the entry point's Base or Adaptive
-profile and the QIR version from module metadata. QIR supports seed `0` for
-randomness and positive signed 32-bit seeds. Reproducibility requires the same
-program, build, execution path, and worker configuration. A profile declaration
-is not LLVM conformance validation. Use the QDMI job API below for asynchronous
-execution and additional result types.
+profile and the QIR version from module metadata. Omit `seed` for fresh
+randomness or pass an unsigned 32-bit integer for reproducible sampling.
+Reproducibility requires the same program, build, execution path, and worker
+configuration. A profile declaration is not LLVM conformance validation. Use the
+QDMI job API below for asynchronous execution and additional result types.
 
 ```{code-cell} ipython3
 from mqt.core.mlir import sample, simulate
@@ -126,21 +126,20 @@ from mqt.core.qdmi import ProgramFormat
 from mqt.core.qdmi import open_device
 
 device = open_device("mqt.ddsim.default")
-job = device.submit_job(base_llvm, ProgramFormat.QIR_BASE_STRING, num_shots=256, custom1=7)
+job = device.submit_job(base_llvm, ProgramFormat.QIR_BASE_STRING, num_shots=256, seed=7)
 assert job.wait()
 counts = job.get_counts()
 assert set(counts) <= {"00", "11"} and sum(counts.values()) == 256
 counts
 ```
 
-`custom1` is DDSIM's positive integer sampling seed. Use
-{py:meth}`~mqt.core.mlir.QIRProgram.to_bitcode` to serialize the same program to
-LLVM bitcode, then submit those bytes without an intermediate file:
+Use {py:meth}`~mqt.core.mlir.QIRProgram.to_bitcode` to serialize the same
+program to LLVM bitcode, then submit those bytes without an intermediate file:
 
 ```{code-cell} ipython3
 bitcode = base.to_bitcode()
 assert isinstance(bitcode, bytes)
-binary_job = device.submit_job(bitcode, ProgramFormat.QIR_BASE_MODULE, num_shots=256, custom1=7)
+binary_job = device.submit_job(bitcode, ProgramFormat.QIR_BASE_MODULE, num_shots=256, seed=7)
 assert binary_job.wait()
 assert binary_job.get_program(bytes) == bitcode
 assert binary_job.get_counts() == counts
@@ -214,7 +213,7 @@ for payload, program_format in (
     (adaptive_llvm, ProgramFormat.QIR_ADAPTIVE_STRING),
     (adaptive_bitcode, ProgramFormat.QIR_ADAPTIVE_MODULE),
 ):
-    adaptive_job = device.submit_job(payload, program_format, num_shots=32, custom1=7)
+    adaptive_job = device.submit_job(payload, program_format, num_shots=32, seed=7)
     assert adaptive_job.wait()
     assert adaptive_job.get_counts() == {"0": 32}
     print(program_format.name, adaptive_job.get_counts())
@@ -252,7 +251,7 @@ When execution is the goal, let the compiler select a device-compatible format:
 from mqt.core.mlir import submit_program
 
 compiled = compile_program(circuit, target=device)
-qiskit_job = submit_program(compiled, target=device, num_shots=256, custom1=7)
+qiskit_job = submit_program(compiled, target=device, num_shots=256, seed=7)
 assert qiskit_job.wait()
 assert set(qiskit_job.get_counts()) <= {"00", "11"}
 print(compiled.program_format.name)
@@ -279,7 +278,7 @@ from `CustomProperty.CUSTOM1`:
 from mqt.core.qdmi import CustomProperty
 
 recorded_job = device.submit_job(
-    adaptive_bitcode, ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=2, custom1=7, custom2=True
+    adaptive_bitcode, ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=2, seed=7, custom2=True
 )
 assert recorded_job.wait()
 output = recorded_job.get_custom_result(CustomProperty.CUSTOM1, str)
@@ -290,9 +289,8 @@ print("Counts:", recorded_job.get_counts())
 assert recorded_job.get_counts() == {"0": 2}
 ```
 
-The parameter and result slots are separate: **job parameter CUSTOM1** is the
-seed; **job result CUSTOM1** contains the captured text. The same capture API
-works for Base and Adaptive profiles, with text or bitcode input.
+**Job result CUSTOM1** contains the captured text. The same capture API works
+for Base and Adaptive profiles, with text or bitcode input.
 
 Capture is off by default. The stream uses QIR record order; QDMI shots and
 counts place the highest-index bit first. Capture jobs provide both results, and

@@ -15,6 +15,7 @@ from typing import Annotated, overload
 
 import numpy as np
 from numpy.typing import NDArray
+from typing_extensions import override
 
 from mqt.core.qdmi import builtin_driver as builtin_driver
 
@@ -24,9 +25,9 @@ class Session:
     def __init__(
         self,
         *,
-        driver_path: str | os.PathLike | None = None,
+        driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
         token: str | None = None,
-        auth_file: str | os.PathLike | None = None,
+        auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
         auth_url: str | None = None,
         username: str | None = None,
         password: str | None = None,
@@ -51,9 +52,9 @@ class Session:
 def open_device(
     device_id: str,
     *,
-    driver_path: str | os.PathLike | None = None,
+    driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
     token: str | None = None,
-    auth_file: str | os.PathLike | None = None,
+    auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
     auth_url: str | None = None,
     username: str | None = None,
     password: str | None = None,
@@ -190,6 +191,10 @@ class Job:
         """Returns an indexed result as exact bytes."""
 
     @property
+    def seed(self) -> int:
+        """The explicit base seed of the job."""
+
+    @property
     def num_shots(self) -> int:
         """The number of shots."""
 
@@ -197,7 +202,9 @@ class Job:
     def queue_position(self) -> int | None:
         """The number of jobs ahead in the queue, or None if unavailable or not applicable in the current state."""
 
+    @override
     def __eq__(self, arg: object, /) -> bool: ...
+    @override
     def __ne__(self, arg: object, /) -> bool: ...
 
     class Status(enum.Enum):
@@ -347,6 +354,9 @@ class Device:
     def supported_program_formats(self) -> list[ProgramFormat]:
         """Returns the list of program formats supported by the device."""
 
+    def supports_seed(self) -> bool:
+        """Check whether jobs in this session accept a simulator seed."""
+
     def child_devices(self) -> list[Device]:
         """Returns the direct child devices managed by this device."""
 
@@ -384,6 +394,7 @@ class Device:
         program_format: ProgramFormat,
         num_shots: int | None = None,
         *,
+        seed: int | None = None,
         custom1: str | bool | float | bytes | None = None,
         custom2: str | bool | float | bytes | None = None,
         custom3: str | bool | float | bytes | None = None,
@@ -398,6 +409,7 @@ class Device:
         program_format: ProgramFormat,
         num_shots: int | None = None,
         *,
+        seed: int | None = None,
         custom1: str | bool | float | bytes | None = None,
         custom2: str | bool | float | bytes | None = None,
         custom3: str | bool | float | bytes | None = None,
@@ -409,7 +421,9 @@ class Device:
     def retrieve_job_by_id(self, job_id: str) -> Job:
         """Retrieves an existing job by its device-provided ID."""
 
+    @override
     def __eq__(self, arg: object, /) -> bool: ...
+    @override
     def __ne__(self, arg: object, /) -> bool: ...
 
     class Site:
@@ -475,7 +489,9 @@ class Device:
             when the custom slot is unsupported.
             """
 
+        @override
         def __eq__(self, arg: object, /) -> bool: ...
+        @override
         def __ne__(self, arg: object, /) -> bool: ...
 
     class Operation:
@@ -489,6 +505,9 @@ class Device:
 
         def parameters_num(self, sites: Sequence[Device.Site] = ..., params: Sequence[float] = ...) -> int:
             """Returns the number of parameters the operation has."""
+
+        def parameter_domain(self) -> list[list[tuple[float, float]]]:
+            """Return the operation's parameter domain. An empty list means its numeric parameters are unrestricted."""
 
         def duration(self, sites: Sequence[Device.Site] = ..., params: Sequence[float] = ...) -> int | None:
             """Returns the duration of the operation."""
@@ -572,5 +591,7 @@ class Device:
             when the custom slot is unsupported.
             """
 
+        @override
         def __eq__(self, arg: object, /) -> bool: ...
+        @override
         def __ne__(self, arg: object, /) -> bool: ...

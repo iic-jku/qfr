@@ -54,6 +54,7 @@ target_link_libraries(
     MQTCompilerDriver
     MQTCompilerCatalystAdapter
     MQTQDMIExecution
+    MQTQDMIRuntime
     MQTCompilerPipeline
     MLIRAnalysis
     MLIRMQTDialect

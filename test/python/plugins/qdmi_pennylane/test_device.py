@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import pytest
+from typing_extensions import override
 
 from mqt.core import UntestedVersionWarning
 from mqt.core.mlir import CompilationOptions, QCProgram, TargetEnvironment, serialize_program
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
 
     from mqt.core.mlir import CompiledProgram
     from mqt.core.plugins.pennylane import QDMIDevice
-    from mqt.core.typing import QDMISessionParameters
+    from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
 
 
 @pytest.fixture(scope="module")
@@ -43,7 +44,7 @@ def ddsim_device() -> partial[QDMIDevice]:
     """
     from mqt.core.plugins.pennylane import QDMIDevice
 
-    return partial(QDMIDevice, "mqt.ddsim.default", session_parameters={"custom1": "16"})
+    return partial[QDMIDevice](QDMIDevice, "mqt.ddsim.default", session_parameters={"custom1": "16"})
 
 
 @pytest.mark.parametrize("installed", ["0.14.1", "0.15.0rc1", "1.0.0rc1", "1.0.0"])
@@ -74,6 +75,8 @@ def test_validates_configuration_and_width() -> None:
         QDMIDevice("mqt.ddsim.default", device=provider)
     with pytest.raises(PennyLaneConfigurationError, match="session_parameters"):
         QDMIDevice(device=provider, session_parameters={"token": "unused"})
+    with pytest.raises(PennyLaneConfigurationError, match=r"Unknown QDMI job parameter.*seed"):
+        QDMIDevice(device=provider, job_parameters=cast("QDMIJobParameters", {"seed": 42}))
 
 
 @pytest.mark.parametrize("value", [-1, True])
@@ -101,13 +104,15 @@ def test_compiles_only_requested_wires(ddsim_device: partial[QDMIDevice], *, all
     assert entry.result.shape == (2, 8 if all_wires else 1)
 
 
-def test_forwards_job_parameters(ddsim_device: partial[QDMIDevice]) -> None:
-    """The DDSIM seed reaches the provider through native submission."""
+def test_forwards_device_seed(ddsim_device: partial[QDMIDevice]) -> None:
+    """The device seed reaches the provider through native submission."""
     import pennylane as qp
 
     tape = qp.tape.QuantumScript([qp.Hadamard(0)], [qp.sample(wires=[0, 1])], shots=64)
-    results = [ddsim_device(wires=2, job_parameters={"custom1": 42}).execute(tape) for _ in range(2)]
-    np.testing.assert_array_equal(results[0], results[1])
+    job = ddsim_device(wires=2, seed=42).submit(tape)
+    handle = job.entries[0].attempts[0].handle
+    assert handle is not None
+    assert handle.seed == 42
 
 
 def test_native_groups_preserve_heterogeneous_shot_partitions() -> None:
@@ -290,6 +295,7 @@ def test_subclass_observes_each_compiled_program() -> None:
     class RecordingDevice(QDMIDevice):
         programs: list[CompiledProgram | None]
 
+        @override
         def prepare_program(self, tape: QuantumScript) -> CompiledProgram | None:
             program = super().prepare_program(tape)
             self.programs.append(program)
@@ -371,6 +377,7 @@ def test_aggregate_readout_preserves_wires_and_shot_partitions(ddsim_device: par
         [
             qp.probs(),
             qp.counts(),
+            qp.measurements.CountsMP(wires=qp.wires.Wires(["right"]), eigvals=np.array([3, 5])),
             qp.counts(wires=["right", "left"], all_outcomes=True),
             qp.expval(2 * qp.Z("right")),
             qp.var(2 * qp.Z("left")),
@@ -387,12 +394,18 @@ def test_aggregate_readout_preserves_wires_and_shot_partitions(ddsim_device: par
     np.testing.assert_equal(batch.result(), actual)
     assert batch.collect()[0].result is retained
 
+    counts_tape = tape.copy(measurements=[qp.counts(all_outcomes=True)])
+    (counts,) = device.execute((counts_tape,))
+    (expected_counts,) = qp.execute((counts_tape,), qp.device("default.qubit", wires=wires), diff_method=None)
+    assert counts == expected_counts
+
 
 def test_custom_measurement_keeps_sample_processing(ddsim_device: partial[QDMIDevice]) -> None:
     """A custom sample processor is not replaced by inherited counts processing."""
     import pennylane as qp
 
     class TwiceExpectation(qp.measurements.ExpectationMP):
+        @override
         def process_samples(
             self,
             samples: Sequence[complex],

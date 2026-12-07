@@ -1718,13 +1718,18 @@ TEST(CompilerTargetTest, SupportsRealQCOOperationsAndStructuralOps) {
   EXPECT_TRUE(target.supports(gphase));
   EXPECT_TRUE(target.supports(cx, {10, 20}));
   EXPECT_FALSE(target.supports(cx, {20, 10}));
+  // Spellings of one compiler operation are aliases with their own sites.
   operations.push_back(valid(OperationCapability::create(
       "cx", 2, 0, {valid(SiteTuple::create({20, 10}))})));
-  expectInvalid(
-      Target::create({valid(Site::create(10)), valid(Site::create(20))},
-                     Connectivity::allToAll(),
-                     NativeOperations::fromOperations(operations)),
-      "Conflicting native names for cx: cnot and cx");
+  const auto aliased = valid(Target::create(
+      {valid(Site::create(10)), valid(Site::create(20))},
+      Connectivity::allToAll(), NativeOperations::fromOperations(operations)));
+  const std::array<SiteId, 2> forward{10, 20};
+  const std::array<SiteId, 2> backward{20, 10};
+  EXPECT_EQ(aliased.findOperation("x", 2, {}, forward, 1).capability->name(),
+            "cnot");
+  EXPECT_EQ(aliased.findOperation("x", 2, {}, backward, 1).capability->name(),
+            "cx");
   EXPECT_TRUE(target.supports(measure, {10}));
   EXPECT_TRUE(target.supports(reset, {10}));
   EXPECT_FALSE(target.supports(nullptr));

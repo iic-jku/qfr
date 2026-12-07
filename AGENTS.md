@@ -168,8 +168,9 @@ overrides may select another supported preset.
 | Repository lint before handoff                  | `uvx nox -s lint`                                                  |
 
 Use `debug` for debug builds. Run component binaries directly with GoogleTest
-filters when useful, such as
-`build/release/mlir/unittests/Compiler/mqt-core-mlir-unittests-compiler`. Python
+filters when useful. Each MLIR test area builds one binary, such as
+`build/release/mlir/unittests/Dialect/mqt-core-mlir-unittests-dialect`;
+`Conversion`, `Target`, and `Compiler/runtime` follow the same pattern. Python
 3.15 test sessions are `tests-3.15` and `minimums-3.15`.
 
 Choose build configurations that exercise the change, including affected
@@ -187,15 +188,6 @@ checks actually exercised changed files and paths. Rerun affected checks after
 edits, and distinguish final-code passes from skipped, blocked, pending, or
 older-revision results. Stop repeating validation once required gates pass
 unless a concrete risk remains; this does not replace the design review.
-
-## Plans and audits
-
-Keep an [ExecPlan](.agent/PLANS.md) in `.agent/plans/` when design or
-coordination needs a durable record, or on request. Small tasks need no plan
-file.
-
-Use [audit guidance](.agent/AUDITS.md) for contract reviews. Save findings in
-`.agent/audits/` only when a durable record is useful or requested.
 
 ## Performance evidence
 

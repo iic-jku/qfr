@@ -22,6 +22,8 @@ import pytest
 from mqt.core import UntestedVersionWarning
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pennylane.measurements import CountsMP, ExpectationMP, ProbabilityMP, SampleMP, VarianceMP
     from pennylane.typing import Result
 
@@ -76,6 +78,22 @@ def test_correlated_readout_and_wire_order(decomposition_options: dict[str, bool
     assert variance == pytest.approx(1 - (1 - 2 * ones / 100) ** 2)
 
 
+def test_qjit_seed_replays_without_consuming_device_stream(decomposition_options: dict[str, bool]) -> None:
+    """A compiled invocation owns its stream when Catalyst supplies the PRNG."""
+    import pennylane as qp
+
+    def circuit() -> SampleMP:
+        qp.Hadamard(0)
+        return qp.sample(wires=0)
+
+    device = qp.device("mqt.ddsim.default", wires=1, seed=0)
+    node = qp.QNode(circuit, device, shots=64)
+    compiled = qp.qjit(node, seed=0, **decomposition_options)
+    np.testing.assert_array_equal(compiled(), compiled())
+    reference = qp.QNode(circuit, qp.device("mqt.ddsim.default", wires=1, seed=0), shots=64)
+    np.testing.assert_array_equal(node(), reference())
+
+
 @pytest.mark.parametrize("capture", [None, False, True])
 def test_runtime_gate_sets_match_reference(recwarn: pytest.WarningsRecorder, *, capture: bool | None) -> None:
     """Eager native gates and compiled decompositions have the same action."""
@@ -93,7 +111,7 @@ def test_runtime_gate_sets_match_reference(recwarn: pytest.WarningsRecorder, *, 
 
     expected = qp.QNode(circuit, qp.device("default.qubit", wires=3))()
     node = qp.QNode(circuit, device, shots=20_000)
-    if capture:
+    if capture is True:
         capabilities = qp.devices.DeviceCapabilities.from_toml_file(device.config_filepath, "qjit")
         node = qp.transforms.decompose(node, gate_set=set(capabilities.operations))
     actual = node() if capture is None else qp.qjit(node, capture=capture, skip_preprocess=capture)()
@@ -125,20 +143,24 @@ def test_repeated_calls_and_observable_lowering(decomposition_options: dict[str,
         return qp.expval(0.5 * qp.Y(0) + qp.Z(1))
 
     if capture:
-        circuit = qp.transform(
+        transformed = qp.transform(
             pass_name="split-non-commuting"  # ruff:ignore[hardcoded-password-func-arg] Compiler pass identifier.
         )(circuit)
-        circuit = import_module("catalyst").passes.diagonalize_measurements(circuit)
+        transformed = import_module("catalyst").passes.diagonalize_measurements(transformed)
+        assert isinstance(transformed, qp.QNode)
+        circuit = transformed
 
-    @qp.qjit(capture=capture, skip_preprocess=capture, **decomposition_options)
     def compiled(angle: float) -> tuple[Result, Result, Result]:
         return circuit(angle), circuit(np.pi), circuit(angle)
 
-    np.testing.assert_allclose(compiled(0.0), [1.5, -0.5, 1.5])
-    np.testing.assert_allclose(compiled(np.pi), [-0.5, -0.5, -0.5])
+    run_compiled: Callable[[float], tuple[Result, Result, Result]] = qp.qjit(
+        compiled, capture=capture, skip_preprocess=capture, **decomposition_options
+    )
+    np.testing.assert_allclose(np.asarray(run_compiled(0.0)), [1.5, -0.5, 1.5])
+    np.testing.assert_allclose(np.asarray(run_compiled(np.pi)), [-0.5, -0.5, -0.5])
     with pytest.raises(RuntimeError, match=r"[Nn]on-finite"):
-        compiled(np.nan)
-    np.testing.assert_allclose(compiled(0.0), [1.5, -0.5, 1.5])
+        run_compiled(np.nan)
+    np.testing.assert_allclose(np.asarray(run_compiled(0.0)), [1.5, -0.5, 1.5])
 
 
 @pytest.mark.parametrize("capture", [False, True])
@@ -156,11 +178,13 @@ def test_compiled_parameter_shift(
         qp.RY(angle, 0)
         return qp.probs(wires=[0]) if probabilities else qp.expval(qp.Z(0))
 
-    @qp.qjit(capture=capture, skip_preprocess=capture, **decomposition_options)
     def derivative(angle: float) -> Result:
         return qp.jacobian(circuit)(angle)
 
-    np.testing.assert_allclose(derivative(np.pi / 2), [-0.5, 0.5] if probabilities else -1, atol=1e-12)
+    run_derivative: Callable[[float], Result] = qp.qjit(
+        derivative, capture=capture, skip_preprocess=capture, **decomposition_options
+    )
+    np.testing.assert_allclose(np.asarray(run_derivative(np.pi / 2)), [-0.5, 0.5] if probabilities else -1, atol=1e-12)
 
 
 @pytest.mark.parametrize("capture", [False, True])

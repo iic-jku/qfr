@@ -34,6 +34,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Region.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/IR/TypeUtilities.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
@@ -216,9 +217,13 @@ func::FuncOp QCProgramBuilder::createFunction(
         "Function callback must not create a terminator");
   }
 
-  for (Value result : results) {
-    allocatedQubits.remove(result);
-    allocatedQregs.remove(result);
+  const auto isQuantum = [](Value result) {
+    return isa<QubitType>(getElementTypeOrSelf(result.getType()));
+  };
+  if (llvm::any_of(results, [&](Value result) {
+        return isa<BlockArgument>(result) && isQuantum(result);
+      })) {
+    llvm::reportFatalUsageError("QC functions must not return borrowed qubits");
   }
   for (Value qubit : allocatedQubits) {
     DeallocOp::create(*this, qubit);
@@ -230,6 +235,10 @@ func::FuncOp QCProgramBuilder::createFunction(
   function.setType(
       getFunctionType(argumentTypes, ValueRange(results).getTypes()));
   func::ReturnOp::create(*this, results);
+  if (llvm::any_of(results, isQuantum) &&
+      failed(verifyQuantumReleaseOrder(function))) {
+    llvm::reportFatalUsageError("QC functions must not return released qubits");
+  }
   return function;
 }
 
@@ -723,6 +732,39 @@ QCProgramBuilder& QCProgramBuilder::unitary(ValueRange qubits,
 // Modifiers
 //===----------------------------------------------------------------------===//
 
+void emitGateWithModifiers(OpBuilder& builder, Location loc,
+                           ValueRange controls, ValueRange targets,
+                           ValueRange openControls, bool adjoint,
+                           function_ref<void(ValueRange)> body) {
+  const auto emit = [&](ValueRange qubits) {
+    if (adjoint) {
+      InvOp::create(builder, loc, qubits, body);
+    } else {
+      body(qubits);
+    }
+  };
+  for (auto qubit : openControls) {
+    XOp::create(builder, loc, qubit);
+  }
+  if (controls.empty()) {
+    emit(targets);
+  } else {
+    CtrlOp::create(builder, loc, controls, targets, emit);
+  }
+  for (auto qubit : openControls) {
+    XOp::create(builder, loc, qubit);
+  }
+}
+
+void QCProgramBuilder::withGateModifiers(ValueRange controls,
+                                         ValueRange targets,
+                                         ValueRange openControls, bool adjoint,
+                                         function_ref<void(ValueRange)> body) {
+  checkFinalized();
+  emitGateWithModifiers(*this, getLoc(), controls, targets, openControls,
+                        adjoint, body);
+}
+
 QCProgramBuilder&
 QCProgramBuilder::ctrl(ValueRange controls, ValueRange targets,
                        const function_ref<void(ValueRange)>& body) {
@@ -943,12 +985,12 @@ void QCProgramBuilder::checkFinalized() const {
 void QCProgramBuilder::ensureAllocationMode(
     const AllocationMode requestedMode) {
   if (requestedMode == AllocationMode::Dynamic) {
-    auto entryPoint = mqt::getEntryPoint(*moduleOp_);
-    if (!entryPoint || entryPoint.getBody().empty() ||
-        getInsertionBlock() != &entryPoint.getBody().front()) {
+    auto* block = getInsertionBlock();
+    auto function = dyn_cast_or_null<func::FuncOp>(
+        block != nullptr ? block->getParentOp() : nullptr);
+    if (!function || block != &function.getBody().front()) {
       llvm::reportFatalUsageError(
-          "Dynamic qubit allocation requires the entry block of the "
-          "mqt.entry_point function");
+          "Dynamic qubit allocation requires the entry block of a function");
     }
   }
   if (allocationMode == AllocationMode::Unset) {

@@ -72,7 +72,7 @@ calls. QC and QCO entry results describe program data before this conversion.
 
 ```{code-cell} ipython3
 bitcode = base.to_bitcode()
-job = device.submit_job(bitcode, ProgramFormat.QIR_BASE_MODULE, shots, custom1=seed)
+job = device.submit_job(bitcode, ProgramFormat.QIR_BASE_MODULE, shots, seed=seed)
 assert job.wait()
 counts = job.get_counts()
 assert set(counts) == {"00", "11"}
@@ -85,7 +85,7 @@ Try submitting `base_llvm` with `ProgramFormat.QIR_BASE_STRING` instead. Does
 changing the serialization change the circuit's meaning?
 
 ```{code-cell} ipython3
-text_job = device.submit_job(base_llvm, ProgramFormat.QIR_BASE_STRING, shots, custom1=seed)
+text_job = device.submit_job(base_llvm, ProgramFormat.QIR_BASE_STRING, shots, seed=seed)
 assert text_job.wait()
 assert text_job.get_shots() == job.get_shots()
 print(f"LLVM text: {len(base_llvm.encode())} bytes; bitcode: {len(bitcode)} bytes")
@@ -116,7 +116,7 @@ adaptive = compile_program(feedback_source, output=OutputFormat.QIR_ADAPTIVE)
 assert adaptive.profile is QIRProfile.ADAPTIVE
 adaptive_llvm = adaptive.to_llvm_ir(copy=True)
 adaptive_job = device.submit_job(
-    adaptive.to_bitcode(), ProgramFormat.QIR_ADAPTIVE_MODULE, shots, custom1=seed
+    adaptive.to_bitcode(), ProgramFormat.QIR_ADAPTIVE_MODULE, shots, seed=seed
 )
 assert adaptive_job.wait()
 feedback_counts = adaptive_job.get_counts()
@@ -146,7 +146,7 @@ predict whether the classical outputs remain correlated.
 
 ```{code-cell} ipython3
 variant = compile_program(feedback_source.replace("x q[1]", "z q[1]"), output=OutputFormat.QIR_ADAPTIVE)
-variant_job = device.submit_job(variant.to_bitcode(), ProgramFormat.QIR_ADAPTIVE_MODULE, shots, custom1=seed)
+variant_job = device.submit_job(variant.to_bitcode(), ProgramFormat.QIR_ADAPTIVE_MODULE, shots, seed=seed)
 assert variant_job.wait()
 assert set(variant_job.get_counts()) == {"00", "01"}
 plot_distribution(variant_job.get_counts(), title="Z leaves the answer qubit in zero")
@@ -211,7 +211,7 @@ measurements, but only the final `result` is recorded as program output.
 
 ```{code-cell} ipython3
 recorded = device.submit_job(
-    loop.to_bitcode(), ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=2, custom1=seed, custom2=True
+    loop.to_bitcode(), ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=2, seed=seed, custom2=True
 )
 assert recorded.wait()
 output = recorded.get_custom_result(CustomProperty.CUSTOM1, str)

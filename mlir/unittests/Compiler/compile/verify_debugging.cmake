@@ -90,10 +90,12 @@ file(
   WRITE "${reduced}"
   [=[
 module {
-  func.func @f(%q: !qco.qubit) -> !qco.qubit {
+  func.func @f(%unused: index) attributes {mqt.entry_point} {
+    %q = qco.alloc : !qco.qubit
     %h0 = qco.h %q : !qco.qubit
     %h1 = qco.h %h0 : !qco.qubit
-    return %h1 : !qco.qubit
+    qco.sink %h1 : !qco.qubit
+    return
   }
 }
 ]=])
@@ -180,7 +182,7 @@ file(
   WRITE "${unsupported}"
   [=[
 module {
-  func.func @f() {
+  func.func @f() attributes {mqt.entry_point} {
     cf.br ^next
   ^next:
     return
@@ -259,10 +261,9 @@ foreach(profile IN ITEMS qir-base qir-adaptive)
   set(qir_reproducer "${OUTPUT_DIR}/${profile}-failure.mlir")
   file(REMOVE "${qir_reproducer}")
   reject_compiler(
-    "no main function with mqt.entry_point found" "${reduced}" "--emit=${profile}"
+    "QIR entry points do not support arguments" "${reduced}" "--emit=${profile}"
     --mlir-disable-threading "--mlir-pass-pipeline-crash-reproducer=${qir_reproducer}")
-  reject_compiler(
-    "no main function with mqt.entry_point found" "${qir_reproducer}" --run-reproducer)
+  reject_compiler("QIR entry points do not support arguments" "${qir_reproducer}" --run-reproducer)
 endforeach()
 
 # Register the named shrink and QIR cleanup passes for isolated pipelines too.

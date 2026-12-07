@@ -78,19 +78,25 @@ def MQTDialect : Dialect {
     needed for those behaviors in the explicit attributes above.
 
     `mqt.entry_point` marks the single public, defined `func.func` program entry
-    in a module. QC/QCO entries cannot return quantum values. Their classical
-    results are program data; an entry with no outputs returns no values. QIR conversion records supported bit outputs and generates
+    in a module. Every other function in the module is private. QC/QCO entries
+    return classical program data or no values. QIR conversion records
+    supported bit outputs and generates
     an `i64` zero execution status. It rejects other scalar program outputs.
-    Dynamic quantum allocations (`qc.alloc`, `qco.alloc`,
-    qubit `memref.alloc`, and `qtensor.alloc`) must appear directly in its
-    entry block. Other functions receive quantum resources as arguments;
-    they cannot allocate them. Classical allocations and static device-site
-    references are not subject to this restriction. A program cannot mix
-    static device-site references with quantum allocation operations. A fixed
-    register size does not make an allocation a static device-site reference.
+    A dynamic quantum allocation (`qc.alloc`, `qco.alloc`,
+    qubit `memref.alloc`, or `qtensor.alloc`) directly in its entry block may
+    live until the program ends. Any other dynamic quantum allocation must be
+    released in the block that allocates it: by `qc.dealloc` or
+    `memref.dealloc`, or by following the QCO value to `qco.sink` or
+    `qtensor.dealloc`. Mapping and QIR conversion accept only entry-block
+    allocations. Classical allocations and static device-site references are
+    not subject to these restrictions. A program cannot mix static device-site
+    references with quantum allocations. A fixed register size does not make
+    an allocation a static device-site reference.
+
     `mqt.unitary` marks a private function that defines a unitary operation.
     Its body admits unitary operations and memory-effect-free, region-free
-    classical computation. Statically bounded `scf.for` loops may contain these
+    classical computation. A marked function cannot allocate or release scratch
+    qubits. Statically bounded `scf.for` loops may contain these
     operations and nested bounded loops. QCO loop results must continue their
     loop-carried qubits positionally. Other control flow is unsupported;
     quantum modifier bodies exclude loops. Parameter computation is

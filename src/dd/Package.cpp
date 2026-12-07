@@ -1314,21 +1314,30 @@ Package::expectationValues(const vEdge& state,
   }
   return values;
 }
-mEdge Package::partialTrace(const mEdge& a,
-                            const std::vector<bool>& eliminate) {
-  std::vector<size_t> eliminatedBelow(eliminate.size() + 1);
-  for (size_t q = 0; q < eliminate.size(); ++q) {
+Expected<mEdge> Package::partialTrace(const mEdge& a,
+                                      const std::vector<bool>& eliminate) {
+  if (auto error = a.checkWidth(eliminate.size())) {
+    return error;
+  }
+  const auto width = a.minWidth();
+  std::vector<size_t> eliminatedBelow(width + 1);
+  for (size_t q = 0; q < width; ++q) {
     eliminatedBelow[q + 1] =
         eliminatedBelow[q] + static_cast<size_t>(eliminate[q]);
   }
   auto const r = trace(a, eliminatedBelow);
   return cn.lookup(r);
 }
-ComplexValue Package::trace(const mEdge& a, const std::size_t numQubits) {
-  if (dd::isIdentity(a)) {
+Expected<ComplexValue> Package::trace(const mEdge& a,
+                                      const std::size_t numQubits) {
+  if (a.isTerminal()) {
     return static_cast<ComplexValue>(a.w);
   }
-  std::vector<size_t> eliminatedBelow(numQubits + 1);
+  if (auto error = a.checkWidth(numQubits)) {
+    return error;
+  }
+  const auto width = a.minWidth();
+  std::vector<size_t> eliminatedBelow(width + 1);
   std::iota(eliminatedBelow.begin(), eliminatedBelow.end(), size_t{0});
   return trace(a, eliminatedBelow).w;
 }

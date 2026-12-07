@@ -154,6 +154,60 @@ TEST_F(QCQCORoundTripTest, PreservesReusableFunctions) {
   }
 }
 
+TEST_F(QCQCORoundTripTest, KeepsHelperAllocationsLocal) {
+  constexpr StringLiteral qcSource = R"mlir(
+module {
+  func.func private @helper(%condition: i1, %q: !qc.qubit) {
+    %scratch = qc.alloc : !qc.qubit
+    scf.if %condition {
+      %zero = arith.constant 0 : index
+      %reg = memref.alloc() : memref<1x!qc.qubit>
+      %elem = memref.load %reg[%zero] : memref<1x!qc.qubit>
+      qc.h %elem : !qc.qubit
+      qc.h %scratch : !qc.qubit
+      qc.h %q : !qc.qubit
+      memref.dealloc %reg : memref<1x!qc.qubit>
+    }
+    qc.dealloc %scratch : !qc.qubit
+    return
+  }
+  func.func @main(%condition: i1) attributes {mqt.entry_point} {
+    %q = qc.alloc : !qc.qubit
+    func.call @helper(%condition, %q) : (i1, !qc.qubit) -> ()
+    qc.dealloc %q : !qc.qubit
+    return
+  }
+}
+)mlir";
+  auto moduleOp = parseSourceString<ModuleOp>(qcSource, &context);
+  ASSERT_TRUE(moduleOp);
+  auto helper = moduleOp->lookupSymbol<func::FuncOp>("helper");
+  ASSERT_TRUE(helper);
+  const auto signature = helper.getFunctionType();
+
+  ASSERT_TRUE(succeeded(runRoundTrip(*moduleOp)));
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+
+  // Both allocations stay local to their original blocks.
+  helper = moduleOp->lookupSymbol<func::FuncOp>("helper");
+  ASSERT_TRUE(helper);
+  EXPECT_EQ(helper.getFunctionType(), signature);
+  auto* entry = &helper.getBody().front();
+  size_t scalars = 0;
+  size_t nestedRegisters = 0;
+  helper.walk([&](Operation* operation) {
+    if (isa<qc::AllocOp>(operation)) {
+      EXPECT_EQ(operation->getBlock(), entry);
+      ++scalars;
+    } else if (isa<memref::AllocOp>(operation)) {
+      EXPECT_NE(operation->getBlock(), entry);
+      ++nestedRegisters;
+    }
+  });
+  EXPECT_EQ(scalars, 1U);
+  EXPECT_EQ(nestedRegisters, 1U);
+}
+
 TEST_F(QCQCORoundTripTest, PreservesClassicalRegistersWithoutConversion) {
   constexpr llvm::StringLiteral source = R"mlir(
 module {

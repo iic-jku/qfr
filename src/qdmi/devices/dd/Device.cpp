@@ -23,6 +23,7 @@
 #include "qdmi/common/Common.hpp"
 #include "qdmi/common/Diagnostics.hpp"
 
+#include "Operations.hpp"
 #include "Worker.hpp"
 #include "WorkerProtocol.hpp"
 
@@ -99,138 +100,8 @@ constexpr dd::DDPackageConfig RESULT_PACKAGE_CONFIG{
 constexpr uintptr_t OFFSET = 0x10000U;
 constexpr auto MAX_QUBITS = std::numeric_limits<dd::Qubit>::max();
 
-struct OperationInfo {
-  const char* name{};
-  std::size_t numSites{};
-  std::size_t numParams{};
-  bool isVariadic = false;
-  bool supportsArbitraryPositiveControls = false;
-};
-
 constexpr auto ARBITRARY_POSITIVE_CONTROLS_METADATA =
     "mqt.compiler-target.v1:arbitrary-positive-controls";
-
-constexpr auto controllableOperation(const char* name, const size_t numSites,
-                                     const size_t numParams) -> OperationInfo {
-  return OperationInfo{
-      .name = name,
-      .numSites = numSites,
-      .numParams = numParams,
-      .supportsArbitraryPositiveControls = true,
-  };
-}
-
-constexpr std::array OPERATIONS{
-    OperationInfo{.name = "gphase", .numSites = 0, .numParams = 1},
-    controllableOperation("i", 1, 0),
-    controllableOperation("x", 1, 0),
-    OperationInfo{.name = "cx", .numSites = 2, .numParams = 0},
-    OperationInfo{.name = "ccx", .numSites = 3, .numParams = 0},
-    OperationInfo{
-        .name = "mcx",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-    controllableOperation("y", 1, 0),
-    OperationInfo{.name = "cy", .numSites = 2, .numParams = 0},
-    controllableOperation("z", 1, 0),
-    OperationInfo{.name = "cz", .numSites = 2, .numParams = 0},
-    OperationInfo{.name = "ccz", .numSites = 3, .numParams = 0},
-    controllableOperation("h", 1, 0),
-    OperationInfo{.name = "ch", .numSites = 2, .numParams = 0},
-    controllableOperation("s", 1, 0),
-    OperationInfo{.name = "cs", .numSites = 2, .numParams = 0},
-    controllableOperation("sdg", 1, 0),
-    OperationInfo{.name = "csdg", .numSites = 2, .numParams = 0},
-    controllableOperation("t", 1, 0),
-    controllableOperation("tdg", 1, 0),
-    controllableOperation("sx", 1, 0),
-    OperationInfo{.name = "csx", .numSites = 2, .numParams = 0},
-    controllableOperation("sxdg", 1, 0),
-    controllableOperation("r", 1, 2),
-    controllableOperation("rx", 1, 1),
-    OperationInfo{.name = "crx", .numSites = 2, .numParams = 1},
-    controllableOperation("ry", 1, 1),
-    OperationInfo{.name = "cry", .numSites = 2, .numParams = 1},
-    controllableOperation("rz", 1, 1),
-    OperationInfo{.name = "crz", .numSites = 2, .numParams = 1},
-    controllableOperation("p", 1, 1),
-    OperationInfo{.name = "cp", .numSites = 2, .numParams = 1},
-    OperationInfo{
-        .name = "mcp",
-        .numSites = 0,
-        .numParams = 1,
-        .isVariadic = true,
-    },
-    OperationInfo{.name = "u1", .numSites = 1, .numParams = 1},
-    OperationInfo{.name = "cu1", .numSites = 2, .numParams = 1},
-    controllableOperation("u2", 1, 2),
-    controllableOperation("u", 1, 3),
-    OperationInfo{.name = "u3", .numSites = 1, .numParams = 3},
-    OperationInfo{.name = "cu3", .numSites = 2, .numParams = 3},
-    controllableOperation("swap", 2, 0),
-    OperationInfo{.name = "cswap", .numSites = 3, .numParams = 0},
-    controllableOperation("iswap", 2, 0),
-    controllableOperation("dcx", 2, 0),
-    controllableOperation("ecr", 2, 0),
-    controllableOperation("rxx", 2, 1),
-    controllableOperation("ryy", 2, 1),
-    controllableOperation("rzz", 2, 1),
-    controllableOperation("rzx", 2, 1),
-    controllableOperation("xx_minus_yy", 2, 2),
-    controllableOperation("xx_plus_yy", 2, 2),
-    controllableOperation("rccx", 3, 0),
-    OperationInfo{.name = "measure", .numSites = 1, .numParams = 0},
-    OperationInfo{.name = "reset", .numSites = 1, .numParams = 0},
-    OperationInfo{
-        .name = "barrier",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-    OperationInfo{
-        .name = "if_else",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-    OperationInfo{
-        .name = "for_loop",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-    OperationInfo{
-        .name = "while_loop",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-    OperationInfo{
-        .name = "switch_case",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-    OperationInfo{
-        .name = "break_loop",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-    OperationInfo{
-        .name = "store",
-        .numSites = 0,
-        .numParams = 0,
-    },
-    OperationInfo{
-        .name = "continue_loop",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-};
 
 constexpr std::array SUPPORTED_PROGRAM_FORMATS = {
     QDMI_PROGRAM_FORMAT_QASM2,
@@ -458,8 +329,8 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::init() -> QDMI_STATUS {
     return QDMI_ERROR_BADSTATE;
   }
   operations_.clear();
-  operations_.reserve(OPERATIONS.size());
-  for (const auto& operation : OPERATIONS) {
+  operations_.reserve(qdmi::dd::OPERATIONS.size());
+  for (const auto& operation : qdmi::dd::OPERATIONS) {
     if (operation.numSites <= qubitsNum_) {
       operations_.push_back(&operation);
     }
@@ -588,7 +459,7 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::queryOperationProperty(
   }
   const auto& [operationName, operationNumSites, operationNumParams, isVariadic,
                supportsArbitraryPositiveControls] =
-      *reinterpret_cast<const OperationInfo*>(operation);
+      *reinterpret_cast<const qdmi::dd::OperationInfo*>(operation);
   if (prop == QDMI_OPERATION_PROPERTY_NAME) {
     return qdmi::writeString(operationName, size, value, sizeRet);
   }
@@ -643,14 +514,14 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::setParameter(
       numShots_ = *static_cast<const size_t*>(value);
     }
     return QDMI_SUCCESS;
-  case QDMI_DEVICE_JOB_PARAMETER_CUSTOM1:
+  case QDMI_DEVICE_JOB_PARAMETER_SEED:
     if (value == nullptr) {
       return QDMI_SUCCESS;
     }
-    if (size != sizeof(int) || *static_cast<const int*>(value) <= 0) {
+    if (size != sizeof(uint32_t)) {
       return QDMI_ERROR_INVALIDARGUMENT;
     }
-    seed_ = *static_cast<const int*>(value);
+    seed_ = *static_cast<const uint32_t*>(value);
     return QDMI_SUCCESS;
   case QDMI_DEVICE_JOB_PARAMETER_CUSTOM2:
     if (value == nullptr) {
@@ -789,6 +660,9 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::queryProperty(
     return qdmi::writeString(std::to_string(id_), size, value, sizeRet);
   case QDMI_DEVICE_JOB_PROPERTY_PROGRAMFORMAT:
     return qdmi::writeValue(format_, size, value, sizeRet);
+  case QDMI_DEVICE_JOB_PROPERTY_SEED:
+    return seed_ ? qdmi::writeValue(*seed_, size, value, sizeRet)
+                 : QDMI_ERROR_BADSTATE;
   case QDMI_DEVICE_JOB_PROPERTY_SHOTSNUM:
     return qdmi::writeValue(numShots_, size, value, sizeRet);
   case QDMI_DEVICE_JOB_PROPERTY_PROGRAMSNUM:
@@ -841,10 +715,8 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::submit() -> QDMI_STATUS {
       qdmi::dd::WorkerRequest request{
           .format = static_cast<int32_t>(format_),
           .shots = numShots_,
-          .seed = seed_
-                      ? std::optional<uint64_t>{static_cast<uint64_t>(*seed_) +
-                                                index}
-                      : std::nullopt,
+          .seed = seed_ ? std::optional{*seed_ + static_cast<uint32_t>(index)}
+                        : std::nullopt,
           .captureOutput = captureQIROutput_,
           .maxWorkers =
               seed_ ? requested : std::min(requested, perProgramLimit),

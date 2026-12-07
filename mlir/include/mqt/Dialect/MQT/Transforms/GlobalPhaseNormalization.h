@@ -30,6 +30,11 @@ namespace mlir::mqt {
 
 /// Normalize global phases and discard the program entry point's global phase.
 /// Controlled operations retain their relative phase.
+[[nodiscard]] LogicalResult normalizeAndDropEntryPhase(ModuleOp moduleOp);
+
+/// Normalize global phases and discard the program entry point's global phase.
+///
+/// Use the caller's rewriter so its listener observes new wires and erasures.
 [[nodiscard]] LogicalResult normalizeAndDropEntryPhase(ModuleOp moduleOp,
                                                        RewriterBase& rewriter);
 

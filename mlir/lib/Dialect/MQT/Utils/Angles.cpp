@@ -79,6 +79,29 @@ double reduceAngle(double angle, const double period) {
   return angle == -half ? half : angle;
 }
 
+void ConstantPhase::add(ConstantPhase other) {
+  if (other.angle == -other.error) {
+    return;
+  }
+  const auto [sum, residual] = twoSum(angle, other.angle);
+  error += other.error + residual;
+  angle = sum;
+}
+
+bool ConstantPhase::isZero() const {
+  if (angle == -error) {
+    return true;
+  }
+  // Elide encoded whole turns only while their phase factor is still unity
+  // within tolerance. A large multiple of binary64 2π can lose phase.
+  return error == 0.0 && std::abs(angle) >= 2.0 * std::numbers::pi &&
+         classifyPhaseGate(angle) == PhaseGate::Identity;
+}
+
+double ConstantPhase::reduced() const {
+  return normalizeAngle(normalizeAngle(angle) + error);
+}
+
 bool isValidGlobalPhaseAngle(const double theta) {
   return std::abs(theta) <= MAX_GLOBAL_PHASE_ANGLE;
 }

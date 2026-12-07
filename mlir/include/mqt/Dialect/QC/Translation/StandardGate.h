@@ -64,14 +64,14 @@ lookupStandardGateByOperationSymbol(llvm::StringRef symbol);
 /// Return the standard gate that a QC operation applies, if any.
 [[nodiscard]] std::optional<StandardGate> getStandardGate(Operation* op);
 
-/// Return the canonical name of `base` with one or two named controls.
+/// Return the canonical name of `base` with `numControls` added controls.
 ///
-/// Targets, OpenQASM and Qiskit spell these gates with one `c` per control,
-/// for example `cx` and `ccx`.
+/// Use one `c` per control, for example `cx` and `ccx`, and `cu3` for a
+/// controlled U. Return an empty string for more than two controls.
 [[nodiscard]] std::string controlledGateName(llvm::StringRef base,
                                              size_t numControls);
 
-/// Emit one primitive QC standard gate without source-language phase rules.
+/// Emit a standard gate with QC phase conventions and ordered controls first.
 [[nodiscard]] LogicalResult emitStandardGate(OpBuilder& builder, Location loc,
                                              StandardGate gate,
                                              ValueRange parameters,

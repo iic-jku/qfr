@@ -65,6 +65,16 @@ enum class PhaseGate : uint8_t { Identity, Z, S, Sdg, T, Tdg };
   return reduceAngle(theta, 2.0 * std::numbers::pi);
 }
 
+/// A compensated sum of global phases, reduced only when materialized.
+struct ConstantPhase {
+  double angle = 0.;
+  double error = 0.;
+
+  void add(ConstantPhase other);
+  [[nodiscard]] bool isZero() const;
+  [[nodiscard]] double reduced() const;
+};
+
 /// Check the compiler-wide global-phase angle contract.
 [[nodiscard]] bool isValidGlobalPhaseAngle(double theta);
 

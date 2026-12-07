@@ -244,8 +244,9 @@ def ElidePermutations : Pass<"elide-permutations", "mlir::ModuleOp"> {
     permutations where resource identity or region interfaces require them.
     Fixed physical qubits, modifier bodies, regions that capture quantum values,
     and unstructured function bodies retain their wiring. Dynamic tensor
-    accesses reconcile pending permutations on that tensor. Programs without
-    SWAPs that can be elided remain unchanged.
+    accesses reconcile pending permutations on that tensor. At terminal
+    readout, tagged tensor registers can share an output permutation. Their
+    disposal follows the last access to the underlying qubits.
 
     Programs without source labels keep their physical output order:
     permutations are reconciled before measurements and function exits.
@@ -484,9 +485,13 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
 
     For non-U bases, constant single-qubit runs are fused when they contain an
     unsupported gate or resynthesis reduces their gate count. Native gates
-    outside the selected synthesis basis remain supported. Optional symbolic
-    fusion preserves native runs and uses only direct Euler identities;
-    other runs are left for individual lowering to retain exportability.
+    outside the selected synthesis basis remain supported. A numeric run can
+    absorb an RZ from across a diagonal entangler when this shortens the run
+    without adding non-diagonal gates. Numeric Euler and Weyl rewrites accumulate
+    their phase corrections per function block. Phases in modifier bodies stay
+    local, where they can become relative phases. Optional symbolic fusion
+    preserves native runs and uses only direct Euler identities; other runs
+    are left for individual lowering to retain exportability.
 
     Unknown native-operation metadata is valid when no
     surviving unitary operation needs it. Otherwise, the pass fails when the

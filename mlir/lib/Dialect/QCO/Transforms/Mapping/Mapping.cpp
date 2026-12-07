@@ -504,7 +504,7 @@ protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
     if (failed(verifyLinearity(moduleOp)) ||
-        failed(mqt::verifyQuantumAllocations(moduleOp))) {
+        failed(mqt::verifyEntryBlockQuantumAllocations(moduleOp))) {
       signalPassFailure();
       return;
     }
@@ -1044,7 +1044,7 @@ protected:
     }
 
     if (failed(verifyLinearity(moduleOp)) ||
-        failed(mqt::verifyQuantumAllocations(moduleOp))) {
+        failed(mqt::verifyEntryBlockQuantumAllocations(moduleOp))) {
       signalPassFailure();
       return;
     }

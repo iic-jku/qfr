@@ -49,6 +49,7 @@ from qiskit.providers.fake_provider import GenericBackendV2
 from qiskit.quantum_info import Operator, Statevector
 from qiskit.transpiler import Target
 from qiskit_support import supports_qiskit_translation
+from typing_extensions import override
 
 from mqt.core.mlir import (
     CompilationOptions,
@@ -102,9 +103,11 @@ def test_compile_program_qiskit_output(target_kind: str | None) -> None:
         backend = GenericBackendV2(
             5, basis_gates=["sx", "x", "rz", "cx"], coupling_map=[[0, 1], [1, 2], [2, 3], [3, 4]], seed=1
         )
+        qiskit_target = backend.target
+        assert isinstance(qiskit_target, Target)
         target: GenericBackendV2 | Target | CompilerTarget | TargetEnvironment = {
             "backend": backend,
-            "qiskit": backend.target,
+            "qiskit": qiskit_target,
             "compiler": CompilerTarget.from_qiskit(backend),
             "environment": TargetEnvironment.from_qiskit(backend, strict=True),
         }[target_kind]
@@ -336,7 +339,7 @@ def test_compile_program_qiskit_control_flow(unsupported: str | None, output: Ou
     circuit.measure(0, 0)
     source = QCProgram.from_qiskit(circuit)
 
-    if unsupported or output == OutputFormat.QIR_BASE:
+    if bool(unsupported) or output == OutputFormat.QIR_BASE:
         copy = output != OutputFormat.QIR_BASE
         diagnostic = {"if_else": "forward-branching", "store": "classical-assignment"}.get(
             unsupported or "", "scf.while"
@@ -894,10 +897,10 @@ def test_default_controlled_gate_discovery_preserves_routing(gate: Gate) -> None
         target = CompilerTarget.from_qiskit(source)
     assert target.couplings == [(0, 1), (1, 2)]
     assert gate.name not in {operation.name for operation in target.operations}
-    if isinstance(gate, CPhaseGate):
+    if isinstance(gate, (CPhaseGate, CUGate)):
         selected = CompilerTarget.from_qiskit(source, operation_names=list(source.operation_names))
-        assert selected.supports_operation("cp", 2, 1, [0, 2])
-        assert "cp" in {op.name for op in CompilerTarget.NativeOperations.from_qiskit(source).operations}
+        assert selected.supports_operation(gate.name, 2, len(gate.params), [0, 2])
+        assert gate.name in {op.name for op in CompilerTarget.NativeOperations.from_qiskit(source).operations}
     else:
         with pytest.raises(ValueError, match=f"unsupported operation for '{gate.name}'"):
             CompilerTarget.from_qiskit(source, operation_names=[gate.name])
@@ -1244,7 +1247,9 @@ def test_native_import_preserves_bounds_without_placement(width: int | None) -> 
     source = Target(num_qubits=width)
     source.add_instruction(RXGate(Parameter("rx")))
     source.add_instruction(RZGate(Parameter("rz")))
-    source.add_instruction(RZZGate(Parameter("rzz")), {(0, 1): None} if width else None, angle_bounds=[(0, pi / 2)])
+    source.add_instruction(
+        RZZGate(Parameter("rzz")), {(0, 1): None} if bool(width) else None, angle_bounds=[(0, pi / 2)]
+    )
     target = CompilerTarget(
         2,
         connectivity=CompilerTarget.Connectivity.all_to_all(),
@@ -1444,6 +1449,7 @@ def test_device_executes_controlled_qir_with_exact_phase() -> None:
     circuit.append(library.SwapGate().control(annotated=False), [0, 3, 4])
     circuit.append(library.RCCXGate().control(annotated=False), [0, 1, 2, 3])
     circuit.mcx([0, 1], 4)
+    circuit.mcx([0, 1, 4], 2)
     circuit.mcp(0.41, [0, 1], 4)
     expected = Statevector.from_instruction(circuit).data
 
@@ -1475,10 +1481,13 @@ def test_compile_program_sequence_qiskit_target_snapshot() -> None:
         target_reads = 0
 
         @property
+        @override
         def target(self) -> Target:
             self.target_reads += 1
             pending.clear()
-            return super().target
+            target = super().target
+            assert isinstance(target, Target)
+            return target
 
     backend = Backend(2, basis_gates=["u", "cx"], seed=1)
     backend.target_reads = 0

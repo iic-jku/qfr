@@ -23,8 +23,8 @@ __lazy_modules__ = {
     "operator",
     "packaging.specifiers",
     "packaging.version",
+    "pennylane",
     "pennylane.transforms",
-    "pennylane.transforms.core",
     "warnings",
 }
 
@@ -40,7 +40,8 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 from pennylane.devices import Device, ExecutionConfig
 from pennylane.transforms import defer_measurements
-from pennylane.transforms.core import CompilePipeline
+from pennylane.transforms.core import CompilePipeline, Transform
+from typing_extensions import override
 
 from mqt.core import UntestedVersionWarning, mlir
 from mqt.core.mlir import CompiledProgram, QCProgram, compile_program
@@ -53,7 +54,7 @@ from mqt.core.qdmi.builtin_driver import open_device
 from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Hashable, Mapping, Sequence
+    from collections.abc import Hashable, Mapping, Sequence
 
     from pennylane.measurements import Shots
     from pennylane.tape import QuantumScript, QuantumScriptOrBatch
@@ -62,12 +63,9 @@ if TYPE_CHECKING:
 
     from mqt.core.mlir import CompilationOptions
     from mqt.core.qdmi import Device as QDMIDeviceHandle
-    from mqt.core.qdmi import Job, ProgramFormat
+    from mqt.core.qdmi import ProgramFormat
 
 __all__ = ["DDSIMDevice", "QDMIDevice"]
-
-# DDSIM reads its job seed as a positive native int.
-_MAX_DDSIM_SEED = 2**31 - 1
 
 
 def _validate_parameter_names(parameters: Mapping[str, object], allowed: frozenset[str], kind: str) -> None:
@@ -82,7 +80,7 @@ def _validate_parameter_names(parameters: Mapping[str, object], allowed: frozens
         raise ConfigurationError(msg)
 
 
-@qp.transform
+@Transform
 def _validate_finite_shots(tape: QuantumScript) -> tuple[tuple[QuantumScript], Any]:
     """Reject analytic execution before program conversion or submission.
 
@@ -98,7 +96,7 @@ def _validate_finite_shots(tape: QuantumScript) -> tuple[tuple[QuantumScript], A
     return (tape,), operator.itemgetter(0)
 
 
-@qp.transform
+@Transform
 def _defer_on_device_wires(tape: QuantumScript, wires: Wires) -> tuple[tuple[QuantumScript], Any]:
     """Defer measurements using unused device wires, including custom labels.
 
@@ -131,7 +129,9 @@ class QDMIDevice(Device):
             qubits are exposed as consecutive integer wires.
         device: An already-open QDMI device.
         session_parameters: Device-session parameters for the MQT Core QDMI driver.
-        job_parameters: QDMI custom job keyword arguments.
+        job_parameters: Provider-specific QDMI job keyword arguments.
+        seed: Optional unsigned 32-bit base seed. Each program, including each shot-vector copy,
+            advances the device stream across eager and compiled calls.
         max_retries: Maximum automatic replacements per failed entry; disabled by default.
         program_format: Explicit QDMI execution format, or the device default.
         compile_options: Compiler controls for every program, or the defaults.
@@ -171,6 +171,7 @@ class QDMIDevice(Device):
         device: QDMIDeviceHandle | None = None,
         session_parameters: QDMISessionParameters | None = None,
         job_parameters: QDMIJobParameters | None = None,
+        seed: int | None = None,
         max_retries: int = 0,
         program_format: ProgramFormat | None = None,
         compile_options: CompilationOptions | None = None,
@@ -185,8 +186,8 @@ class QDMIDevice(Device):
             raise ConfigurationError(msg)
         self._max_retries = int(max_retries)
         self.last_job: PennyLaneJob | None = None
-        session_parameters = session_parameters.copy() if session_parameters else {}
-        job_parameters = job_parameters.copy() if job_parameters else {}
+        session_parameters = session_parameters or {}
+        job_parameters = job_parameters.copy() if job_parameters is not None else {}
         _validate_parameter_names(session_parameters, QDMISessionParameters.__optional_keys__, "session")
         _validate_parameter_names(job_parameters, QDMIJobParameters.__optional_keys__, "job")
 
@@ -226,12 +227,13 @@ class QDMIDevice(Device):
                 self._qdmi_device,
                 program_format=program_format,
                 options=compile_options,
+                seed=seed,
                 **job_parameters,
             )
-        except (RuntimeError, ValueError) as exc:
+        except (RuntimeError, TypeError, ValueError) as exc:
             raise ConfigurationError(str(exc)) from exc
         self._compile_options = compile_options
-        self._job_parameters: QDMIJobParameters = job_parameters
+        self._job_parameters = job_parameters
         self.device_kwargs = {"context": self._context.id}
         self._submitted_jobs = 0
         self._execution_time = 0.0
@@ -256,6 +258,7 @@ class QDMIDevice(Device):
         """Cumulative wall-clock time spent submitting and waiting for QDMI jobs."""
         return self._execution_time
 
+    @override
     def preprocess_transforms(self, execution_config: ExecutionConfig | None = None) -> CompilePipeline:
         """Return transforms for finite-shot execution and deferred measurements."""
         pipeline = CompilePipeline()
@@ -314,17 +317,6 @@ class QDMIDevice(Device):
             raise ValidationError(msg)
         return tuple(shot_copy.shots for shot_copy in shots.shot_vector for _ in range(shot_copy.copies))
 
-    def _batch_submitter(self, count: int) -> Callable[[Sequence[int], Sequence[CompiledProgram], int], Job | None]:
-        """Capture submission state for a batch and its later retries.
-
-        Returns:
-            Callable that submits selected programs, returning None if the provider declines the group.
-        """
-        del count
-        context = self._context
-        parameters = self._job_parameters
-        return lambda _indices, programs, shots: context.try_submit(programs, shots, **parameters)
-
     def submit(
         self,
         circuits: QuantumScriptOrBatch,
@@ -350,19 +342,13 @@ class QDMIDevice(Device):
             self.tracker.update(batches=1, batch_len=len(tapes))
             self.tracker.record()
 
-        job = PennyLaneJob(
-            self,
-            prepared,
-            tapes,
-            single=single,
-            max_retries=self._max_retries,
-            submit_programs=self._batch_submitter(sum(map(len, shot_copies))),
-        )
+        job = PennyLaneJob(self, prepared, tapes, single=single, max_retries=self._max_retries)
         self.last_job = job
         if tapes:
             job.submit()
         return job
 
+    @override
     def execute(
         self,
         circuits: QuantumScriptOrBatch,
@@ -387,14 +373,7 @@ class DDSIMDevice(QDMIDevice):
             sets the simulator session width.
         session_parameters: Device-session parameters for the MQT Core QDMI driver.
         job_parameters: DDSIM custom job keyword arguments.
-        seed: Base sampling seed from 1 to 2147483647, or None for system
-            entropy. Program ``i`` of this device uses seed ``seed + i``, where
-            ``i`` counts the programs of all earlier ``submit()`` and
-            ``execute()`` calls on this instance. Each shot-vector copy of a
-            preprocessed tape is one program. Splitting the same ordered
-            programs into different batches gives the same samples. Do not
-            combine with job parameter ``custom1``. Catalyst-compiled QNodes do
-            not use this seed.
+        seed: Optional unsigned 32-bit base seed for the device stream.
         max_retries: Maximum automatic replacements per failed entry; disabled by default.
         compile_options: Compiler controls for every program, or the defaults.
     """
@@ -409,18 +388,7 @@ class DDSIMDevice(QDMIDevice):
         max_retries: int = 0,
         compile_options: CompilationOptions | None = None,
     ) -> None:
-        """Open the built-in DDSIM device by its stable QDMI ID.
-
-        Raises:
-            PennyLaneConfigurationError: If configuration, requested wires, or the seed are invalid.
-        """
-        if seed is not None:
-            if isinstance(seed, bool) or not isinstance(seed, Integral) or seed not in range(1, _MAX_DDSIM_SEED + 1):
-                msg = f"seed must be None or an integer from 1 to {_MAX_DDSIM_SEED}, got {seed!r}."
-                raise ConfigurationError(msg)
-            if job_parameters and job_parameters.get("custom1") is not None:
-                msg = "Specify the DDSIM seed with either seed or job parameter custom1, not both."
-                raise ConfigurationError(msg)
+        """Open the built-in DDSIM device by its stable QDMI ID."""
         if wires is not None:
             width = wires if isinstance(wires, int) else len(wires)
             if width > 0:
@@ -430,35 +398,7 @@ class DDSIMDevice(QDMIDevice):
             wires=wires,
             session_parameters=session_parameters,
             job_parameters=job_parameters,
+            seed=seed,
             max_retries=max_retries,
             compile_options=compile_options,
         )
-        self._next_seed = None if seed is None else int(seed)
-
-    def _batch_submitter(self, count: int) -> Callable[[Sequence[int], Sequence[CompiledProgram], int], Job | None]:
-        """Reserve streams and capture DDSIM submission state for a batch.
-
-        Returns:
-            Callable that submits programs with their reserved seeds, declining nonconsecutive groups.
-
-        Raises:
-            PennyLaneValidationError: If the batch needs a seed above the DDSIM limit.
-        """
-        if self._next_seed is None:
-            return super()._batch_submitter(count)
-        first = self._next_seed
-        if first + count - 1 > _MAX_DDSIM_SEED:
-            msg = f"The batch needs DDSIM seeds up to {first + count - 1}, but the limit is {_MAX_DDSIM_SEED}."
-            raise ValidationError(msg)
-        self._next_seed += count
-        context = self._context
-        parameters = self._job_parameters.copy()
-
-        def submit(indices: Sequence[int], programs: Sequence[CompiledProgram], shots: int) -> Job | None:
-            # DDSIM offsets each program's seed from the first seed in its job.
-            if any(index != indices[0] + offset for offset, index in enumerate(indices)):
-                return None
-            overrides: QDMIJobParameters = {**parameters, "custom1": first + indices[0]}
-            return context.try_submit(programs, shots, **overrides)
-
-        return submit

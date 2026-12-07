@@ -515,6 +515,11 @@ static void normalizeStaticQubits(ArrayRef<qc::StaticOp> statics) {
   }
 }
 
+static bool supportedStructuredControlFlow(Operation* operation) {
+  return isa<scf::ForOp, scf::WhileOp, scf::IfOp, scf::IndexSwitchOp>(
+      operation);
+}
+
 /// Rejects input unsupported by the lowering state.
 [[nodiscard]] static LogicalResult
 validateSupportedInput(Operation* root,
@@ -571,9 +576,41 @@ validateSupportedInput(Operation* root,
         (isa<memref::AllocOp, memref::AllocaOp>(operation) &&
          isQubitMemrefType(operation->getResult(0).getType()))) {
       auto function = operation->getParentOfType<func::FuncOp>();
-      if (!function || operation->getBlock() != &function.getBody().front()) {
+      const bool atEntry =
+          function && operation->getBlock() == &function.getBody().front();
+      if (!atEntry &&
+          (!function || isa<memref::AllocaOp>(operation) ||
+           !supportedStructuredControlFlow(operation->getParentOp()) ||
+           !qc::hasLocalRelease(operation))) {
         operation->emitOpError(
-            "quantum allocations must be in a function's entry block");
+            "only quantum allocations released in the same block of "
+            "supported SCF control flow may appear outside a function's "
+            "entry block");
+        return WalkResult::interrupt();
+      }
+    }
+
+    Value released;
+    if (auto dealloc = dyn_cast<qc::DeallocOp>(operation)) {
+      released = dealloc.getQubit();
+      if (auto load = released.getDefiningOp<memref::LoadOp>()) {
+        released = load.getMemref();
+      }
+    } else if (auto memrefDealloc = dyn_cast<memref::DeallocOp>(operation);
+               memrefDealloc &&
+               isQubitMemrefType(memrefDealloc.getMemref().getType())) {
+      released = memrefDealloc.getMemref();
+    }
+    if (released) {
+      auto* region = released.getParentRegion();
+      if (released.getDefiningOp<qc::StaticOp>()) {
+        // Normalization hoists static references into their function.
+        if (auto function = operation->getParentOfType<func::FuncOp>()) {
+          region = &function.getBody();
+        }
+      }
+      if (region != operation->getParentRegion()) {
+        operation->emitOpError("cannot release a captured quantum reference");
         return WalkResult::interrupt();
       }
     }
@@ -637,8 +674,7 @@ validateSupportedInput(Operation* root,
     }
 
     const bool supportsQuantumCaptures =
-        isModifier ||
-        isa<scf::ForOp, scf::WhileOp, scf::IfOp, scf::IndexSwitchOp>(operation);
+        isModifier || supportedStructuredControlFlow(operation);
     if (!supportsQuantumCaptures && operation->getNumRegions() != 0) {
       SetVector<Value> captures;
       getUsedValuesDefinedAbove(operation->getRegions(), captures);
@@ -1266,7 +1302,7 @@ struct ConvertFuncCallOp final : LoweringPattern<func::CallOp> {
 
     for (auto [index, source] : llvm::enumerate(op.getResults())) {
       if (isa<qc::QubitType>(source.getType())) {
-        assignMappedQubit(state, call, source, call.getResult(index));
+        state.qubitMap[op->getParentRegion()][source] = call.getResult(index);
       }
     }
     SmallVector<Value> qubitResults;
@@ -1354,8 +1390,8 @@ struct ConvertMemRefAllocOp final : LoweringPattern<memref::AllocOp> {
 
     auto& state = getState();
     auto memref = op.getResult();
-    assignMappedTensor(state, alloc, lookupRegisterId(state, memref),
-                       alloc.getResult());
+    state.tensorMap[op->getParentRegion()][lookupRegisterId(state, memref)] =
+        alloc.getResult();
     // Source identity retained until all QC users are lowered.
 
     return success();
@@ -1969,7 +2005,8 @@ struct ConvertSCFConditionOp final : LoweringPattern<scf::ConditionOp> {
 static LogicalResult lowerToQCO(ModuleOp moduleOp) {
   LoweringState state;
   SmallVector<qc::StaticOp> statics;
-  if (failed(validateSupportedInput(moduleOp, statics))) {
+  if (failed(validateSupportedInput(moduleOp, statics)) ||
+      failed(qc::verifyQuantumReleaseOrder(moduleOp))) {
     return failure();
   }
   normalizeStaticQubits(statics);
@@ -2022,7 +2059,8 @@ static LogicalResult lowerToQCO(ModuleOp moduleOp) {
         return failure();
       }
       auto out = qco::AllocOp::create(rewriter, alloc.getLoc());
-      assignMappedQubit(state, out, alloc.getResult(), out.getResult());
+      state.qubitMap[alloc->getParentRegion()][alloc.getResult()] =
+          out.getResult();
       sources.push_back(alloc);
       continue;
     }
@@ -2083,12 +2121,15 @@ static LogicalResult lowerToQCO(ModuleOp moduleOp) {
         }
       }
     }
-    if (isa<scf::ForOp, scf::WhileOp, scf::IfOp, scf::IndexSwitchOp>(
-            operation)) {
+    if (supportedStructuredControlFlow(operation)) {
       required = collectStructuredCaptures(operation, state);
     }
     if (isa<scf::YieldOp, scf::ConditionOp>(operation)) {
       required = state.structuredValues.contains(operation->getParentOp());
+      if (!required) {
+        state.qubitMap.erase(operation->getParentRegion());
+        state.tensorMap.erase(operation->getParentRegion());
+      }
     }
     if (required && failed(applicator.matchAndRewrite(operation, rewriter))) {
       return operation->emitError("cannot lower operation to QCO");

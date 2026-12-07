@@ -53,10 +53,6 @@ namespace {
 thread_local Runtime* ActiveRuntime = nullptr;
 } // namespace
 
-auto Runtime::generateRandomSeed() -> uint64_t {
-  std::random_device rd;
-  return std::uniform_int_distribution<uint64_t>{}(rd);
-}
 Runtime& Runtime::getInstance() {
   if (ActiveRuntime != nullptr) {
     return *ActiveRuntime;
@@ -116,12 +112,11 @@ Error Runtime::configureStaticResources(std::optional<size_t> qubits,
 
 auto Runtime::seed(const uint64_t randomSeed) -> void { mt.seed(randomSeed); }
 
-Runtime::Runtime() : Runtime(generateRandomSeed()) {}
-
-Runtime::Runtime(const uint64_t randomSeed)
+Runtime::Runtime(std::optional<uint64_t> randomSeed)
     : qubitMode(ResourceMode::UNKNOWN), resultMode(ResourceMode::UNKNOWN),
       currentMaxQubitAddress(MIN_DYN_QUBIT_ADDRESS), currentMaxQubitId(0),
-      currentMaxResultAddress(MIN_DYN_RESULT_ADDRESS), mt(randomSeed) {}
+      currentMaxResultAddress(MIN_DYN_RESULT_ADDRESS),
+      mt(randomSeed ? *randomSeed : std::random_device{}()) {}
 
 auto Runtime::enlargeState(size_t maxQubit) -> Error {
   if (maxQubit >= maxQubits_ || (staticQubits_ && maxQubit >= *staticQubits_)) {

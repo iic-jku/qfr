@@ -38,7 +38,7 @@ class QDMISessionParameters(TypedDict, total=False):
 
 
 class QDMIJobParameters(TypedDict, total=False):
-    """Custom keyword arguments accepted when submitting a QDMI job."""
+    """Provider-specific keyword arguments accepted when submitting a QDMI job."""
 
     custom1: str | bool | float | bytes | None
     custom2: str | bool | float | bytes | None

@@ -37,6 +37,11 @@ keep it available for another use. The same rule applies to conversions between
 typed MLIR programs. Strings, paths, Qiskit circuits, and OpenQASM text programs
 remain reusable.
 
+When writing QC or QCO MLIR, mark one public, top-level function definition with
+`mqt.entry_point`. This identifies where execution starts. Every other function
+in the module must be private. The same requirements apply to text and bytecode.
+Circuit and OpenQASM importers set the attribute and visibility for you.
+
 Install {doc}`MQT Core <../installation>` and import the compiler interface:
 
 ```{code-cell} ipython3
@@ -130,13 +135,12 @@ matches MLIR's
 [`print-op-stats` pass](https://mlir.llvm.org/docs/Passes/#-print-op-stats).
 
 `num_qubits` counts allocated qubits, or distinct static device site IDs. It is
-`None` when there is no entry point, the width is unknown, or a size calculation
-overflows. Runtime-sized allocations and quantum entry-point inputs have unknown
-width. Site IDs need not be contiguous: a program using only site 5 has one
-qubit and `static_qubits == [5]`. Resource inspection and `has_control_flow`
-include helper functions and exclude nested modules. These resource counts
-describe declared capacity rather than peak live width or the original layout
-width.
+`None` when the width is unknown or a size calculation overflows. Runtime-sized
+allocations and quantum entry-point inputs have unknown width. Site IDs need not
+be contiguous: a program using only site 5 has one qubit and
+`static_qubits == [5]`. Resource inspection and `has_control_flow` include
+helper functions and exclude nested modules. These resource counts describe
+declared capacity rather than peak live width or the original layout width.
 
 ### C++ API
 
@@ -253,9 +257,9 @@ with TemporaryDirectory() as directory:
 assert reparsed.is_valid
 ```
 
-Use {py:meth}`~mqt.core.mlir.QCProgram.to_openqasm3` to clean up and export the
-current QC program without QCO optimization. It consumes the program even on
-failure; set `copy=True` to preserve it. The resulting
+For direct export, {py:meth}`~mqt.core.mlir.QCProgram.to_openqasm3` preserves
+the qubit layout and output registers of the QC program. It consumes the program
+even on failure. Set `copy=True` to keep the original. The resulting
 {py:class}`~mqt.core.mlir.OpenQASMProgram` can be passed directly to
 {py:func}`~mqt.core.mlir.compile_program`:
 

@@ -103,7 +103,8 @@ included in Driver warnings.
 Definitions are merged field by field by ID, from lowest to highest precedence:
 
 1. generated `*.qdmi.json` fragments packaged beside the MQT Core Driver and
-   trusted manifests staged by installed packages;
+   trusted manifests staged by installed packages, followed by fragments from
+   `MQT_CORE_QDMI_MANIFEST_DIRS`;
 2. the system `qdmi.json`;
 3. the user or XDG `qdmi.json`;
 4. the nearest project `qdmi.json`;
@@ -121,9 +122,30 @@ disabled ID remains reserved, so fallback registration cannot silently re-enable
 a device that an administrator disabled.
 
 `MQT_CORE_QDMI_CONFIG_FILE` replaces the system, user, and project levels while
-retaining packaged built-ins.
+retaining installed manifests.
 
 ## Installed device manifests
+
+Set `MQT_CORE_QDMI_MANIFEST_DIRS` before using the driver to discover manifests
+in directories supplied by independently installed providers. Separate the
+directories with `:` on Unix or `;` on Windows. The driver reads `*.qdmi.json`
+files in each directory in filename order, following the directory list from
+left to right. It skips empty entries and missing directories. Use trusted
+directories and keep each manifest with its device library so relative library
+paths resolve.
+
+If a provider offers a `--catalog_path` command, use the directory containing
+the manifest it returns. On Unix, a search list looks like this.
+
+```bash
+export MQT_CORE_QDMI_MANIFEST_DIRS="/path/to/provider-a/lib:/path/to/provider-b/lib"
+```
+
+Native applications that already know the file path can call
+`MQT_CORE_QDMI_driver_add_manifest_v1` before listing or opening devices. The
+Runtime SDK declares this function, stable ID enumeration, and targeted session
+allocation in `qdmi/driver/DriverExtension.h`. See the native {doc}`../cpp_api`
+example for session setup.
 
 Python distributions advertise the module containing their device manifests:
 
@@ -149,9 +171,10 @@ builtin_driver.add_manifest("vendor/device/example.qdmi.json")
 ```
 
 Register manifests before listing or opening devices with the MQT Core QDMI
-driver. Registering the same file again is harmless; conflicting IDs in distinct
-manifests are errors. Configuration becomes immutable when the driver first
-reads the catalogue, either for enumeration or for opening a device.
+driver. Explicitly registering the same file again is harmless. Explicit
+registration rejects conflicting IDs in distinct files. Configuration becomes
+immutable when the driver first reads the catalogue, either for enumeration or
+for opening a device.
 
 `builtin_driver` always uses the builtin MQT Core QDMI driver, independently of
 `MQT_CORE_QDMI_DRIVER`. Standard `Session` and `open_device` calls honor that
