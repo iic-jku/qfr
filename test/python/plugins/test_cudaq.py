@@ -34,7 +34,8 @@ if TYPE_CHECKING:
 @pytest.mark.filterwarnings("ignore:The CUDA-Q `sample` and `observe` algorithmic primitives will change:FutureWarning")
 def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> None:
     """Preserve rotation precision, implicit measurements, and sparse CUDA-Q columns."""
-    cudaq = pytest.importorskip("cudaq")
+    pytest.importorskip("cudaq")
+    import cudaq
 
     from mqt.core import mlir
     from mqt.core.mlir._qdmi import Context  # ruff: ignore[import-private-name]
@@ -42,13 +43,13 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(cudaq, "has_target", lambda _: False)
 
-    @cudaq.kernel  # ty: ignore[dynamic-function-decorator-return]
+    @cudaq.kernel
     def implicit(angle: float) -> None:
         qubits = cudaq.qvector(3)
         rx(angle, qubits[1])
         cx(qubits[1], qubits[2])
 
-    @cudaq.kernel  # ty: ignore[dynamic-function-decorator-return]
+    @cudaq.kernel
     def sparse(angle: float) -> None:
         qubits = cudaq.qvector(3)
         rx(angle, qubits[1])
@@ -56,7 +57,7 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
         mz(qubits[2])
         mz(qubits[0])
 
-    @cudaq.kernel  # ty: ignore[dynamic-function-decorator-return]
+    @cudaq.kernel
     def vector(angles: list[float]) -> None:
         qubits = cudaq.qvector(len(angles))
         for i in range(len(angles)):
@@ -66,6 +67,8 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
 
     try:
         assert set_target("mqt.ddsim.default") is not None
+        with pytest.raises(RuntimeError, match=r"`explicit_measurements` is not supported"):
+            cudaq.sample(sparse, math.pi, shots_count=16, explicit_measurements=True)
         angle = math.tau * 10**8 + math.pi
         with patch.object(mlir, "compile_program", wraps=mlir.compile_program) as compile_program:
             assert dict(cudaq.sample(implicit, angle, shots_count=16).items()) == {"011": 16}

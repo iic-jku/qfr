@@ -29,7 +29,7 @@ endif()
 set_target_properties(
   cudaq-mqt-qdmi-private
   PROPERTIES
-    CXX_VISIBILITY_PRESET default LIBRARY_OUTPUT_DIRECTORY
+    CXX_VISIBILITY_PRESET hidden LIBRARY_OUTPUT_DIRECTORY
     "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}")
 add_dependencies(cudaq-mqt-qdmi-private mqt-core)
 

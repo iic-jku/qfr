@@ -74,6 +74,24 @@ same helper selects it. That distribution also supports
 `cudaq.set_target("qdmi", device=...)` from Python and
 `nvq++ --target qdmi --qdmi-device ...` from C++.
 
+### Sample on IQM or Amazon Braket
+
+Install the provider package in the same Python environment as CUDA-Q and MQT
+Core. The packages register their device manifests automatically. Use
+`mqt.core.qdmi.builtin_driver.registered_device_ids()` to list the available IDs
+before opening a device.
+
+- **IQM Resonance.** Install `iqm-qdmi` and set `IQM_TOKEN` or
+  `IQM_TOKENS_FILE`. Call `set_target("iqm.emerald")` for Emerald or
+  `set_target("iqm.emerald.mock")` for its Resonance mock. The mock also
+  requires authentication.
+- **Amazon Braket.** Install `amazon-braket-qdmi` and select credentials through
+  the AWS SDK credential chain. For a profile, set `AWS_PROFILE`. Call
+  `set_target("amazon.braket.sv1")` for SV1 or select a registered QPU ID. Jobs
+  also need access to an S3 result bucket. See the
+  [Braket device configuration guide](https://amazon-braket-qdmi-device.readthedocs.io/stable/configuration.html)
+  for credential and result destination settings.
+
 ## Choose a guide
 
 - **Run a program:** start with {doc}`../getting_started` and the

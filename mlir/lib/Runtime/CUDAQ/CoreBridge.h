@@ -55,8 +55,9 @@ typedef int (*MQT_CUDAQ_Receiver)(void* context, size_t programIndex,
 /// Execute specialized Quake MLIR.
 ///
 /// Inputs are borrowed for the call. The receiver must copy results it retains.
-void executeMQTCUDAQRequestV1(const MQT_CUDAQ_Request* input, void* context,
-                              MQT_CUDAQ_Receiver receive);
+__attribute__((visibility("default"))) void
+executeMQTCUDAQRequestV1(const MQT_CUDAQ_Request* input, void* context,
+                         MQT_CUDAQ_Receiver receive);
 #ifdef __cplusplus
 }
 #endif

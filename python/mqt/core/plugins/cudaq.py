@@ -8,6 +8,9 @@
 
 """Run CUDA-Q kernels on QDMI devices."""
 
+# Keep CUDA-Q and the optional compiler lazy, including on the native path.
+# ruff: file-ignore[import-outside-top-level]
+
 from __future__ import annotations
 
 __lazy_modules__ = {"functools", "io", "weakref"}
@@ -51,7 +54,7 @@ class _Endpoint:
         # Retain two specializations on this target snapshot for alternating inputs.
         @lru_cache(maxsize=2)
         def compile_quake(source: bytes) -> CompiledProgram:
-            from mqt.core.mlir import QCProgram, compile_program  # ruff: ignore[import-outside-top-level]
+            from mqt.core.mlir import QCProgram, compile_program
 
             return compile_program(QCProgram.from_quake(source), target=execution.environment)
 
@@ -67,14 +70,13 @@ class _Endpoint:
         shots_count: int,
         explicit_measurements: bool,
     ) -> SampleResult:
-        from cudaq import SampleResult  # ruff: ignore[import-outside-top-level]
+        from cudaq import SampleResult
 
-        from mqt.core.mlir._qdmi import Readout  # ruff: ignore[import-outside-top-level]
-        from mqt.core.qdmi import Job  # ruff: ignore[import-outside-top-level]
+        from mqt.core.mlir._qdmi import Readout
+        from mqt.core.qdmi import Job
 
-        if explicit_measurements:
-            msg = "QDMI sampling through a Python endpoint supports terminal measurements only."
-            raise ValueError(msg)
+        # CUDA-Q checks the target capability before invoking the endpoint.
+        del explicit_measurements
         mlir_module = module.mlir_module
         if not module.is_fully_specialized or mlir_module is None:
             msg = "QDMI sampling requires a fully specialized CUDA-Q kernel."
@@ -119,25 +121,22 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
 
     Raises:
         ImportError: CUDA-Q or the compiler support for the Python endpoint is unavailable.
-        TypeError: A target option is unknown or has the wrong type.
+        TypeError: A target option is unknown.
         ValueError: The device identifier or program format is invalid.
     """
-    if not isinstance(device, str) or not device:
+    if not device:
         msg = "A stable QDMI device identifier is required."
         raise ValueError(msg)
-    if not isinstance(program_format, str) or program_format not in _PROGRAM_FORMATS:
+    if program_format not in _PROGRAM_FORMATS:
         msg = f"Unknown QDMI program format {program_format!r}. Expected one of {', '.join(sorted(_PROGRAM_FORMATS))}."
         raise ValueError(msg)
-    for name, value in job_options.items():
+    for name in job_options:
         if name not in _JOB_OPTIONS:
             msg = f"Unknown QDMI target option {name!r}."
             raise TypeError(msg)
-        if not isinstance(value, str):
-            msg = f"QDMI target option {name!r} must be a string."
-            raise TypeError(msg)
 
     try:
-        import cudaq  # ruff: ignore[import-outside-top-level]
+        import cudaq
     except ImportError as exc:
         msg = "The QDMI target requires CUDA-Q. Install the 'mqt-core[cudaq]' extra."
         raise ImportError(msg) from exc
@@ -147,7 +146,7 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
         return None
 
     try:
-        from cudaq._experimental import (  # ruff: ignore[import-outside-top-level, import-private-name]
+        from cudaq._experimental import (  # ruff: ignore[import-private-name]
             Codegen,
             CompileTarget,
             CustomTarget,
@@ -159,8 +158,8 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
         raise ImportError(msg) from exc
 
     # Keep compiler and driver discovery behind the native-target check.
-    from mqt.core.mlir._qdmi import Context  # ruff: ignore[import-outside-top-level]
-    from mqt.core.qdmi import ProgramFormat, builtin_driver  # ruff: ignore[import-outside-top-level]
+    from mqt.core.mlir._qdmi import Context
+    from mqt.core.qdmi import ProgramFormat, builtin_driver
 
     # Reference lowering also removes temporary storage from specialized vector arguments.
     compile_target = CompileTarget(ir_output_profile=QuakeReferenceSemanticsProfile(), codegen=Codegen(""))
