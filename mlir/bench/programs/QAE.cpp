@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -38,10 +39,12 @@ using namespace mlir;
 
 namespace {
 
-struct PreparationRotation {
+/// A Y rotation with contiguous controls, or an X gate when angle is absent.
+struct PreparationGate {
   size_t target;
-  std::string_view prefix;
-  double angle;
+  std::optional<double> angle = std::nullopt;
+  std::string_view controls;
+  size_t firstControl = 0;
 };
 
 /// Keep qubits inverted between operations that use the same open controls.
@@ -50,9 +53,12 @@ public:
   ControlMask(qc::QCProgramBuilder& builder, ArrayRef<Value> data)
       : builder_(builder), data_(data), inverted_(data.size(), false) {}
 
-  void matchPrefix(std::string_view prefix) {
-    for (const auto [index, bit] : llvm::enumerate(prefix)) {
-      set(data_.size() - 1 - index, bit == '0');
+  // An X in the circuit can be deferred until a later gate needs this wire.
+  void toggle(size_t index) { inverted_[index] = !inverted_[index]; }
+
+  void match(std::string_view bits, size_t first = 0) {
+    for (const auto [index, bit] : llvm::enumerate(bits)) {
+      set(first + bits.size() - 1 - index, bit == '0');
     }
   }
 
@@ -77,12 +83,44 @@ private:
 
 } // namespace
 
+/// Prepare the marked bitstring and a uniform superposition over all other
+/// bitstrings using two controlled rotations per adjacent pair.
+static SmallVector<PreparationGate>
+singletonPreparation(const QAEProblem& problem) {
+  SmallVector<PreparationGate> gates;
+  const auto& mark = problem.goodStates.front();
+  const auto first = mark.size() - 1;
+  const auto good = std::sqrt(problem.amplitude);
+  const auto bad = std::sqrt(1. - problem.amplitude);
+  // Seed the two branches with a small rotation even close to an endpoint.
+  if (good < bad) {
+    gates.push_back({first});
+    gates.push_back({first, -2. * std::atan2(good, bad)});
+  } else {
+    gates.push_back({first, 2. * std::atan2(bad, good)});
+  }
+  for (size_t i = first; i != 0; --i) {
+    // 00 stays all zero. From 10, one suffix stays in 10 and the remaining
+    // 2^(i+1)-2 suffixes split equally between 01 and 11. The second wire
+    // now selects the nonzero suffixes for the next pair.
+    const auto others = std::ldexp(1., static_cast<int>(i + 1)) - 2.;
+    gates.push_back({i - 1, 2. * std::atan(std::sqrt(others)), "1", i});
+    gates.push_back({i, -std::numbers::pi / 2., "1", i - 1});
+  }
+  for (const auto [index, bit] : llvm::enumerate(mark)) {
+    if (bit == '1') {
+      gates.push_back({first - index});
+    }
+  }
+  return gates;
+}
+
 /// Compute the rotations that prepare the QAE input state.
 ///
 /// Each Y rotation splits a prefix's probability between its children.
 /// Prefixes containing only bad states share a uniform rotation at each depth.
-static SmallVector<PreparationRotation>
-preparationRotations(const QAEProblem& problem) {
+static SmallVector<PreparationGate>
+prefixPreparation(const QAEProblem& problem) {
   const auto& states = problem.goodStates;
   const auto width = states.front().size();
   const auto space = std::ldexp(1., static_cast<int>(width));
@@ -90,12 +128,12 @@ preparationRotations(const QAEProblem& problem) {
                           std::sqrt(static_cast<double>(states.size()));
   const auto badWeight = std::sqrt(1. - problem.amplitude) /
                          std::sqrt(space - static_cast<double>(states.size()));
-  SmallVector<PreparationRotation> rotations;
+  SmallVector<PreparationGate> gates;
   for (size_t depth = 0; depth < width; ++depth) {
     const auto target = width - 1 - depth;
     const auto childSize = std::ldexp(1., static_cast<int>(target));
     if (depth != 0) {
-      rotations.push_back({target, {}, std::numbers::pi / 2.});
+      gates.push_back({target, std::numbers::pi / 2.});
     }
     for (auto first = states.begin(); first != states.end();) {
       const auto prefix = std::string_view(*first).substr(0, depth);
@@ -112,52 +150,56 @@ preparationRotations(const QAEProblem& problem) {
       const auto left = weight(static_cast<double>(middle - first));
       const auto right = weight(static_cast<double>(last - middle));
       if (depth == 0) {
-        rotations.push_back({target, {}, 2. * std::atan2(right, left)});
+        gates.push_back({target, 2. * std::atan2(right, left)});
       } else if (left != right) {
         const auto correction = 2. * std::atan2(right - left, right + left);
-        rotations.push_back({target, prefix, correction});
+        gates.push_back({target, correction, prefix, target + 1});
       }
       first = last;
     }
   }
-  return rotations;
+  return gates;
 }
 
 static void prepareState(qc::QCProgramBuilder& builder, ArrayRef<Value> data,
-                         ArrayRef<PreparationRotation> rotations,
-                         ControlMask& mask, bool inverse = false) {
-  const auto apply = [&](const PreparationRotation& rotation) {
-    const auto [target, prefix, angle] = rotation;
-    const auto theta = inverse ? -angle : angle;
+                         ArrayRef<PreparationGate> gates, ControlMask& mask,
+                         bool inverse = false) {
+  const auto apply = [&](const PreparationGate& gate) {
+    const auto& [target, angle, controls, first] = gate;
+    if (!angle) {
+      mask.toggle(target);
+      return;
+    }
+    const auto theta = inverse ? -*angle : *angle;
     // An earlier operation may have used this target as an open control.
     mask.set(target, false);
-    mask.matchPrefix(prefix);
-    if (prefix.empty()) {
+    mask.match(controls, first);
+    if (controls.empty()) {
       builder.ry(theta, data[target]);
     } else {
-      builder.mcry(theta, data.drop_front(target + 1), data[target]);
+      builder.mcry(theta, data.slice(first, controls.size()), data[target]);
     }
   };
   if (inverse) {
-    llvm::for_each(llvm::reverse(rotations), apply);
+    llvm::for_each(llvm::reverse(gates), apply);
   } else {
-    llvm::for_each(rotations, apply);
+    llvm::for_each(gates, apply);
   }
 }
 
 static void applyGroverStep(qc::QCProgramBuilder& builder, ArrayRef<Value> data,
                             const QAEProblem& problem,
-                            ArrayRef<PreparationRotation> rotations,
+                            ArrayRef<PreparationGate> gates,
                             Value control = {}) {
   ControlMask mask(builder, data);
   for (const auto& state : problem.goodStates) {
-    mask.matchPrefix(state);
+    mask.match(state);
     detail::markAllOnesPhase(builder, data, control);
   }
-  prepareState(builder, data, rotations, mask, true);
+  prepareState(builder, data, gates, mask, true);
   mask.setAll(true);
   detail::markAllOnesPhase(builder, data, control);
-  prepareState(builder, data, rotations, mask);
+  prepareState(builder, data, gates, mask);
   mask.setAll(false);
   // The control makes the Grover step's global phase observable.
   if (control) {
@@ -172,14 +214,16 @@ SmallVector<Value> qae(qc::QCProgramBuilder& builder, const QAE& benchmark) {
   auto data = builder.allocQubitRegister(width, "data");
   auto result =
       builder.allocClassicalBitRegister(outputWidth, benchmark.output().name);
-  const auto rotations = preparationRotations(problem);
+  const auto gates = problem.goodStates.size() == 1
+                         ? singletonPreparation(problem)
+                         : prefixPreparation(problem);
   ControlMask mask(builder, data.qubits);
-  prepareState(builder, data.qubits, rotations, mask);
+  prepareState(builder, data.qubits, gates, mask);
   mask.setAll(false);
   if (const auto iterations = benchmark.groverIterations()) {
     if (*iterations != 0) {
       builder.scfFor(0, static_cast<int64_t>(*iterations), 1, [&](Value) {
-        applyGroverStep(builder, data.qubits, problem, rotations);
+        applyGroverStep(builder, data.qubits, problem, gates);
       });
     }
     builder.measureQubitRegister(data.value, result, width);
@@ -189,7 +233,7 @@ SmallVector<Value> qae(qc::QCProgramBuilder& builder, const QAE& benchmark) {
       builder, outputWidth, result, builder.indexConstant(1),
       [&](Value control, Value power) {
         builder.scfFor(0, power, 1, [&](Value) {
-          applyGroverStep(builder, data.qubits, problem, rotations, control);
+          applyGroverStep(builder, data.qubits, problem, gates, control);
         });
         return arith::AddIOp::create(builder, power, power).getResult();
       });

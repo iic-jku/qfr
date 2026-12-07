@@ -43,8 +43,10 @@ TEST(GenerateProgramTest, SamplesQAEStateBeforeAndAfterAmplification) {
 
 TEST(GenerateProgramTest, PreparesWideQAEStateWithLinearMaskSize) {
   const std::string wideState(100, '0');
+  auto pairedState = wideState;
+  pairedState.back() = '1';
   auto program = generate(llvm::cantFail(QAE::create({
-      .problem = {.goodStates = {wideState}, .amplitude = 0.6},
+      .problem = {.goodStates = {wideState, pairedState}, .amplitude = 0.6},
       .method = QAEIterative{},
   })));
   ASSERT_TRUE(mlir::succeeded(program));
@@ -55,7 +57,29 @@ TEST(GenerateProgramTest, PreparesWideQAEStateWithLinearMaskSize) {
   auto counts =
       mlir::qco::sample(mlir::mqt::getEntryPoint(wide->module()), 2048, 17);
   ASSERT_TRUE(mlir::succeeded(counts));
-  EXPECT_NEAR(static_cast<double>((*counts)[wideState]) / 2048., 0.6, 0.08);
+  const auto good = (*counts)[wideState] + (*counts)[pairedState];
+  EXPECT_NEAR(static_cast<double>(good) / 2048., 0.6, 0.08);
+}
+
+TEST(GenerateProgramTest, SamplesSingletonQAEWithLocalStatePreparation) {
+  const QAEProblem problem{.goodStates = {"10101"}, .amplitude = 0.37};
+  const auto initial = llvm::cantFail(
+      QAE::create({.problem = problem, .method = QAEIterative{}}));
+  auto program = generate(initial);
+  ASSERT_TRUE(mlir::succeeded(program));
+  program->module().walk([](mlir::qc::CtrlOp op) {
+    EXPECT_EQ(op.getNumControls(), 1U);
+    EXPECT_EQ(op.getTargets().size(), 1U);
+  });
+  test::expectSamplingMatchesReference(initial);
+  test::expectSamplingMatchesReference(llvm::cantFail(QAE::create({
+      .problem = problem,
+      .method = QAEIterative{.iterations = 2},
+  })));
+  test::expectSamplingMatchesReference(llvm::cantFail(QAE::create({
+      .problem = problem,
+      .method = QAECanonical{.precision = 4},
+  })));
 }
 
 TEST(GenerateProgramTest, PreservesQAEGroverPowersInJeff) {
