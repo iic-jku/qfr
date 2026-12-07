@@ -44,6 +44,37 @@ struct PreparationRotation {
   double angle;
 };
 
+/// Keep qubits inverted between operations that use the same open controls.
+class ControlMask {
+public:
+  ControlMask(qc::QCProgramBuilder& builder, ArrayRef<Value> data)
+      : builder_(builder), data_(data), inverted_(data.size(), false) {}
+
+  void matchPrefix(std::string_view prefix) {
+    for (const auto [index, bit] : llvm::enumerate(prefix)) {
+      set(data_.size() - 1 - index, bit == '0');
+    }
+  }
+
+  void set(size_t index, bool inverted) {
+    if (inverted_[index] != inverted) {
+      builder_.x(data_[index]);
+      inverted_[index] = inverted;
+    }
+  }
+
+  void setAll(bool inverted) {
+    for (size_t index = 0; index < data_.size(); ++index) {
+      set(index, inverted);
+    }
+  }
+
+private:
+  qc::QCProgramBuilder& builder_;
+  ArrayRef<Value> data_;
+  SmallVector<bool> inverted_;
+};
+
 } // namespace
 
 /// Compute the rotations that prepare the QAE input state.
@@ -94,17 +125,17 @@ preparationRotations(const QAEProblem& problem) {
 
 static void prepareState(qc::QCProgramBuilder& builder, ArrayRef<Value> data,
                          ArrayRef<PreparationRotation> rotations,
-                         bool inverse = false) {
+                         ControlMask& mask, bool inverse = false) {
   const auto apply = [&](const PreparationRotation& rotation) {
     const auto [target, prefix, angle] = rotation;
     const auto theta = inverse ? -angle : angle;
+    // An earlier operation may have used this target as an open control.
+    mask.set(target, false);
+    mask.matchPrefix(prefix);
     if (prefix.empty()) {
       builder.ry(theta, data[target]);
     } else {
-      auto controls = data.drop_front(target + 1);
-      detail::maskMarkedState(builder, controls, prefix);
-      builder.mcry(theta, controls, data[target]);
-      detail::maskMarkedState(builder, controls, prefix);
+      builder.mcry(theta, data.drop_front(target + 1), data[target]);
     }
   };
   if (inverse) {
@@ -118,12 +149,16 @@ static void applyGroverStep(qc::QCProgramBuilder& builder, ArrayRef<Value> data,
                             const QAEProblem& problem,
                             ArrayRef<PreparationRotation> rotations,
                             Value control = {}) {
+  ControlMask mask(builder, data);
   for (const auto& state : problem.goodStates) {
-    detail::markPhase(builder, data, state, control);
+    mask.matchPrefix(state);
+    detail::markAllOnesPhase(builder, data, control);
   }
-  prepareState(builder, data, rotations, true);
-  detail::markPhase(builder, data, std::string(data.size(), '0'), control);
-  prepareState(builder, data, rotations);
+  prepareState(builder, data, rotations, mask, true);
+  mask.setAll(true);
+  detail::markAllOnesPhase(builder, data, control);
+  prepareState(builder, data, rotations, mask);
+  mask.setAll(false);
   // The control makes the Grover step's global phase observable.
   if (control) {
     builder.z(control);
@@ -138,7 +173,9 @@ SmallVector<Value> qae(qc::QCProgramBuilder& builder, const QAE& benchmark) {
   auto result =
       builder.allocClassicalBitRegister(outputWidth, benchmark.output().name);
   const auto rotations = preparationRotations(problem);
-  prepareState(builder, data.qubits, rotations);
+  ControlMask mask(builder, data.qubits);
+  prepareState(builder, data.qubits, rotations, mask);
+  mask.setAll(false);
   if (const auto iterations = benchmark.groverIterations()) {
     if (*iterations != 0) {
       builder.scfFor(0, static_cast<int64_t>(*iterations), 1, [&](Value) {

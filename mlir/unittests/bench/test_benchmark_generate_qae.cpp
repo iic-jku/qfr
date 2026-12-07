@@ -10,6 +10,7 @@
 
 #include "bench/QAE.hpp"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
@@ -21,6 +22,7 @@
 #include "llvm/Support/LogicalResult.h"
 
 #include <string>
+#include <utility>
 
 namespace mqt::bench {
 
@@ -29,18 +31,26 @@ TEST(GenerateProgramTest, SamplesQAEStateBeforeAndAfterAmplification) {
       .goodStates = {"001", "100", "110"},
       .amplitude = 0.25,
   };
-  test::expectSamplingMatchesReference(llvm::cantFail(
-      QAE::create({.problem = problem, .method = QAEMethod::Iterative})));
   test::expectSamplingMatchesReference(llvm::cantFail(QAE::create({
       .problem = problem,
-      .method = QAEMethod::MaximumLikelihood,
-      .roundIndex = 0,
+      .method = QAEIterative{},
   })));
-  const std::string wideState(100, '1');
-  auto wide = test::generateQCO(llvm::cantFail(QAE::create({
+  test::expectSamplingMatchesReference(llvm::cantFail(QAE::create({
+      .problem = problem,
+      .method = QAEMaximumLikelihood{.roundIndex = 1},
+  })));
+}
+
+TEST(GenerateProgramTest, PreparesWideQAEStateWithLinearMaskSize) {
+  const std::string wideState(100, '0');
+  auto program = generate(llvm::cantFail(QAE::create({
       .problem = {.goodStates = {wideState}, .amplitude = 0.6},
-      .method = QAEMethod::Iterative,
+      .method = QAEIterative{},
   })));
+  ASSERT_TRUE(mlir::succeeded(program));
+  EXPECT_LE(test::countOps<mlir::qc::XOp>(program->module()),
+            2 * wideState.size());
+  auto wide = std::move(*program).intoQCO();
   ASSERT_TRUE(mlir::succeeded(wide));
   auto counts =
       mlir::qco::sample(mlir::mqt::getEntryPoint(wide->module()), 2048, 17);
@@ -51,7 +61,7 @@ TEST(GenerateProgramTest, SamplesQAEStateBeforeAndAfterAmplification) {
 TEST(GenerateProgramTest, PreservesQAEGroverPowersInJeff) {
   auto benchmark = llvm::cantFail(QAE::create({
       .problem = {.goodStates = {"0"}, .amplitude = 0.6},
-      .precision = QAEOptions::MAX_PRECISION,
+      .method = QAECanonical{.precision = QAEOptions::MAX_PRECISION},
   }));
   auto program = generate(benchmark);
   ASSERT_TRUE(mlir::succeeded(program));

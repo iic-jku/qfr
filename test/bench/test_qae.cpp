@@ -33,16 +33,15 @@ QAEProblem problem() { return {.goodStates = {"10", "01"}, .amplitude = 0.25}; }
 QAE makeRound(size_t index, QAEProblem preparation = problem()) {
   return llvm::cantFail(QAE::create({
       .problem = std::move(preparation),
-      .method = QAEMethod::MaximumLikelihood,
-      .roundIndex = index,
+      .method = QAEMaximumLikelihood{.roundIndex = index},
   }));
 }
 
 } // namespace
 
 TEST(QAE, ScoresBothGroverEigenphasesAndAmplifiedData) {
-  const auto phase =
-      llvm::cantFail(QAE::create({.problem = problem(), .precision = 2}));
+  const auto phase = llvm::cantFail(QAE::create(
+      {.problem = problem(), .method = QAECanonical{.precision = 2}}));
   EXPECT_NEAR(phase.probability("00"), 3. / 16., 1e-14);
   EXPECT_NEAR(phase.probability("01"), 3. / 8., 1e-14);
   EXPECT_NEAR(phase.probability("10"), 1. / 16., 1e-14);
@@ -50,20 +49,19 @@ TEST(QAE, ScoresBothGroverEigenphasesAndAmplifiedData) {
   // An off-grid peak close to bin 1 splits its mass between conjugate bins.
   const auto nearBin = llvm::cantFail(QAE::create({
       .problem = {.goodStates = {"0"}, .amplitude = 0.038060233744357005},
-      .precision = 4,
+      .method = QAECanonical{.precision = 4},
   }));
   EXPECT_NEAR(nearBin.probability("0001"), 0.5, 1e-14);
   EXPECT_DOUBLE_EQ(nearBin.probability("1111"), nearBin.probability("0001"));
   // A single query bit measures a Bernoulli variable with probability a.
   const auto tiny = llvm::cantFail(QAE::create({
       .problem = {.goodStates = {"0"}, .amplitude = 1e-34},
-      .precision = 1,
+      .method = QAECanonical{.precision = 1},
   }));
   EXPECT_NEAR(tiny.probability("1"), 1e-34, 1e-49);
   const auto amplified = llvm::cantFail(QAE::create({
       .problem = problem(),
-      .method = QAEMethod::MaximumLikelihood,
-      .roundIndex = 0,
+      .method = QAEMaximumLikelihood{.roundIndex = 1},
   }));
   EXPECT_NEAR(amplified.probability("01"), 0.5, 1e-14);
   const auto scores =
@@ -73,7 +71,7 @@ TEST(QAE, ScoresBothGroverEigenphasesAndAmplifiedData) {
   for (const auto amplitude : {0., 1.}) {
     const auto exact = llvm::cantFail(QAE::create({
         .problem = {.goodStates = {"0"}, .amplitude = amplitude},
-        .precision = 3,
+        .method = QAECanonical{.precision = 3},
     }));
     EXPECT_DOUBLE_EQ(exact.probability(amplitude == 0. ? "000" : "100"), 1.);
   }
@@ -81,19 +79,24 @@ TEST(QAE, ScoresBothGroverEigenphasesAndAmplifiedData) {
 
 TEST(QAE, CanonicalizesTheGoodSetAndDistinguishesExperimentPowers) {
   const auto parsed = llvm::cantFail(qaeFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"qae","parameters":{"method":"iterative","good_states":["10","01"],"amplitude":0.25}})"));
+      R"({"schema_version":1,"benchmark":"qae","parameters":{"iterations":0,"good_states":["10","01"],"amplitude":0.25}})"));
+  test::expectInvalidJSON(
+      [] {
+        return qaeFromInstanceSpecificationJSON(
+            R"({"schema_version":1,"benchmark":"qae","parameters":{"precision":2,"iterations":0,"good_states":["1"],"amplitude":0.25}})");
+      },
+      "unknown key");
   const auto sorted = llvm::cantFail(QAE::create({
       .problem = {.goodStates = {"01", "10"}, .amplitude = 0.25},
-      .method = QAEMethod::Iterative,
+      .method = QAEIterative{},
   }));
   EXPECT_EQ(caseId(parsed), caseId(sorted));
   const auto oneIteration = llvm::cantFail(QAE::create({
       .problem = problem(),
-      .method = QAEMethod::Iterative,
-      .iterations = 1,
+      .method = QAEIterative{.iterations = 1},
   }));
   EXPECT_NE(caseId(parsed), caseId(oneIteration));
-  EXPECT_NE(caseId(makeRound(0)), caseId(oneIteration));
+  EXPECT_NE(caseId(makeRound(1)), caseId(oneIteration));
   EXPECT_EQ(toManifestJSON(
                 llvm::cantFail(qaeFromManifestJSON(toManifestJSON(parsed)))),
             toManifestJSON(sorted));
@@ -111,7 +114,7 @@ TEST(QAE, RejectsInvalidProblemsAndRoundParameters) {
        }) {
     test::expectError(QAE::create({
                           .problem = {.goodStates = states, .amplitude = 0.4},
-                          .precision = 1,
+                          .method = QAECanonical{.precision = 1},
                       }),
                       std::errc::invalid_argument);
   }
@@ -120,45 +123,37 @@ TEST(QAE, RejectsInvalidProblemsAndRoundParameters) {
     test::expectError(
         QAE::create({
             .problem = {.goodStates = {"0"}, .amplitude = amplitude},
-            .precision = 1,
+            .method = QAECanonical{.precision = 1},
         }),
         std::errc::invalid_argument);
   }
-  test::expectError(QAE::create({
-                        .problem = problem(),
-                        .method = QAEMethod::Iterative,
-                        .precision = 2,
-                    }),
-                    std::errc::invalid_argument);
-  test::expectError(QAE::create({
-                        .problem = problem(),
-                        .method = QAEMethod::MaximumLikelihood,
-                    }),
-                    std::errc::invalid_argument);
   for (const auto precision : {0U, 32U}) {
-    test::expectError(
-        QAE::create({.problem = problem(), .precision = precision}),
-        std::errc::invalid_argument);
+    test::expectError(QAE::create({
+                          .problem = problem(),
+                          .method = QAECanonical{.precision = precision},
+                      }),
+                      std::errc::invalid_argument);
   }
-  test::expectError(QAE::create({
-                        .problem = problem(),
-                        .method = QAEMethod::MaximumLikelihood,
-                        .roundIndex = QAEOptions::MAX_ROUND + 1,
-                    }),
-                    std::errc::invalid_argument);
-  test::expectError(QAE::create({
-                        .problem = problem(),
-                        .method = QAEMethod::Iterative,
-                        .iterations = QAEOptions::MAX_ITERATIONS + 1,
-                    }),
-                    std::errc::invalid_argument);
+  test::expectError(
+      QAE::create({
+          .problem = problem(),
+          .method =
+              QAEMaximumLikelihood{.roundIndex = QAEOptions::MAX_ROUND + 1},
+      }),
+      std::errc::invalid_argument);
+  test::expectError(
+      QAE::create({
+          .problem = problem(),
+          .method = QAEIterative{.iterations = QAEOptions::MAX_ITERATIONS + 1},
+      }),
+      std::errc::invalid_argument);
 }
 
 TEST(QAE, ScoresSparseWideStates) {
   const std::string good(QAEProblem::MAX_QUBITS, '1');
   const auto round = llvm::cantFail(QAE::create({
       .problem = {.goodStates = {good}, .amplitude = 0.25},
-      .method = QAEMethod::Iterative,
+      .method = QAEIterative{},
   }));
   EXPECT_DOUBLE_EQ(round.probability(good), 0.25);
   EXPECT_DOUBLE_EQ(round.probability(std::string(good.size(), '0')),
@@ -166,13 +161,22 @@ TEST(QAE, ScoresSparseWideStates) {
 }
 
 TEST(QAE, EstimatesFromMeasurementCounts) {
-  const auto phase =
-      llvm::cantFail(QAE::create({.problem = problem(), .precision = 3}));
+  const auto phase = llvm::cantFail(QAE::create(
+      {.problem = problem(), .method = QAECanonical{.precision = 3}}));
   const auto estimate =
       llvm::cantFail(phase.evaluate({{"001", 5}, {"111", 5}, {"100", 9}}))
           .estimate;
   ASSERT_TRUE(estimate);
   EXPECT_NEAR(*estimate, (2. - std::sqrt(2.)) / 4., 1e-14);
+  const auto base = makeRound(0);
+  EXPECT_EQ(base.groverIterations(), 0U);
+  EXPECT_EQ(makeRound(1).groverIterations(), 1U);
+  EXPECT_EQ(makeRound(2).groverIterations(), 2U);
+  EXPECT_EQ(makeRound(QAEOptions::MAX_ROUND).groverIterations(),
+            size_t{1} << 30U);
+  EXPECT_DOUBLE_EQ(llvm::cantFail(QAE::estimateMaximumLikelihood(
+                       {{base, {{"01", 1}, {"00", 3}}}})),
+                   0.25);
   // Supply data for a different probability to detect use of the preparation
   // parameter.
   constexpr double measured = 0.78;
@@ -188,16 +192,16 @@ TEST(QAE, EstimatesFromMeasurementCounts) {
     };
   };
   EXPECT_NEAR(llvm::cantFail(QAE::estimateMaximumLikelihood(
-                  {{makeRound(2), countsAt(4)},
-                   {makeRound(0), countsAt(1)},
-                   {makeRound(1), countsAt(2)}})),
+                  {{makeRound(2), countsAt(2)},
+                   {base, countsAt(0)},
+                   {makeRound(1), countsAt(1)}})),
               measured, 1e-4);
   auto estimation =
       llvm::cantFail(IQAEEstimation::create(problem(), 0.001, 0.99, 50));
   size_t lastPower = 0;
-  ASSERT_EQ(estimation.nextRound()->options().iterations, 0U);
+  ASSERT_EQ(estimation.nextRound()->groverIterations(), 0U);
   while (const auto round = estimation.nextRound()) {
-    lastPower = *round->options().iterations;
+    lastPower = *round->groverIterations();
     llvm::cantFail(estimation.observe(countsAt(lastPower)));
   }
   EXPECT_GT(lastPower, 0U);
@@ -235,7 +239,7 @@ TEST(QAE, ResolvesEstimatesFromLargeBalancedCounts) {
   const Counts balanced{{"01", half}, {"00", half}};
   EXPECT_NEAR(
       llvm::cantFail(QAE::estimateMaximumLikelihood(
-          {{makeRound(0), balanced}, {makeRound(1), {{"01", 1}, {"00", 1}}}})),
+          {{makeRound(1), balanced}, {makeRound(0), {{"01", 1}, {"00", 1}}}})),
       0.5, 1e-14);
 
   // At every odd Grover frequency the ideal proportions remain equal.
@@ -253,7 +257,7 @@ TEST(QAE, ResolvesEstimatesFromLargeBalancedCounts) {
 TEST(QAE, LikelihoodFitRequiresConsecutiveRoundsOfTheSameProblem) {
   const Counts counts{{"01", 1}};
   const auto iterative = llvm::cantFail(
-      QAE::create({.problem = problem(), .method = QAEMethod::Iterative}));
+      QAE::create({.problem = problem(), .method = QAEIterative{}}));
   test::expectError(QAE::estimateMaximumLikelihood({{iterative, counts}}),
                     std::errc::invalid_argument);
   const auto first = makeRound(0);

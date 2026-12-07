@@ -154,7 +154,7 @@ TEST(GenerateProgramTest, ExecutesRuntimePhasesThroughJeffAndAdaptiveQIR) {
   expectPortableExecution(
       llvm::cantFail(QAE::create({
           .problem = {.goodStates = {"001", "100", "110"}, .amplitude = 0.25},
-          .precision = 3,
+          .method = QAECanonical{.precision = 3},
       })),
       2048);
   expectPortableExecution(llvm::cantFail(QFTAdder::create({

@@ -333,7 +333,7 @@ def test_qae_device_execution(ddsim_device: Device) -> None:
     """Estimate a known probability through DDSIM's native controlled-Z gates."""
     problem = qae.Problem(good_states=["01"], amplitude=0.5)
 
-    benchmark = qae.QAE(qae.Options(problem=problem, precision=3))
+    benchmark = qae.QAE(problem, qae.Canonical(3))
     compiled = compile_program(benchmark.generate(), target=ddsim_device)
     shots = 32
     job = submit_program(compiled, target=ddsim_device, num_shots=shots, seed=17)

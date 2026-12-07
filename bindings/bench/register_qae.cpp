@@ -20,10 +20,11 @@
 #include "nanobind/stl/pair.h"        // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/variant.h"     // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/vector.h"      // NOLINT(misc-include-cleaner)
 
 #include <cstddef>
-#include <optional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -52,45 +53,53 @@ basis state must remain outside the good set.)pb")
       m, "Evaluation", "Reference scores and an optional probability estimate.")
       .def_ro(
           "estimate", &bench::QAEEvaluation::estimate,
-          R"pb(The probability estimate for ``Method.CANONICAL``, otherwise ``None``.
+          R"pb(The probability estimate for canonical QAE, otherwise ``None``.
 
 The most frequent pair of opposite phase bins determines the estimate.
 Ties favor the lower probability.)pb");
 
-  nb::enum_<bench::QAEMethod>(m, "Method", "The circuit method for QAE.")
-      .value("CANONICAL", bench::QAEMethod::Canonical)
-      .value("MAXIMUM_LIKELIHOOD", bench::QAEMethod::MaximumLikelihood)
-      .value("ITERATIVE", bench::QAEMethod::Iterative);
-
-  nb::class_<bench::QAEOptions>(m, "Options", "Parameters for a QAE benchmark.")
-      .def(nb::init<bench::QAEProblem, bench::QAEMethod, std::optional<size_t>,
-                    std::optional<size_t>, std::optional<size_t>>(),
-           nb::kw_only(), "problem"_a, "method"_a = bench::QAEMethod::Canonical,
-           "precision"_a = nb::none(), "round_index"_a = nb::none(),
-           "iterations"_a = nb::none())
-      .def_ro("problem", &bench::QAEOptions::problem,
-              "The state preparation and good-state set.")
-      .def_ro("method", &bench::QAEOptions::method, "The circuit method.")
-      .def_ro("precision", &bench::QAEOptions::precision,
-              "The number of phase bits for ``Method.CANONICAL`` only, from 1 "
-              "to 31.")
+  nb::class_<bench::QAECanonical>(
+      m, "Canonical", "Estimate the probability with a phase register.")
+      .def(nb::init<size_t>(), "precision"_a)
+      .def_ro("precision", &bench::QAECanonical::precision,
+              "The number of measured phase bits, from 1 to 31.");
+  nb::class_<bench::QAEMaximumLikelihood>(
+      m, "MaximumLikelihood",
+      "Select one round of the maximum-likelihood schedule.")
+      .def(nb::init<size_t>(), "round_index"_a)
+      .def_ro("round_index", &bench::QAEMaximumLikelihood::roundIndex,
+              "The round index, from 0 to 31. The Grover powers are 0, 1, 2, "
+              "4, and so on.");
+  nb::class_<bench::QAEIterative>(
+      m, "Iterative",
+      "Select a Grover power for iterative amplitude estimation.")
+      .def(nb::init<size_t>(), "iterations"_a = 0)
       .def_ro(
-          "round_index", &bench::QAEOptions::roundIndex,
-          R"pb(The round index for ``Method.MAXIMUM_LIKELIHOOD`` only, from 0 to 30.
-
-Round zero applies one Grover iteration. Each round doubles that number.)pb")
-      .def_ro(
-          "iterations", &bench::QAEOptions::iterations,
-          R"pb(The number of Grover iterations for ``Method.ITERATIVE`` only.
-
-Defaults to zero and accepts values up to :math:`2^{31}-1`.)pb");
+          "iterations", &bench::QAEIterative::iterations,
+          R"pb(The number of Grover iterations, from 0 to :math:`2^{31}-1`.)pb");
 
   auto benchmark =
       nb::class_<bench::QAE>(m, "QAE", "A validated QAE benchmark.");
-  benchmark.def("__init__", benchmarkInit(&bench::QAE::create), "options"_a)
-      .def_prop_ro("options", &bench::QAE::options,
-                   nb::rv_policy::reference_internal,
-                   "The resolved benchmark parameters.")
+  benchmark
+      .def(
+          "__init__",
+          [](bench::QAE* self, bench::QAEProblem problem,
+             bench::QAEMethod method) {
+            std::construct_at(self, unwrapBenchmark(bench::QAE::create(
+                                        {std::move(problem), method})));
+          },
+          "problem"_a, "method"_a)
+      .def_prop_ro(
+          "problem",
+          [](const bench::QAE& self) -> const bench::QAEProblem& {
+            return self.options().problem;
+          },
+          nb::rv_policy::reference_internal,
+          "The state preparation and good-state set.")
+      .def_prop_ro(
+          "method",
+          [](const bench::QAE& self) { return self.options().method; },
+          "The selected QAE method and its circuit parameter.")
       .def_prop_ro("output", &bench::QAE::output,
                    nb::rv_policy::reference_internal,
                    "The logical output register.")
@@ -99,7 +108,7 @@ Defaults to zero and accepts values up to :math:`2^{31}-1`.)pb");
       .def("evaluate", benchmarkMethod(&bench::QAE::evaluate), "counts"_a,
            R"pb(Compare sampled counts with the ideal distribution.
 
-Only ``Method.CANONICAL`` also returns a probability estimate.)pb");
+Canonical QAE also returns a probability estimate.)pb");
   registerBenchmarkIO(benchmark, &bench::qaeFromInstanceSpecificationJSON,
                       &bench::qaeFromManifestJSON);
 
@@ -115,7 +124,7 @@ Only ``Method.CANONICAL`` also returns a probability estimate.)pb");
       "batches"_a,
       R"pb(Estimate the good-state probability from maximum-likelihood rounds.
 
-All rounds must use ``Method.MAXIMUM_LIKELIHOOD`` and the same problem.
+All rounds must use :class:`MaximumLikelihood` and the same problem.
 Pass ``(round, counts)`` pairs in any order. Include each round once,
 starting at zero and leaving no gaps.
 
@@ -126,7 +135,7 @@ The search cost grows exponentially with the number of rounds.)pb");
       m, "IterativeEstimation",
       R"pb(Choose successive iQAE rounds from measured counts.
 
-This class is specific to ``Method.ITERATIVE``. Use independent batches of
+Use independent batches of
 equal size. On success the interval is at most twice ``epsilon`` wide.)pb")
       .def("__init__", benchmarkInit(&bench::IQAEEstimation::create),
            "problem"_a, nb::kw_only(), "epsilon"_a, "confidence"_a = 0.95,
@@ -148,7 +157,8 @@ equal size. On success the interval is at most twice ``epsilon`` wide.)pb")
 Raises:
     ValueError: The counts are invalid or estimation has already ended.
         Disjoint intervals and batch exhaustion also raise this error and
-        end estimation.)pb");
+        end estimation.
+    OverflowError: A batch or pooled shot count exceeds the supported range.)pb");
 }
 
 } // namespace mqt

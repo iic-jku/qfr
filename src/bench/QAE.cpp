@@ -28,6 +28,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 
 namespace mqt::bench {
 
@@ -51,44 +52,38 @@ QAE::QAE(QAEOptions options)
     : options_(std::move(options)),
       output_{
           .name = "result",
-          .width = options_.precision.value_or(
-              options_.problem.goodStates.front().size()),
-      } {}
+          .width = options_.problem.goodStates.front().size(),
+      } {
+  if (const auto* canonical = std::get_if<QAECanonical>(&options_.method)) {
+    output_.width = canonical->precision;
+  }
+}
 
 llvm::Expected<QAE> QAE::create(QAEOptions options) {
   if (auto error = detail::normalizeQAEProblem(options.problem)) {
     return error;
   }
-  switch (options.method) {
-  case QAEMethod::Canonical:
-    if (!options.precision || *options.precision == 0 ||
-        *options.precision > QAEOptions::MAX_PRECISION || options.roundIndex ||
-        options.iterations) {
-      return llvm::createStringError(
-          std::errc::invalid_argument,
-          "canonical QAE requires only precision, from 1 through 31");
-    }
-    break;
-  case QAEMethod::MaximumLikelihood:
-    if (!options.roundIndex || *options.roundIndex > QAEOptions::MAX_ROUND ||
-        options.precision || options.iterations) {
-      return llvm::createStringError(std::errc::invalid_argument,
-                                     "maximum-likelihood QAE requires only "
-                                     "round_index, from 0 through 30");
-    }
-    break;
-  case QAEMethod::Iterative:
-    if (options.precision || options.roundIndex ||
-        options.iterations.value_or(0) > QAEOptions::MAX_ITERATIONS) {
-      return llvm::createStringError(
-          std::errc::invalid_argument,
-          "iterative QAE accepts only iterations, from 0 through 2147483647");
-    }
-    options.iterations = options.iterations.value_or(0);
-    break;
-  default:
+  if (const auto* canonical = std::get_if<QAECanonical>(&options.method);
+      canonical != nullptr &&
+      (canonical->precision == 0 ||
+       canonical->precision > QAEOptions::MAX_PRECISION)) {
     return llvm::createStringError(std::errc::invalid_argument,
-                                   "unknown QAE method");
+                                   "canonical QAE requires precision from 1 "
+                                   "through 31");
+  }
+  if (const auto* likelihood =
+          std::get_if<QAEMaximumLikelihood>(&options.method);
+      likelihood != nullptr && likelihood->roundIndex > QAEOptions::MAX_ROUND) {
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "maximum-likelihood QAE requires "
+                                   "round_index from 0 through 31");
+  }
+  if (const auto* iterative = std::get_if<QAEIterative>(&options.method);
+      iterative != nullptr &&
+      iterative->iterations > QAEOptions::MAX_ITERATIONS) {
+    return llvm::createStringError(
+        std::errc::invalid_argument,
+        "iterative QAE requires iterations from 0 through 2147483647");
   }
   return QAE(std::move(options));
 }
@@ -98,10 +93,15 @@ const QAEOptions& QAE::options() const noexcept { return options_; }
 const Output& QAE::output() const noexcept { return output_; }
 
 std::optional<size_t> QAE::groverIterations() const noexcept {
-  if (options_.roundIndex) {
-    return size_t{1} << *options_.roundIndex;
+  if (const auto* likelihood =
+          std::get_if<QAEMaximumLikelihood>(&options_.method)) {
+    const auto index = likelihood->roundIndex;
+    return index == 0 ? 0 : size_t{1} << (index - 1);
   }
-  return options_.iterations;
+  if (const auto* iterative = std::get_if<QAEIterative>(&options_.method)) {
+    return iterative->iterations;
+  }
+  return std::nullopt;
 }
 
 double QAE::probability(std::string_view outcome) const {
@@ -134,7 +134,7 @@ llvm::Expected<QAEEvaluation> QAE::evaluate(const Counts& counts) const {
   if (!scores) {
     return scores.takeError();
   }
-  if (options_.method != QAEMethod::Canonical) {
+  if (!std::holds_alternative<QAECanonical>(options_.method)) {
     return QAEEvaluation{*scores, std::nullopt};
   }
   const auto bins = uint64_t{1} << output_.width;

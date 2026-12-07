@@ -63,8 +63,8 @@ llvm::Expected<IQAEEstimation> IQAEEstimation::create(QAEProblem problem,
   const auto batches = static_cast<double>(maxBatches);
   const auto logBound = std::log(batches * (batches + 1.) / (1. - confidence));
 
-  auto round = QAE::create(
-      {.problem = std::move(problem), .method = QAEMethod::Iterative});
+  auto round =
+      QAE::create({.problem = std::move(problem), .method = QAEIterative{}});
   if (!round) {
     return round.takeError();
   }
@@ -108,8 +108,8 @@ IQAEEstimation::observe(const Counts& counts) {
   const auto fraction = static_cast<double>(good) / static_cast<double>(total);
   const auto radius = std::sqrt(logBound_ / (2. * static_cast<double>(total))) +
                       ROUNDING_MARGIN;
-  const auto frequency =
-      (2 * static_cast<int64_t>(*round_.options().iterations)) + 1;
+  auto& iterations = std::get<QAEIterative>(round_.options_.method).iterations;
+  const auto frequency = (2 * static_cast<int64_t>(iterations)) + 1;
   const auto unamplify = [&](double probability) {
     const auto angle =
         std::atan2(std::sqrt(probability), std::sqrt(1. - probability));
@@ -163,7 +163,7 @@ IQAEEstimation::observe(const Counts& counts) {
         static_cast<int64_t>(std::floor(scale * low / (std::numbers::pi / 2.)));
     if (scale * high <=
         static_cast<double>(branch + 1) * (std::numbers::pi / 2.)) {
-      round_.options_.iterations = static_cast<size_t>(candidate / 2);
+      iterations = static_cast<size_t>(candidate / 2);
       lobe_ = branch;
       good_ = 0;
       total_ = 0;

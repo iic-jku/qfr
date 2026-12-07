@@ -24,6 +24,7 @@
 #include <numeric>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace mqt::bench {
@@ -53,6 +54,10 @@ double devianceTerm(size_t observed, double expected) {
 }
 
 double fitLikelihood(std::vector<LikelihoodTerm>& terms) {
+  if (terms.size() == 1) {
+    const auto& base = terms.front();
+    return static_cast<double>(base.good) / static_cast<double>(base.total);
+  }
   if (std::ranges::all_of(terms, [](const auto& t) { return t.good == 0; })) {
     return 0.;
   }
@@ -126,16 +131,18 @@ llvm::Expected<double> QAE::estimateMaximumLikelihood(
   if (batches.empty() || batches.size() > QAEOptions::MAX_ROUND + 1) {
     return llvm::createStringError(
         std::errc::invalid_argument,
-        "MLQAE requires counts for 1 through 31 rounds");
+        "MLQAE requires counts for 1 through 32 rounds");
   }
   const auto& problem = batches.front().first.options_.problem;
   std::vector<LikelihoodTerm> terms(batches.size());
   for (const auto& [round, counts] : batches) {
-    if (round.options_.method != QAEMethod::MaximumLikelihood) {
+    const auto* likelihood =
+        std::get_if<QAEMaximumLikelihood>(&round.options_.method);
+    if (likelihood == nullptr) {
       return llvm::createStringError(std::errc::invalid_argument,
                                      "expected a maximum-likelihood QAE round");
     }
-    const auto index = *round.options_.roundIndex;
+    const auto index = likelihood->roundIndex;
     const auto& preparation = round.options_.problem;
     if (preparation.amplitude != problem.amplitude ||
         preparation.goodStates != problem.goodStates) {
@@ -156,7 +163,7 @@ llvm::Expected<double> QAE::estimateMaximumLikelihood(
       return shots.takeError();
     }
     terms[index] = {
-        .frequency = static_cast<double>((size_t{2} << index) + 1),
+        .frequency = (2. * static_cast<double>(*round.groverIterations())) + 1.,
         .good = detail::countGoodShots(problem, counts),
         .total = *shots,
     };

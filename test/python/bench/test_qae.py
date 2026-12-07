@@ -13,18 +13,22 @@ from __future__ import annotations
 import pytest
 
 from mqt.core.bench import qae
+from mqt.core.mlir import sample
 
 
-def test_estimation_from_saved_counts() -> None:
-    """Fit independent rounds and advance an adaptive round from Python counts."""
-    problem = qae.Problem(good_states=["10"], amplitude=0.5)
-    rounds = [
-        qae.QAE(qae.Options(problem=problem, method=qae.Method.MAXIMUM_LIKELIHOOD, round_index=i)) for i in range(2)
-    ]
-    assert qae.QAE.estimate_maximum_likelihood([(r, {"10": 256}) for r in rounds]) == pytest.approx(1.0)
-    estimation = qae.IterativeEstimation(problem, epsilon=0.1)
-    first = estimation.next_round
-    assert isinstance(first, qae.QAE)
-    assert estimation.observe({"10": 2048}) == estimation.interval
-    assert estimation.next_round is None
-    assert first.options.iterations == 0
+def test_estimation_workflows() -> None:
+    """Fit saved rounds and use sampled counts to choose the next iterative circuit."""
+    problem = qae.Problem(good_states=["10"], amplitude=0.25)
+    rounds = [qae.QAE(problem, qae.MaximumLikelihood(i)) for i in range(2)]
+    batches = [(r, sample(r.generate(), shots=512, seed=17 + i)) for i, r in enumerate(rounds)]
+    assert qae.QAE.estimate_maximum_likelihood(batches) == pytest.approx(0.25, abs=0.04)
+
+    estimation = qae.IterativeEstimation(problem, epsilon=0.02)
+    seed = 17
+    while (experiment := estimation.next_round) is not None:
+        assert isinstance(experiment.method, qae.Iterative)
+        estimation.observe(sample(experiment.generate(), shots=512, seed=seed))
+        seed += 1
+    low, high = estimation.interval
+    assert low <= 0.25 <= high
+    assert high - low <= 0.04

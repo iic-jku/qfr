@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace mqt::bench {
@@ -37,49 +38,49 @@ struct QAEProblem {
   /// At least one basis state must remain outside the good set.
   std::vector<std::string> goodStates;
   /// Total probability of the good states before amplification, in `[0, 1]`.
-  double amplitude;
+  double amplitude = std::numeric_limits<double>::quiet_NaN();
 };
 
-/// Circuit method used for QAE.
-enum class QAEMethod : uint8_t {
-  /// Estimate the probability from the Grover eigenphases.
-  Canonical,
-  /// Fit a probability from independent amplification rounds.
-  MaximumLikelihood,
-  /// Choose each amplification round from previous measurements.
-  Iterative,
+/// Estimate the probability from the Grover eigenphases.
+struct QAECanonical {
+  /// Number of measured phase bits in `[1, QAEOptions::MAX_PRECISION]`.
+  size_t precision = 0;
 };
+
+/// Fit a probability from independent amplification rounds.
+struct QAEMaximumLikelihood {
+  /// Round index in `[0, QAEOptions::MAX_ROUND]`.
+  ///
+  /// Round zero measures the initial state. Later rounds apply 1, 2, 4,
+  /// and successively higher powers of two Grover iterations.
+  size_t roundIndex = 0;
+};
+
+/// Choose each amplification round from previous measurements.
+struct QAEIterative {
+  /// Number of Grover iterations in `[0, QAEOptions::MAX_ITERATIONS]`.
+  size_t iterations = 0;
+};
+
+/// Parameters of the selected QAE circuit method.
+using QAEMethod =
+    std::variant<QAECanonical, QAEMaximumLikelihood, QAEIterative>;
 
 /// Parameters for one QAE benchmark instance.
-///
-/// Set only the parameter for the selected method.
 struct QAEOptions {
   static constexpr size_t MAX_PRECISION = 31;
-  static constexpr size_t MAX_ROUND = 30;
+  static constexpr size_t MAX_ROUND = 31;
   static constexpr size_t MAX_ITERATIONS = std::numeric_limits<int32_t>::max();
 
   /// State preparation and good-state set.
   QAEProblem problem;
-  /// Circuit method.
-  QAEMethod method = QAEMethod::Canonical;
-  /// Number of measured phase bits for `QAEMethod::Canonical`.
-  ///
-  /// Must be in `[1, MAX_PRECISION]`.
-  std::optional<size_t> precision = std::nullopt;
-  /// Round index for `QAEMethod::MaximumLikelihood`.
-  ///
-  /// Must be in `[0, MAX_ROUND]`.
-  /// Round zero applies one Grover iteration. Each round doubles that number.
-  std::optional<size_t> roundIndex = std::nullopt;
-  /// Number of Grover iterations for `QAEMethod::Iterative`.
-  ///
-  /// Defaults to zero and must be in `[0, MAX_ITERATIONS]`.
-  std::optional<size_t> iterations = std::nullopt;
+  /// Circuit method and its parameters.
+  QAEMethod method = QAECanonical{};
 };
 
 /// Reference scores and an optional probability estimate.
 struct QAEEvaluation : Evaluation {
-  /// Estimated probability for `QAEMethod::Canonical` only.
+  /// Estimated probability for `QAECanonical` only.
   ///
   /// Opposite phase bins count together. Ties favor the lower probability.
   std::optional<double> estimate;
@@ -94,7 +95,7 @@ public:
   [[nodiscard]] const Output& output() const noexcept;
   /// Return the Grover iteration count for an amplification round.
   ///
-  /// Only `QAEMethod::MaximumLikelihood` and `QAEMethod::Iterative` have one.
+  /// Only `QAEMaximumLikelihood` and `QAEIterative` have one.
   [[nodiscard]] std::optional<size_t> groverIterations() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
@@ -102,13 +103,13 @@ public:
   [[nodiscard]] double probability(std::string_view outcome) const;
   /// Compare sampled counts with the ideal distribution.
   ///
-  /// Only `QAEMethod::Canonical` also returns a probability estimate.
+  /// Only canonical QAE also returns a probability estimate.
   [[nodiscard]] llvm::Expected<QAEEvaluation>
   evaluate(const Counts& counts) const;
 
   /// Estimate the good-state probability from maximum-likelihood rounds.
   ///
-  /// All rounds must use `QAEMethod::MaximumLikelihood` and the same problem.
+  /// All rounds must use `QAEMaximumLikelihood` and the same problem.
   /// Pair each round with its counts and supply consecutive rounds starting
   /// at zero in any order. Several probabilities can maximize the likelihood.
   [[nodiscard]] static llvm::Expected<double>
@@ -123,7 +124,7 @@ private:
 
 /// Select successive iQAE rounds from measured counts.
 ///
-/// Only for `QAEMethod::Iterative`. Use independent batches of equal size.
+/// Only for `QAEIterative`. Use independent batches of equal size.
 /// On success the confidence interval has width at most twice `epsilon`.
 class MQT_CORE_BENCH_EXPORT IQAEEstimation final {
 public:

@@ -26,9 +26,14 @@ void maskMarkedState(mlir::qc::QCProgramBuilder& builder,
                      llvm::ArrayRef<mlir::Value> search,
                      std::string_view markedBitstring);
 
-/// Negate the marked state, optionally conditioned on a phase-estimation qubit.
+/// Negate the all-ones basis state, optionally conditioned on another qubit.
+void markAllOnesPhase(mlir::qc::QCProgramBuilder& builder,
+                      llvm::ArrayRef<mlir::Value> search,
+                      mlir::Value control = {});
+
+/// Negate the marked basis state.
 void markPhase(mlir::qc::QCProgramBuilder& builder,
                llvm::ArrayRef<mlir::Value> search,
-               std::string_view markedBitstring, mlir::Value control = {});
+               std::string_view markedBitstring);
 
 } // namespace mqt::bench::detail

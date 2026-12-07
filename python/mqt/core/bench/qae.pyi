@@ -8,7 +8,6 @@
 
 """QAE benchmark instances and options."""
 
-import enum
 from collections.abc import Mapping, Sequence
 
 import mqt.core.bench
@@ -35,66 +34,47 @@ class Evaluation(mqt.core.bench.Evaluation):
 
     @property
     def estimate(self) -> float | None:
-        """The probability estimate for ``Method.CANONICAL``, otherwise ``None``.
+        """The probability estimate for canonical QAE, otherwise ``None``.
 
         The most frequent pair of opposite phase bins determines the estimate.
         Ties favor the lower probability.
         """
 
-class Method(enum.Enum):
-    """The circuit method for QAE."""
+class Canonical:
+    """Estimate the probability with a phase register."""
 
-    CANONICAL = 0
+    def __init__(self, precision: int) -> None: ...
+    @property
+    def precision(self) -> int:
+        """The number of measured phase bits, from 1 to 31."""
 
-    MAXIMUM_LIKELIHOOD = 1
+class MaximumLikelihood:
+    """Select one round of the maximum-likelihood schedule."""
 
-    ITERATIVE = 2
+    def __init__(self, round_index: int) -> None: ...
+    @property
+    def round_index(self) -> int:
+        """The round index, from 0 to 31. The Grover powers are 0, 1, 2, 4, and so on."""
 
-class Options:
-    """Parameters for a QAE benchmark."""
+class Iterative:
+    """Select a Grover power for iterative amplitude estimation."""
 
-    def __init__(
-        self,
-        *,
-        problem: Problem,
-        method: Method = Method.CANONICAL,
-        precision: int | None = None,
-        round_index: int | None = None,
-        iterations: int | None = None,
-    ) -> None: ...
+    def __init__(self, iterations: int = 0) -> None: ...
+    @property
+    def iterations(self) -> int:
+        """The number of Grover iterations, from 0 to :math:`2^{31}-1`."""
+
+class QAE:
+    """A validated QAE benchmark."""
+
+    def __init__(self, problem: Problem, method: Canonical | MaximumLikelihood | Iterative) -> None: ...
     @property
     def problem(self) -> Problem:
         """The state preparation and good-state set."""
 
     @property
-    def method(self) -> Method:
-        """The circuit method."""
-
-    @property
-    def precision(self) -> int | None:
-        """The number of phase bits for ``Method.CANONICAL`` only, from 1 to 31."""
-
-    @property
-    def round_index(self) -> int | None:
-        """The round index for ``Method.MAXIMUM_LIKELIHOOD`` only, from 0 to 30.
-
-        Round zero applies one Grover iteration. Each round doubles that number.
-        """
-
-    @property
-    def iterations(self) -> int | None:
-        """The number of Grover iterations for ``Method.ITERATIVE`` only.
-
-        Defaults to zero and accepts values up to :math:`2^{31}-1`.
-        """
-
-class QAE:
-    """A validated QAE benchmark."""
-
-    def __init__(self, options: Options) -> None: ...
-    @property
-    def options(self) -> Options:
-        """The resolved benchmark parameters."""
+    def method(self) -> Canonical | MaximumLikelihood | Iterative:
+        """The selected QAE method and its circuit parameter."""
 
     @property
     def output(self) -> mqt.core.bench.Output:
@@ -106,7 +86,7 @@ class QAE:
     def evaluate(self, counts: Mapping[str, int]) -> Evaluation:
         """Compare sampled counts with the ideal distribution.
 
-        Only ``Method.CANONICAL`` also returns a probability estimate.
+        Canonical QAE also returns a probability estimate.
         """
 
     def generate(self) -> mqt.core.mlir.QCProgram:
@@ -136,7 +116,7 @@ class QAE:
     def estimate_maximum_likelihood(batches: Sequence[tuple[QAE, Mapping[str, int]]]) -> float:
         """Estimate the good-state probability from maximum-likelihood rounds.
 
-        All rounds must use ``Method.MAXIMUM_LIKELIHOOD`` and the same problem.
+        All rounds must use :class:`MaximumLikelihood` and the same problem.
         Pass ``(round, counts)`` pairs in any order. Include each round once,
         starting at zero and leaving no gaps.
 
@@ -147,7 +127,7 @@ class QAE:
 class IterativeEstimation:
     """Choose successive iQAE rounds from measured counts.
 
-    This class is specific to ``Method.ITERATIVE``. Use independent batches of
+    Use independent batches of
     equal size. On success the interval is at most twice ``epsilon`` wide.
     """
 
@@ -169,4 +149,5 @@ class IterativeEstimation:
             ValueError: The counts are invalid or estimation has already ended.
                 Disjoint intervals and batch exhaustion also raise this error and
                 end estimation.
+            OverflowError: A batch or pooled shot count exceeds the supported range.
         """

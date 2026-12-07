@@ -389,71 +389,38 @@ parseMultiplexerParameters(const Json& parameters, std::string_view source) {
   return withParameterSource(source, Multiplexer::create(options));
 }
 
-// Each method has one integer circuit parameter in the instance specification.
-struct QAEMethodParameter {
-  QAEMethod method;
-  llvm::StringLiteral name;
-  llvm::StringLiteral key;
-  std::optional<size_t> QAEOptions::* member;
-  size_t minimum;
-  size_t maximum;
-};
-constexpr std::array QAE_METHODS{
-    QAEMethodParameter{
-        QAEMethod::Canonical,
-        "canonical",
-        "precision",
-        &QAEOptions::precision,
-        1,
-        QAEOptions::MAX_PRECISION,
-    },
-    QAEMethodParameter{
-        QAEMethod::MaximumLikelihood,
-        "maximum_likelihood",
-        "round_index",
-        &QAEOptions::roundIndex,
-        0,
-        QAEOptions::MAX_ROUND,
-    },
-    QAEMethodParameter{
-        QAEMethod::Iterative,
-        "iterative",
-        "iterations",
-        &QAEOptions::iterations,
-        0,
-        QAEOptions::MAX_ITERATIONS,
-    },
-};
-
 [[nodiscard]] llvm::Expected<QAE> parseQAEParameters(const Json& parameters,
                                                      std::string_view source) {
-  QAEOptions options{};
+  QAEProblem problem{};
   const auto diagnosticSource = std::string(source) + ":$/parameters";
   llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
+  llvm::json::Path path(diagnostic);
   llvm::json::ObjectMapper object(parameters, path);
-  std::string method = "canonical";
-  if (!object || !object.mapOptional("method", method) ||
-      !object.map("good_states", options.problem.goodStates) ||
-      !object.map("amplitude", options.problem.amplitude)) {
+  if (!object || !object.map("good_states", problem.goodStates) ||
+      !object.map("amplitude", problem.amplitude)) {
     return diagnostic.getError();
   }
-  for (const auto& spec : QAE_METHODS) {
-    if (spec.name != method) {
-      continue;
-    }
-    size_t value = 0;
-    if (!keys(parameters, {"method", "good_states", "amplitude", spec.key},
-              path) ||
-        !sizeValue(parameters, spec.key, value, path,
-                   spec.method == QAEMethod::Iterative)) {
+  const auto readMethod = [&](llvm::StringRef key,
+                              auto method) -> llvm::Expected<QAE> {
+    auto& [value] = method;
+    if (!keys(parameters, {"good_states", "amplitude", key}, path) ||
+        !sizeValue(parameters, key, value, path)) {
       return diagnostic.getError();
     }
-    options.method = spec.method;
-    options.*spec.member = value;
-    return withParameterSource(source, QAE::create(std::move(options)));
+    return withParameterSource(source,
+                               QAE::create({std::move(problem), method}));
+  };
+  const auto& fields = *parameters.getAsObject();
+  if (fields.get("precision") != nullptr) {
+    return readMethod("precision", QAECanonical{});
   }
-  path.field("method").report("has an unsupported value");
+  if (fields.get("round_index") != nullptr) {
+    return readMethod("round_index", QAEMaximumLikelihood{});
+  }
+  if (fields.get("iterations") != nullptr) {
+    return readMethod("iterations", QAEIterative{});
+  }
+  path.report("expected one of precision, round_index, or iterations");
   return diagnostic.getError();
 }
 
@@ -696,14 +663,20 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
 
 [[nodiscard]] Json parametersJSON(const QAE& benchmark) {
   const auto& options = benchmark.options();
-  const auto& spec = *std::ranges::find(QAE_METHODS, options.method,
-                                        &QAEMethodParameter::method);
-  return llvm::json::Object{
+  llvm::json::Object parameters{
       {"amplitude", options.problem.amplitude},
       {"good_states", llvm::json::Array(options.problem.goodStates)},
-      {"method", spec.name},
-      {spec.key, *(options.*spec.member)},
   };
+  if (const auto* canonical = std::get_if<QAECanonical>(&options.method)) {
+    parameters["precision"] = canonical->precision;
+  } else if (const auto* ml =
+                 std::get_if<QAEMaximumLikelihood>(&options.method)) {
+    parameters["round_index"] = ml->roundIndex;
+  } else {
+    parameters["iterations"] =
+        std::get<QAEIterative>(options.method).iterations;
+  }
+  return parameters;
 }
 
 [[nodiscard]] Json parametersJSON(const QAOA& benchmark) {
@@ -783,10 +756,10 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
 }
 
 [[nodiscard]] Json referenceJSON(const QAE& benchmark) {
-  return analyticReferenceJSON(benchmark.output(), benchmark.options().method ==
-                                                           QAEMethod::Canonical
-                                                       ? "qae_phase_estimation"
-                                                       : "qae_amplification");
+  return analyticReferenceJSON(benchmark.output(),
+                               benchmark.groverIterations()
+                                   ? "qae_amplification"
+                                   : "qae_phase_estimation");
 }
 
 [[nodiscard]] Json referenceJSON(const QAOA& benchmark) {
@@ -1249,42 +1222,20 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
           },
       },
   };
-  llvm::json::Array methods;
   llvm::json::Array alternatives;
-  for (const auto& spec : QAE_METHODS) {
-    methods.push_back(spec.name);
-    llvm::json::Object parameter{
+  const auto addMethod = [&](llvm::StringRef key, size_t minimum,
+                             size_t maximum) {
+    properties[key] = llvm::json::Object{
         {"type", "integer"},
-        {"minimum", spec.minimum},
-        {"maximum", spec.maximum},
+        {"minimum", minimum},
+        {"maximum", maximum},
     };
-    if (spec.method == QAEMethod::Iterative) {
-      parameter["default"] = 0;
-    }
-    properties[spec.key] = std::move(parameter);
-    llvm::json::Array required;
-    if (spec.method != QAEMethod::Canonical) {
-      required.push_back("method");
-    }
-    if (spec.method != QAEMethod::Iterative) {
-      required.push_back(spec.key);
-    }
-    llvm::json::Object methodConstraint{{"const", spec.name}};
-    llvm::json::Array keys{"amplitude", "good_states", "method", spec.key};
-    alternatives.push_back(llvm::json::Object{
-        {
-            "properties",
-            llvm::json::Object{{"method", std::move(methodConstraint)}},
-        },
-        {"propertyNames", llvm::json::Object{{"enum", std::move(keys)}}},
-        {"required", std::move(required)},
-    });
-  }
-  properties["method"] = llvm::json::Object{
-      {"type", "string"},
-      {"enum", std::move(methods)},
-      {"default", "canonical"},
+    alternatives.push_back(
+        llvm::json::Object{{"required", llvm::json::Array{key}}});
   };
+  addMethod("precision", 1, QAEOptions::MAX_PRECISION);
+  addMethod("round_index", 0, QAEOptions::MAX_ROUND);
+  addMethod("iterations", 0, QAEOptions::MAX_ITERATIONS);
   return baseInstanceSpecificationSchema<QAE>(llvm::json::Object{
       {"properties", std::move(properties)},
       {"required", llvm::json::Array{"amplitude", "good_states"}},
