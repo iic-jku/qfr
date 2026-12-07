@@ -75,7 +75,7 @@ TEST_F(QCOFunctionBoundaryCommutationTest, KeepsGateInAnotherBlock) {
         %x = qco.x %a : !qco.qubit
         return %x : !qco.qubit
       }
-      func.func @g() {
+      func.func @g() attributes {mqt.entry_point} {
         %a = qco.static 0 : !qco.qubit
         %x = qco.x %a : !qco.qubit
         cf.br ^invoke
@@ -194,12 +194,10 @@ TEST_F(QCOFunctionBoundaryCommutationTest, RespectsSymbolScope) {
   EXPECT_TRUE(call.getArgOperands().front().getDefiningOp<XOp>());
 }
 
-TEST_F(QCOFunctionBoundaryCommutationTest, KeepsPublicStaticQubitsUnique) {
+TEST_F(QCOFunctionBoundaryCommutationTest, KeepsGatesInPublicFunctions) {
   auto input = parseModule(R"mlir(
     module {
       func.func @f(%a: !qco.qubit) -> !qco.qubit {
-        %q = qco.static 0 : !qco.qubit
-        qco.sink %q : !qco.qubit
         %x = qco.x %a : !qco.qubit
         return %x : !qco.qubit
       }
