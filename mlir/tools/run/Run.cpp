@@ -90,8 +90,8 @@ int mqtCoreRunProgram(int argc, char** argv) {
       llvm::cl::cat(category));
   llvm::cl::opt<std::string> input(
       llvm::cl::Positional, llvm::cl::Required,
-      llvm::cl::desc(
-          "<file.qasm|file.ll|file.bc|file.json|file.jeff|file.qpy|file.mlir>"),
+      llvm::cl::desc("<file.qasm|file.ll|file.bc|file.json|file.jeff|file.qpy|"
+                     "file.mlir|file.qke>"),
       llvm::cl::cat(category));
   llvm::cl::opt<int64_t> shots("shots", llvm::cl::init(1024),
                                llvm::cl::desc("Number of shots"),

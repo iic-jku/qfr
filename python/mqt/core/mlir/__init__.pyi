@@ -930,6 +930,24 @@ class QCProgram(Program):
         """Read a QC MLIR file with a function marked ``mqt.entry_point``."""
 
     @staticmethod
+    def from_quake(source: str | bytes) -> QCProgram:
+        """Import a specialized CUDA-Q kernel as a QC program.
+
+        The kernel must have one straight-line entry point with statically sized qubit
+        allocations and terminal measurements. A measurement may precede operations on
+        other qubits. The result register contains the measured qubits in allocation
+        order. Importing the program does not require CUDA-Q to be installed.
+
+        Args:
+            source: Generic Quake MLIR assembly as text or UTF-8 bytes, or MLIR
+                bytecode. Write CUDA-Q bytecode with ``desired_version=4`` to include
+                the operation attributes needed for import.
+
+        Returns:
+            The QC program, ready for compilation or conversion to another format.
+        """
+
+    @staticmethod
     def from_openqasm_str(source: str) -> QCProgram:
         """Translate supported OpenQASM to QC MLIR.
 

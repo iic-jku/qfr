@@ -54,6 +54,10 @@ history. Explain tasks and concepts first, integrate additions into existing
 explanations, and preserve useful examples, ownership, failures, and deliberate
 limits.
 
+Start multiline API documentation with a one-line summary. Leave a blank line
+before details or parameter descriptions, including in nanobind docstrings. Use
+a blank `///` line in Doxygen comments.
+
 Use natural prose in guides and detailed API explanations. Apply STE principles
 only to concise comments and reference fields; do not claim formal compliance.
 Check unfamiliar terms against primary sources and `docs/glossary.md`; flag

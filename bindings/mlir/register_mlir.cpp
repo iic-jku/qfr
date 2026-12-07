@@ -2123,6 +2123,32 @@ before conversion to QCO.)pb");
           "from_mlir_file", bindResult(&mlir::QCProgram::fromMLIRFile),
           "path"_a,
           "Read a QC MLIR file with a function marked ``mqt.entry_point``.")
+      .def_static(
+          "from_quake",
+          [](const std::variant<std::string_view, nb::bytes>& source) {
+            const auto* bytes = std::get_if<nb::bytes>(&source);
+            const auto data =
+                bytes == nullptr
+                    ? std::get<std::string_view>(source)
+                    : std::string_view{bytes->c_str(), bytes->size()};
+            const nb::gil_scoped_release release;
+            return unwrap(mlir::QCProgram::fromQuakeString(data));
+          },
+          "source"_a,
+          R"pb(Import a specialized CUDA-Q kernel as a QC program.
+
+The kernel must have one straight-line entry point with statically sized qubit
+allocations and terminal measurements. A measurement may precede operations on
+other qubits. The result register contains the measured qubits in allocation
+order. Importing the program does not require CUDA-Q to be installed.
+
+Args:
+    source: Generic Quake MLIR assembly as text or UTF-8 bytes, or MLIR
+        bytecode. Write CUDA-Q bytecode with ``desired_version=4`` to include
+        the operation attributes needed for import.
+
+Returns:
+    The QC program, ready for compilation or conversion to another format.)pb")
       .def_static("from_openqasm_str",
                   bindResult(&mlir::QCProgram::fromOpenQASMString), "source"_a,
                   R"pb(Translate supported OpenQASM to QC MLIR.

@@ -91,7 +91,10 @@ add_mlir_library(
   MLIRParser
   MLIRPass
   MLIRQCDialect
+  MLIRQCProgramBuilder
+  MLIRQCTranslationSupport
   MLIRQCOpenQASMTranslation
+  MLIRQCQuakeTranslation
   MLIRQCToQCO
   MQT::MLIRSupport
   MLIRQCODialect

@@ -102,6 +102,28 @@ def test_mlir_parser_details_reach_python(capfd: pytest.CaptureFixture[str]) -> 
     assert not capfd.readouterr().err
 
 
+def test_quake_import(tmp_path: Path) -> None:
+    """Import Quake assembly from either Python input representation."""
+    source = """module {
+      func.func @kernel(%unused: f64) attributes {"cudaq-entrypoint"} {
+        %q = "quake.alloca"() : () -> !quake.ref
+        "quake.x"(%q) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+        %m = "quake.mz"(%q) : (!quake.ref) -> !cc.measure_handle
+        "quake.dealloc"(%q) : (!quake.ref) -> ()
+        return
+      }
+    }"""
+    program = QCProgram.from_quake(source)
+    assert QCProgram.from_quake(source.encode()).ir == program.ir
+    assert sample(program, shots=1) == {"1": 1}
+    # A complete bytecode header with an empty producer string and no sections.
+    with pytest.raises(RuntimeError, match="in bytecode version 4"):
+        QCProgram.from_quake(b"ML\xefR\x09\x00")
+    path = tmp_path / "kernel.qke"
+    path.write_text(source, encoding="utf-8")
+    assert sample(path, shots=1) == {"1": 1}
+
+
 def test_mlir_verifier_notes_reach_python(capfd: pytest.CaptureFixture[str]) -> None:
     """Keep the operation note attached to a verifier error."""
     with pytest.raises(RuntimeError, match="operand #0") as error:

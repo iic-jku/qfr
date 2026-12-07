@@ -82,6 +82,21 @@ For versionless OpenQASM text, use
 detection uses the `OPENQASM` header; see {doc}`OpenQASM` for supported input
 syntax.
 
+To compile Quake MLIR emitted by CUDA-Q, pass generic assembly or MLIR bytecode
+to {py:meth}`~mqt.core.mlir.QCProgram.from_quake` before calling
+`compile_program`. Import works without the CUDA-Q runtime and requires one
+fully specialized, straight-line entry point with static qubit allocations and
+terminal measurements. A measurement may precede operations on other qubits. The
+returned bit register orders measured qubits by allocation. Save the same
+generic MLIR text as a `.qke` file to pass its path to `compile_program`,
+`mqt-core compile`, or `mqt-core run`. Use
+`mqt-core compile --input-format=quake` when the filename uses another
+extension. In CUDA-Q 0.17, `cudaq.synthesize(kernel, *args).qkeModule` provides
+the specialized module. Call
+`module.operation.get_asm(print_generic_op_form=True)` for text or
+`module.operation.write_bytecode(buffer, desired_version=4)` for bytecode, where
+`buffer` is a binary stream.
+
 ## Inspect a quantum program
 
 Use `inspect()` on a {py:class}`~mqt.core.mlir.QCProgram` or

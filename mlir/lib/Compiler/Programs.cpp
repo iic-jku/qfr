@@ -21,6 +21,7 @@
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
+#include "mqt/Target/Quake/TranslateQuakeToQC.h"
 
 #include "Diagnostics.h"
 
@@ -57,6 +58,7 @@
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/LogicalResult.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/ThreadPool.h"
@@ -337,6 +339,36 @@ Expected<QCProgram> QCProgram::fromMLIRFile(const std::filesystem::path& path) {
 }
 
 Expected<QCProgram>
+QCProgram::fromQuakeString(std::string_view source,
+                           std::shared_ptr<MLIRContext> context) {
+  if (!context) {
+    context = createCompilerContext();
+  }
+  CompilerDiagnostics diagnostics(context.get());
+  llvm::SourceMgr sourceMgr;
+  sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),
+                               SMLoc());
+  auto program = fromQuake(sourceMgr, context);
+  if (failed(program)) {
+    return diagnostics.takeError();
+  }
+  return std::move(*program);
+}
+
+FailureOr<QCProgram>
+QCProgram::fromQuake(llvm::SourceMgr& sourceMgr,
+                     std::shared_ptr<MLIRContext> context) {
+  if (!context) {
+    return failure();
+  }
+  auto converted = qc::translateQuakeToQC(sourceMgr, context.get());
+  if (!converted) {
+    return failure();
+  }
+  return fromModule(std::move(context), std::move(converted));
+}
+
+Expected<QCProgram>
 QCProgram::fromOpenQASMString(const std::string_view source) {
   auto context = createCompilerContext();
   CompilerDiagnostics diagnostics(context.get());
@@ -505,6 +537,7 @@ std::optional<InputFormat> inputFormatForPath(const StringRef path) {
       .Case(".mlir", InputFormat::MLIR)
       .Case(".qasm", InputFormat::OpenQASM)
       .Case(".jeff", InputFormat::Jeff)
+      .Case(".qke", InputFormat::Quake)
       .Default(std::nullopt);
 }
 
@@ -516,8 +549,11 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
     return failure();
   }
   switch (format) {
-  case InputFormat::OpenQASM: {
-    auto program = QCProgram::fromOpenQASM(sourceMgr, std::move(context));
+  case InputFormat::OpenQASM:
+  case InputFormat::Quake: {
+    const auto parse = format == InputFormat::Quake ? QCProgram::fromQuake
+                                                    : QCProgram::fromOpenQASM;
+    auto program = parse(sourceMgr, std::move(context));
     if (failed(program)) {
       return failure();
     }
@@ -565,7 +601,7 @@ Expected<CompilerInput> loadCompilerInput(const std::filesystem::path& path,
   if (!format) {
     emitError(UnknownLoc::get(context.get()))
         << "input file '" << path.string()
-        << "' has an unsupported extension; use .mlir, .qasm, or .jeff";
+        << "' has an unsupported extension; use .mlir, .qasm, .jeff, or .qke";
     return diagnostics.takeError();
   }
   llvm::SourceMgr sourceMgr;
