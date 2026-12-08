@@ -808,6 +808,28 @@ TEST_F(TargetSynthesisTest, NativeFusionPreservesPulsesAcrossCz) {
   check(acrossCz, 1);
 }
 
+TEST_F(TargetSynthesisTest, SwapUsesOnlyCxOnBidirectionalSites) {
+  const auto circuit = [](QCOProgramBuilder& builder) {
+    builder.swap(builder.staticQubit(0), builder.staticQubit(1));
+    return llvm::SmallVector<Value>{};
+  };
+  auto expected = build(circuit);
+  for (const bool bidirectional : {false, true}) {
+    const auto target = bidirectional ? makeUCxTarget() : makeOneWayUCxTarget();
+    auto actual = build(circuit);
+    ASSERT_TRUE(mlir::succeeded(runTargetPass(
+        *actual, target, mlir::qco::createTargetNativeSynthesis())));
+    ASSERT_TRUE(mlir::succeeded(runTargetPass(
+        *actual, target, mlir::qco::createVerifyTargetConformance())));
+    EXPECT_EQ(countOps<CtrlOp>(*actual), 3U);
+    if (bidirectional) {
+      EXPECT_EQ(countOps<UOp>(*actual), 0U);
+      EXPECT_EQ(countOps<GPhaseOp>(*actual), 0U);
+    }
+    expectEquivalent(expected, actual);
+  }
+}
+
 TEST_F(TargetSynthesisTest, NativeSynthesisFusesSwapWithCx) {
   for (const bool reverse : {false, true}) {
     const auto target = reverse ? makeOneWayUCxTarget() : makeUCxTarget();

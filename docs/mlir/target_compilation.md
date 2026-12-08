@@ -293,7 +293,9 @@ On a sparse device, a two-qubit gate can serve as the synthesis entangler if it
 supports the required angles on every coupling edge in at least one direction.
 For example, single-qubit rotations can cover every qubit of a ring while CZ
 covers only neighboring pairs. Native calls still respect each gate's ordered
-placements.
+placements. When CX is the only synthesis entangler and a pair supports it in
+both directions, native synthesis can lower a SWAP to three alternating CX
+gates.
 
 Explicit coupling graphs keep source SWAPs before later interactions because
 they can help routing. The compiler elides terminal straight-line SWAPs and
