@@ -837,7 +837,8 @@ TEST_F(QCToQIRAdaptiveNativeTest, RejectsUnpreparedClassicalArrayHelpers) {
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
-    expectConversionFailure(*moduleOp, "classical-array helpers to be inlined");
+    expectConversionFailure(*moduleOp, "classical-array helpers to be inlined",
+                            runQCToQIRAdaptiveConversionSimple);
   }
 }
 

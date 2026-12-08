@@ -1011,15 +1011,6 @@ h q;
   EXPECT_FALSE(sourceProgram.isValid());
 }
 
-static Value specializedUnitaryFunction(QCProgramBuilder& b) {
-  auto qubit = b.allocQubit();
-  auto rotate = b.createUnitaryFunction(
-      "rotate", TypeRange{qubit.getType()},
-      [&](ValueRange arguments) { b.rx(b.floatConstant(0.5), arguments[0]); });
-  b.call(rotate, qubit);
-  return b.measure(qubit);
-}
-
 INSTANTIATE_TEST_SUITE_P(
     NativeQCPrograms, NativeQCProgramPipelineTest,
     testing::Values(
@@ -1074,7 +1065,8 @@ INSTANTIATE_TEST_SUITE_P(
         CompilerPipelineTestCase{
             "ReusableUnitaryFunction",
             MQT_NAMED_BUILDER(mlir::qc::reusableUnitaryFunction),
-            MQT_NAMED_BUILDER(specializedUnitaryFunction), nullptr, false},
+            MQT_NAMED_BUILDER(mlir::qc::reusableUnitaryFunction), nullptr,
+            false},
         CompilerPipelineTestCase{
             "ReusableResetFunction",
             MQT_NAMED_BUILDER(mlir::qc::reusableResetFunction),

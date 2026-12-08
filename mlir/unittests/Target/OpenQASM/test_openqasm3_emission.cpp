@@ -964,6 +964,33 @@ TEST(OpenQASM3EmissionTest, ArrayExportPreservesInputParameters) {
   EXPECT_EQ(entry.getNumArguments(), 1U);
 }
 
+TEST(OpenQASM3EmissionTest, RejectsAssertingArrayCastBeforeFolding) {
+  MLIRContext context(emissionDialects());
+  auto program = parseSourceString<ModuleOp>(R"mlir(module {
+        func.func @main() -> index attributes {mqt.entry_point} {
+          %zero = arith.constant 0 : index
+          %memory = memref.alloca() : memref<2xi1>
+          %dynamic = memref.cast %memory : memref<2xi1> to memref<?xi1>
+          %narrow = memref.cast %dynamic : memref<?xi1> to memref<3xi1>
+          %size = memref.dim %narrow, %zero : memref<3xi1>
+          return %size : index
+        }
+      })mlir",
+                                             &context);
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(verify(*program)));
+  std::string diagnostic;
+  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& error) {
+    diagnostic += error.str();
+    return success();
+  });
+  PassManager manager(&context);
+  manager.addPass(qc::createPrepareOpenQASMExport());
+  EXPECT_TRUE(failed(manager.run(*program)));
+  EXPECT_NE(diagnostic.find("array casts that assert shape or layout"),
+            std::string::npos);
+}
+
 TEST(OpenQASM3EmissionTest, RejectsUnsupportedArrayStorage) {
   MLIRContext context(emissionDialects());
   for (const auto* type : {
@@ -3531,19 +3558,6 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
         func.func @main() attributes {mqt.entry_point} {
           %memory = memref.alloc() : memref<1xi64>
           return
-        }
-      })mlir",
-      },
-      Fixture{
-          .name = "asserting-array-cast",
-          .source = R"mlir(module {
-        func.func @main() -> index {
-          %zero = arith.constant 0 : index
-          %memory = memref.alloca() : memref<2xi1>
-          %dynamic = memref.cast %memory : memref<2xi1> to memref<?xi1>
-          %narrow = memref.cast %dynamic : memref<?xi1> to memref<3xi1>
-          %size = memref.dim %narrow, %zero : memref<3xi1>
-          return %size : index
         }
       })mlir",
       },
