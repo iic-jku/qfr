@@ -246,6 +246,14 @@ cx q[0], q[1];
   checkHistogram(runProgram(format, program));
 }
 
+TEST_F(HistogramTest, ReadsUnwrittenQASM3BitsAsZero) {
+  constexpr std::string_view program =
+      "OPENQASM 3.0; output bit[3] flags; flags[1] = true;";
+  const auto [keys, counts] = runProgram(QDMI_PROGRAM_FORMAT_QASM3, program);
+  EXPECT_EQ(keys, std::vector<std::string>{"010"});
+  EXPECT_EQ(counts, std::vector<size_t>{NUM_SHOTS});
+}
+
 TEST_F(HistogramTest, QASM2Program) {
   constexpr QDMI_Program_Format format = QDMI_PROGRAM_FORMAT_QASM2;
   constexpr std::string_view program = qdmi_test::QASM2_BELL_SAMPLING;

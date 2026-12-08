@@ -102,7 +102,8 @@ TEST(OpenQASMFrontendTest, LocatesVersionAndOutputDiagnosticsPrecisely) {
           "OPENQASM 3.1;\nqubit q;\noutput bit result;\n",
           "incomplete-output.qasm"),
       llvm::SMLoc());
-  auto output = openqasm::frontend::analyzeOpenQASM(outputSources);
+  auto output = openqasm::frontend::analyzeOpenQASM(
+      outputSources, openqasm::frontend::GatePolicy::Strict);
   ASSERT_FALSE(output);
   ASSERT_FALSE(output.diagnostics.empty());
   EXPECT_EQ(output.diagnostics.front().location.filename,

@@ -2542,7 +2542,7 @@ private:
             return failure();
           }
         }
-      } else if (!initializedBits[registerStateSlots_[reg]]->all()) {
+      } else if (!ensureBitsInitialized(reg)) {
         return fail(expression.location,
                     "classical condition bit has not been initialized");
       }
@@ -4471,18 +4471,18 @@ private:
                       isQubit ? std::numeric_limits<int64_t>::max()
                               : IntegerType::kMaxWidth));
     const auto id = static_cast<RegisterId>(program.registers.size());
+    const bool zeroInitialize = !isQubit && program.openQASM2;
     program.registers.push_back({
         .kind = isQubit ? RegisterKind::Qubit : RegisterKind::Bit,
         .name = identifier.str(),
         .width = width,
         .isScalar = !size.has_value(),
+        .zeroInitialize = zeroInitialize,
         .location = getSourceLocation(location),
     });
-    // OpenQASM 2 classical bits are zero-initialized; OpenQASM 3 bits are not.
-    const bool initiallyInitialized = !isQubit && program.openQASM2;
     registerStateSlots_.push_back(initializedBits.size());
     initializedBits.push_back(std::make_shared<BitInitialization>(
-        isQubit ? 0 : width, initiallyInitialized));
+        isQubit ? 0 : width, zeroInitialize));
     if (failed(declare(location, identifier,
                        {
                            .kind = SymbolKind::Register,
@@ -5475,8 +5475,7 @@ private:
       if (directRegisterComparison) {
         const auto regId = static_cast<RegisterId>(registerSymbol->id);
         const auto width = program.registers[regId].width;
-        if (!program.openQASM2 &&
-            !initializedBits[registerStateSlots_[regId]]->all()) {
+        if (!ensureBitsInitialized(regId)) {
           return fail(condition.location,
                       "classical condition bit has not been initialized");
         }
@@ -6076,17 +6075,30 @@ private:
     };
   }
 
+  [[nodiscard]] bool
+  ensureBitsInitialized(RegisterId reg,
+                        std::optional<uint64_t> index = std::nullopt) {
+    auto& declaration = program.registers[reg];
+    const auto& written = *initializedBits[registerStateSlots_[reg]];
+    if (declaration.zeroInitialize ||
+        (index ? written[*index] : written.all())) {
+      return true;
+    }
+    // Materialize the compatibility default only if an unwritten bit is read.
+    declaration.zeroInitialize = gatePolicy == GatePolicy::MQTCompatibility;
+    return declaration.zeroInitialize;
+  }
+
   [[nodiscard]] LogicalResult
-  ensureBitInitialized(const frontend::BitReference& bit,
-                       SMLoc location) const {
+  ensureBitInitialized(const frontend::BitReference& bit, SMLoc location) {
     if (bit.dynamicIndex) {
-      if (initializedBits[registerStateSlots_[bit.reg]]->all()) {
+      if (ensureBitsInitialized(bit.reg)) {
         return success();
       }
       return fail(location,
                   "dynamic classical index may read an uninitialized bit");
     }
-    if (!(*initializedBits[registerStateSlots_[bit.reg]])[bit.index]) {
+    if (!ensureBitsInitialized(bit.reg, bit.index)) {
       return fail(location, "classical condition bit has not been initialized");
     }
     return success();
@@ -6105,7 +6117,7 @@ private:
         continue;
       }
       const auto reg = static_cast<RegisterId>(output.symbol);
-      if (!initializedBits[registerStateSlots_[reg]]->all()) {
+      if (!ensureBitsInitialized(reg)) {
         return fail(program.registers[reg].location,
                     "Output register '" + program.registers[reg].name +
                         "' is not fully initialized.");
