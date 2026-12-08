@@ -68,6 +68,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <tuple>
@@ -167,6 +168,44 @@ result = measure q;
     std::vector<std::string> samples;
     ASSERT_EQ(value(session->sample(4, samples)), 0);
     EXPECT_EQ(samples, (std::vector<std::string>(4, expected)));
+  }
+}
+
+TEST_F(CompilerPipelineTest, PreservesUnwrittenBitsAcrossAdaptiveQIRPipelines) {
+  for (const auto& [body, conditional] : {
+           std::pair{"out[1] = measure q[0];", false},
+           std::pair{"for int i in [0:1] { out[i] = measure q[1-i]; }", false},
+           std::pair{"h q[1]; bit take = measure q[1]; "
+                     "if (take) { out[1] = measure q[0]; }",
+                     true},
+       }) {
+    SCOPED_TRACE(body);
+    auto qc = QCProgram::fromOpenQASMString(
+        std::string("OPENQASM 3.0; include \"stdgates.inc\"; "
+                    "qubit[2] q; x q[0]; output bit[3] out; ") +
+        body);
+    MQT_ASSERT_SUCCESS(qc);
+    auto direct = qc->copy().intoQIR(QIRProfile::Adaptive);
+    ASSERT_TRUE(succeeded(direct));
+    auto compiled = runDefaultPipeline(CompilerInput{std::move(*qc)},
+                                       ProgramFormat::QIRAdaptive);
+    MQT_ASSERT_SUCCESS(compiled);
+    for (auto* qir : {&*direct, &std::get<QIRProgram>(*compiled)}) {
+      auto ir = std::move(*qir).intoLLVMIR();
+      ASSERT_TRUE(succeeded(ir));
+      EXPECT_NE(ir->find("call void @__quantum__rt__bool_record_output"),
+                std::string::npos);
+      auto session = value(::qir::JitSession::create(
+          *ir, "unwritten-bits", ::qir::Execution::Sampling, 42));
+      std::vector<std::string> samples;
+      ASSERT_EQ(value(session->sample(32, samples)), 0);
+      std::set<std::string> expected{"010"};
+      if (conditional) {
+        expected.emplace("000");
+      }
+      EXPECT_EQ(std::set<std::string>(samples.begin(), samples.end()),
+                expected);
+    }
   }
 }
 

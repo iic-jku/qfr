@@ -31,6 +31,10 @@ namespace mlir::cbit {
 void validateStaticRegisterIndex(Value reg,
                                  const std::variant<int64_t, Value>& index);
 
+/// Whether the allocation's zero initializer may be observed before a full
+/// write.
+[[nodiscard]] bool requiresZeroInitialization(AllocOp alloc);
+
 /// Populates patterns that decompose whole-register operations into static
 /// bit loads, stores, and ordinary integer arithmetic.
 void populateCBitDecompositionPatterns(RewritePatternSet& patterns);

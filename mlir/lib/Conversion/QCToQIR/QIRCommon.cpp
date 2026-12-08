@@ -1052,6 +1052,10 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
         }
         ++registerCount;
         reg.record = true;
+        // A static QIR Result has no value until it is measured.
+        reg.booleanStorage =
+            allowComputedOutputs &&
+            cbit::requiresZeroInitialization(cast<cbit::AllocOp>(definition));
       }
       state.returnedOutputs.push_back(definition);
     } else if (allowComputedOutputs && operand.getType().isInteger(1)) {

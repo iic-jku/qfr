@@ -29,6 +29,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -124,6 +125,45 @@ void mlir::cbit::validateStaticRegisterIndex(
   if (*constant >= type.getWidth()) {
     llvm::reportFatalUsageError("Register index is out of bounds");
   }
+}
+
+bool mlir::cbit::requiresZeroInitialization(AllocOp alloc) {
+  if (alloc.getInitialization() != Initialization::Zero) {
+    return false;
+  }
+  auto* block = alloc->getBlock();
+  SmallVector<Operation*> users;
+  for (auto* user : alloc.getResult().getUsers()) {
+    auto* ancestor = block->findAncestorOpInBlock(*user);
+    // Users in other blocks can only observe the register after this block
+    // exits.
+    if (ancestor != nullptr) {
+      users.push_back(ancestor);
+    }
+  }
+  llvm::sort(users, [](Operation* lhs, Operation* rhs) {
+    return lhs->isBeforeInBlock(rhs);
+  });
+  const auto width = alloc.getType().getWidth();
+  llvm::SmallDenseSet<int64_t> written;
+  for (auto* user : users) {
+    if (isa<WriteOp>(user)) {
+      return false;
+    }
+    auto store = dyn_cast<StoreOp>(user);
+    if (!store || store.getReg() != alloc.getResult()) {
+      return true;
+    }
+    const auto index = getConstantIntValue(store.getIndex());
+    if (!index || *index < 0 || *index >= width) {
+      return true;
+    }
+    written.insert(*index);
+    if (std::cmp_equal(written.size(), width)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 static LogicalResult verifyIndex(Operation* operation, Value registerValue,

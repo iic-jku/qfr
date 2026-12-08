@@ -55,6 +55,8 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/WalkPatternRewriteDriver.h"
 
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/STLExtras.h"
 
 #include <cassert>
@@ -492,11 +494,37 @@ static LogicalResult prepareCBitRegisterAccesses(Operation* moduleOp,
     }
   });
 
+  // Merged handles must have a common storage type. Keep unrelated measurement
+  // outputs in their Result arrays.
+  llvm::EquivalenceClasses<Value> aliases;
+  DenseSet<Value> booleanGroups;
+  if (llvm::any_of(state.cregs,
+                   [](const auto& reg) { return reg.booleanStorage; })) {
+    for (const auto& [source, destinations] : forwardedRegisters) {
+      for (auto dest : destinations) {
+        aliases.unionSets(source, dest);
+      }
+    }
+    for (const auto& [alloc, index] : state.cregIndices) {
+      auto value = alloc->getResult(0);
+      if (state.cregs[index].booleanStorage && aliases.contains(value)) {
+        booleanGroups.insert(aliases.getLeaderValue(value));
+      }
+    }
+  }
+
   DenseMap<Value, uint32_t> representations;
   SmallVector<Value> worklist;
   for (const auto& [allocation, index] : state.cregIndices) {
     auto value = allocation->getResult(0);
-    const auto& reg = state.cregs[index];
+    auto& reg = state.cregs[index];
+    if (reg.record && !reg.booleanStorage && aliases.contains(value) &&
+        booleanGroups.contains(aliases.getLeaderValue(value))) {
+      reg.booleanStorage = true;
+      for (auto* user : value.getUsers()) {
+        user->removeAttr(QIR_FUSED_STORE_ATTR);
+      }
+    }
     representations[value] = reg.record && !reg.booleanStorage
                                  ? RETURNED_CBIT_REGISTER
                                  : LOCAL_CBIT_REGISTER;
@@ -1274,9 +1302,9 @@ private:
       return failure();
     }
     if (adaptive &&
-        (failed(adaptive::reserveRegisterResults(moduleOp, state)) ||
-         failed(adaptive::lowerStructuredControlFlow(moduleOp, target)) ||
-         failed(adaptive::prepareCBitRegisterAccesses(moduleOp, state)))) {
+        (failed(adaptive::lowerStructuredControlFlow(moduleOp, target)) ||
+         failed(adaptive::prepareCBitRegisterAccesses(moduleOp, state)) ||
+         failed(adaptive::reserveRegisterResults(moduleOp, state)))) {
       return failure();
     }
 

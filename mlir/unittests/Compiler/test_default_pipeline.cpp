@@ -989,13 +989,13 @@ INSTANTIATE_TEST_SUITE_P(
         CompilerPipelineTestCase{
             "PartialMeasurementToRegister",
             MQT_NAMED_BUILDER(mlir::qc::partialMeasurementToRegister),
-            MQT_NAMED_BUILDER(mlir::qc::partialMeasurementToRegister),
-            MQT_NAMED_BUILDER(mlir::qir::partialMeasurementToRegister)},
+            MQT_NAMED_BUILDER(mlir::qc::partialMeasurementToRegister), nullptr,
+            false},
         CompilerPipelineTestCase{
             "DynamicallyIndexedMeasurement",
             MQT_NAMED_BUILDER(mlir::qc::dynamicallyIndexedMeasurement),
-            MQT_NAMED_BUILDER(mlir::qc::dynamicallyIndexedMeasurement),
-            MQT_NAMED_BUILDER(mlir::qir::dynamicallyIndexedMeasurement)},
+            MQT_NAMED_BUILDER(mlir::qc::dynamicallyIndexedMeasurement), nullptr,
+            false},
         CompilerPipelineTestCase{
             "MeasurementWithoutRegisters",
             MQT_NAMED_BUILDER(mlir::qc::measurementWithoutRegisters),
