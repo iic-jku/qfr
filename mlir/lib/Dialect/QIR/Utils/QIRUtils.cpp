@@ -429,11 +429,14 @@ void emitOutputRecording(OpBuilder& builder, Operation* anchor,
   LLVM::LLVMFuncOp baseArrayDec;
   LLVM::LLVMFuncOp adaptiveArrayDec;
   LLVM::LLVMFuncOp booleanDec;
+  LLVM::LLVMFuncOp integerDec;
   for (const auto& output : outputs) {
     auto label = createLabel(output.label, true);
     if (const auto* result = std::get_if<Value>(&output.value)) {
       if (result->getType().isInteger(1)) {
         record(booleanDec, QIR_BOOL_RECORD_OUTPUT, {*result, label});
+      } else if (result->getType().isSignlessInteger(64)) {
+        record(integerDec, QIR_INT_RECORD_OUTPUT, {*result, label});
       } else {
         record(resultDec, QIR_RECORD_OUTPUT, {*result, label});
       }

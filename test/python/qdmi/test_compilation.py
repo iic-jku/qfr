@@ -539,16 +539,34 @@ def test_default_payload_supports_loops(ddsim_device: Device, body: str, counts:
     assert job.get_counts() == counts
 
 
-@pytest.mark.parametrize(("width", "staged"), [(32, False), (64, True)])
-def test_qir_artifact_rejects_unsupported_entry_result(
-    ddsim_device: Device, width: int, capfd: pytest.CaptureFixture[str], *, staged: bool
-) -> None:
-    """Keep scalar program outputs distinct from the QDMI QIR status return."""
-    source = f"OPENQASM 3.0; qubit q; bit c = measure q; int[{width}] k = int[{width}](c);"
-    program = compile_program(source, output=OutputFormat.QCO) if staged else source
+def test_qir_artifact_records_integer_output(ddsim_device: Device) -> None:
+    """A signed integer is recorded alongside a measured bit and a successful exit status."""
+    source = """OPENQASM 3.0;
+      include "stdgates.inc";
+      qubit q;
+      x q;
+      bit c = measure q;
+      int[64] k = 0;
+      if (c) { k = -7; }
+    """
+    program = compile_program(source, output=OutputFormat.QCO)
+    job = submit_program(
+        program, target=ddsim_device, program_format=ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=1, custom2=True
+    )
+    assert job.wait()
+    assert job.get_counts() == {"1": 1}
+    output = job.get_custom_result(CustomProperty.CUSTOM1, str)
+    assert isinstance(output, str)
+    assert "OUTPUT\tINT\t-7\t" in output
+    assert "END\t0\n" in output
+
+
+def test_qir_artifact_rejects_unsupported_entry_result(ddsim_device: Device, capfd: pytest.CaptureFixture[str]) -> None:
+    """Report unsupported scalar widths through the compiler binding."""
+    source = "OPENQASM 3.0; qubit q; bit c = measure q; int[32] k = int[32](c);"
     with pytest.raises(ValueError, match="QIR entry return supports only direct measurements") as error:
         compile_program(
-            program,
+            source,
             target=TargetEnvironment.from_device(ddsim_device, program_format=ProgramFormat.QIR_ADAPTIVE_MODULE),
         )
     assert "scalar program outputs" in str(error.value)

@@ -570,6 +570,10 @@ private:
       function.walk([&](Operation* operation) {
         if (auto call = dyn_cast<LLVM::CallOp>(operation)) {
           const auto name = call.getCallee();
+          if (name == QIR_INT_RECORD_OUTPUT) {
+            // The integer recorder requires this capability even for literals.
+            metadata.integerTypes.insert("i64");
+          }
           metadata.useDynamicQubit |=
               name == QIR_QUBIT_ALLOC || name == QIR_QUBIT_RELEASE ||
               name == QIR_QUBIT_ARRAY_ALLOC || name == QIR_QUBIT_ARRAY_RELEASE;

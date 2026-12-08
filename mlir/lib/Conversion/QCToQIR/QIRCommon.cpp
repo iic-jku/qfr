@@ -1054,14 +1054,16 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
         reg.record = true;
       }
       state.returnedOutputs.push_back(definition);
-    } else if (allowComputedOutputs && operand.getType().isInteger(1)) {
+    } else if (allowComputedOutputs &&
+               (operand.getType().isInteger(1) ||
+                operand.getType().isSignlessInteger(64))) {
       scalarOutputs.push_back(operand);
       state.returnedOutputs.emplace_back(
           static_cast<int64_t>(scalarOutputs.size()));
     } else {
       return returnOp.emitError(
           "QIR entry return supports only direct measurements and CBit "
-          "allocations, plus Boolean scalars in Adaptive Profile; other "
+          "allocations, plus i1 and i64 scalars in Adaptive Profile; other "
           "scalar program outputs are not supported");
     }
   }

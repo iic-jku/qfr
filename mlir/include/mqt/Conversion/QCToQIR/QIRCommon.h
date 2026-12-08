@@ -202,7 +202,7 @@ inline constexpr auto QIR_FUSED_STORE_ATTR = "qir.fused_store";
 /// With \p allowComputedOutputs, returned registers use Boolean storage when
 /// they contain computed bits or fusion cannot preserve their stores and
 /// returned measurement snapshots. Otherwise these cases fail.
-/// Boolean scalar outputs remain function results until output recording.
+/// Scalar outputs remain function results until output recording.
 /// Local CBit stores retain ordinary semantics.
 ///
 /// Call while `func::ReturnOp`, `qc::MeasureOp`, and `cbit::StoreOp` remain in

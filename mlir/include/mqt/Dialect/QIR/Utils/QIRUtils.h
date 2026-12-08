@@ -97,6 +97,8 @@ inline constexpr auto QIR_READ_RESULT = "__quantum__rt__read_result";
 inline constexpr auto QIR_RECORD_OUTPUT = "__quantum__rt__result_record_output";
 inline constexpr auto QIR_BOOL_RECORD_OUTPUT =
     "__quantum__rt__bool_record_output";
+inline constexpr auto QIR_INT_RECORD_OUTPUT =
+    "__quantum__rt__int_record_output";
 inline constexpr auto QIR_ARRAY_RECORD_OUTPUT =
     "__quantum__rt__array_record_output";
 inline constexpr auto QIR_RESET = "__quantum__qis__reset__body";
@@ -239,8 +241,8 @@ struct StaticResult {
 
 /// One output occurrence, independent of resource ownership.
 ///
-/// Register descriptors must outlive emission. Scalars are Result pointers
-/// or Boolean values.
+/// Register descriptors must outlive emission. Scalars are Result pointers,
+/// Boolean values, or i64 integers.
 struct OutputRecord {
   std::string label;
   std::variant<const ClassicalRegister*, Value> value;
