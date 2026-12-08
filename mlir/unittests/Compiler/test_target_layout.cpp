@@ -185,6 +185,49 @@ TEST_F(CompilerPipelineTest, RankedPlacementsPreserveSparseRoutingProvenance) {
                 model == "missing" ? std::nullopt
                                    : std::optional{uniform ? 0.9 : 0.75})),
         })));
+    if (model == "variable") {
+      auto qc = QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.0;
+        include "stdgates.inc"; qubit[2] q; cz q[0], q[1];)qasm");
+      MQT_ASSERT_SUCCESS(qc);
+      auto pending = std::move(*qc).intoQCO();
+      ASSERT_TRUE(succeeded(pending));
+      const TargetEnvironment environment(target, makePayloadSpecification());
+      ASSERT_TRUE(succeeded(pending->runPassPipeline(
+          "mqt-target-prepare,place-qubits{ntrials=1 niterations=0}", {},
+          &environment, true)));
+      ASSERT_EQ(
+          pending->module()
+              ->getAttrOfType<DenseI64ArrayAttr>(mlir::mqt::kPlacementOrderAttr)
+              .asArrayRef(),
+          (ArrayRef<int64_t>{0, 1}));
+      auto invalid = pending->copy();
+      invalid.module()->setAttr(
+          mlir::mqt::kPlacementOrderAttr,
+          Builder(invalid.module().getContext()).getDenseI64ArrayAttr({4, 1}));
+      const auto before = invalid.str();
+      {
+        ScopedDiagnosticHandler handler(invalid.module().getContext(),
+                                        [](Diagnostic&) { return success(); });
+        EXPECT_TRUE(failed(invalid.runPassPipeline("rank-qubit-placements", {},
+                                                   nullptr, true)));
+      }
+      EXPECT_EQ(invalid.str(), before);
+
+      ASSERT_TRUE(succeeded(pending->runPassPipeline("rank-qubit-placements",
+                                                     {}, nullptr, true)));
+      EXPECT_EQ(
+          pending->module()
+              ->getAttrOfType<DenseI64ArrayAttr>(mlir::mqt::kPlacementOrderAttr)
+              .asArrayRef(),
+          (ArrayRef<int64_t>{2, 3}));
+      auto restored = QCOProgram::fromMLIRString(pending->str());
+      MQT_ASSERT_SUCCESS(restored);
+      ASSERT_TRUE(succeeded(restored->runPassPipeline(
+          "place-and-route{ntrials=1 niterations=0}", {}, nullptr, true)));
+      EXPECT_FALSE(restored->module()->hasAttr(mlir::mqt::kPlacementOrderAttr));
+      EXPECT_TRUE(succeeded(verify(restored->module())));
+      EXPECT_TRUE(succeeded(qco::verifyLinearity(restored->module())));
+    }
     std::string unranked;
     for (const llvm::StringRef mode : {"none", "direct", "patterns"}) {
       SCOPED_TRACE(mode.str());

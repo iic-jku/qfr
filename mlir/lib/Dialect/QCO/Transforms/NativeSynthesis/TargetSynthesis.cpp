@@ -37,6 +37,7 @@
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
@@ -1879,6 +1880,14 @@ static LogicalResult rankNativeCZPlacements(ModuleOp moduleOp,
       })) {
     return success();
   }
+  auto order =
+      moduleOp->getAttrOfType<DenseI64ArrayAttr>(mqt::kPlacementOrderAttr);
+  if (order && llvm::any_of(order.asArrayRef(), [&](int64_t vertex) {
+        return vertex < 0 || std::cmp_greater_equal(vertex, size);
+      })) {
+    return moduleOp.emitError(
+        "placement order contains a vertex outside the target");
+  }
   auto entry = mqt::getEntryPoint(moduleOp);
   if (!entry || !entry.getBody().hasOneBlock() ||
       llvm::any_of(entry.getArgumentTypes(), isLinearQubitType)) {
@@ -2047,6 +2056,15 @@ static LogicalResult rankNativeCZPlacements(ModuleOp moduleOp,
   for (auto root : roots) {
     root.setIndex(target.siteForVertex(permutation[*target.vertexForSite(
         static_cast<SiteId>(root.getIndex()))]));
+  }
+  if (order) {
+    const auto rankedOrder =
+        llvm::map_to_vector(order.asArrayRef(), [&](int64_t vertex) -> int64_t {
+          return static_cast<int64_t>(permutation[vertex]);
+        });
+    moduleOp->setAttr(
+        mqt::kPlacementOrderAttr,
+        DenseI64ArrayAttr::get(moduleOp.getContext(), rankedOrder));
   }
   moduleOp->setAttr(mqt::kLayoutAttr, layout->toAttr(moduleOp.getContext()));
   return success();
