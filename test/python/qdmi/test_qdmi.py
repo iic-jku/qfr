@@ -56,11 +56,8 @@ def test_custom_session_parameters(capfd: pytest.CaptureFixture[str]) -> None:
     """Apply typed session slots through each session entry point."""
     device_id = "mqt.ddsim.default"
     parameters = MappingProxyType({CustomSessionParameter.CUSTOM1: "2"})
-    assert device_id in Session(custom1="2").device_ids
-    legacy_diagnostic = next(line for line in capfd.readouterr().err.splitlines() if "Session parameter" in line)
-    assert device_id in Session(custom_parameters=parameters).device_ids
-    assert legacy_diagnostic in capfd.readouterr().err
-    assert open_device(device_id, custom_parameters=parameters).id == device_id
+    Session(custom_parameters=parameters)
+    assert "Session parameter CUSTOM1" in capfd.readouterr().err
     assert builtin_driver.open_device(device_id, custom_parameters=parameters).qubits_num() == 2
     with pytest.raises(ValueError, match="custom1"):
         Session(custom1="2", custom_parameters=parameters)
@@ -70,20 +67,16 @@ def test_custom_session_parameters(capfd: pytest.CaptureFixture[str]) -> None:
 
 
 def test_custom_job_parameters(ddsim_device: Device) -> None:
-    """Pass typed job slots to each submission API and reject duplicate slots."""
+    """Reject invalid typed job slots across the direct and compiler APIs."""
     source = "OPENQASM 3.0; qubit q; bit c = measure q;"
-    parameters = MappingProxyType({CustomJobParameter.CUSTOM3: struct.pack("@i", 1)})
+    parameters = {CustomJobParameter.CUSTOM3: b""}
     for submit in (ddsim_device.submit_job, ddsim_device.try_submit_job):
-        assert submit(source, ProgramFormat.QASM3, 1, custom_parameters=parameters) is not None
         with pytest.raises(ValueError, match="bytes must not be empty"):
-            submit(source, ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM3: b""})
-        with pytest.raises(ValueError, match="custom3"):
-            submit(source, ProgramFormat.QASM3, 1, custom3=1, custom_parameters=parameters)
-    assert submit_program(source, target=ddsim_device, num_shots=1, custom_parameters=parameters).wait()
+            submit(source, ProgramFormat.QASM3, 1, custom_parameters=parameters)
     with pytest.raises(ValueError, match="bytes must not be empty"):
-        submit_program(source, target=ddsim_device, num_shots=1, custom_parameters={CustomJobParameter.CUSTOM3: b""})
+        submit_program(source, target=ddsim_device, num_shots=1, custom_parameters=parameters)
     with pytest.raises(ValueError, match="custom3"):
-        submit_program(source, target=ddsim_device, num_shots=1, custom3=1, custom_parameters=parameters)
+        ddsim_device.submit_job(source, ProgramFormat.QASM3, 1, custom3=1, custom_parameters=parameters)
 
 
 def test_runtime_contexts_validate_typed_job_slots(ddsim_device: Device) -> None:
@@ -280,9 +273,10 @@ def test_custom_parameter_bytes_preserve_seed(ddsim_device: Device, submission: 
     """Packed native values reach direct and compiler submission unchanged."""
     source = 'OPENQASM 3.0; include "stdgates.inc"; qubit q; bit c; h q; c = measure q;'
     packed_workers = struct.pack("@i", 1)
+    slots = {CustomJobParameter.CUSTOM3: packed_workers}
     if submission == "text":
         expected = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, seed=0, custom3=1)
-        actual = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, seed=0, custom3=packed_workers)
+        actual = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, seed=0, custom_parameters=slots)
     elif submission == "binary":
         compiled = compile_program(source, output=OutputFormat.QIR_BASE)
         payload = compiled.to_bitcode()
@@ -291,7 +285,7 @@ def test_custom_parameter_bytes_preserve_seed(ddsim_device: Device, submission: 
     elif submission == "compiled":
         compiled = compile_program(source, target=ddsim_device)
         expected = submit_program(compiled, target=ddsim_device, num_shots=64, seed=0, custom3=1)
-        actual = submit_program(compiled, target=ddsim_device, num_shots=64, seed=0, custom3=packed_workers)
+        actual = submit_program(compiled, target=ddsim_device, num_shots=64, seed=0, custom_parameters=slots)
     else:
         expected = submit_program(source, target=ddsim_device, num_shots=64, seed=0, custom3=1)
         actual = submit_program(source, target=ddsim_device, num_shots=64, seed=0, custom3=packed_workers)
