@@ -552,6 +552,7 @@ private:
       }
     };
 
+    bool recordsInteger = false;
     const auto& domInfo = getAnalysis<DominanceInfo>();
     getOperation().walk([&](LLVM::LLVMFuncOp function) {
       if (function.isExternal()) {
@@ -570,10 +571,7 @@ private:
       function.walk([&](Operation* operation) {
         if (auto call = dyn_cast<LLVM::CallOp>(operation)) {
           const auto name = call.getCallee();
-          if (name == QIR_INT_RECORD_OUTPUT) {
-            // The integer recorder requires this capability even for literals.
-            metadata.integerTypes.insert("i64");
-          }
+          recordsInteger |= name == QIR_INT_RECORD_OUTPUT;
           metadata.useDynamicQubit |=
               name == QIR_QUBIT_ALLOC || name == QIR_QUBIT_RELEASE ||
               name == QIR_QUBIT_ARRAY_ALLOC || name == QIR_QUBIT_ARRAY_RELEASE;
@@ -622,10 +620,23 @@ private:
         if (hasScalarResult && !isa<LLVM::CallOp>(operation)) {
           llvm::for_each(operation->getOperandTypes(), recordType);
         }
+        // An integer cast used only for recording requires the input precision.
+        if (isa<LLVM::SExtOp, LLVM::ZExtOp, LLVM::TruncOp>(operation) &&
+            !operation->use_empty() &&
+            llvm::all_of(operation->getUsers(), [](Operation* user) {
+              auto call = dyn_cast<LLVM::CallOp>(user);
+              return call && call.getCallee() == QIR_INT_RECORD_OUTPUT;
+            })) {
+          return;
+        }
         llvm::for_each(operation->getResultTypes(), recordType);
       });
       metadata.usesMultipleReturnPoints |= returnCount > 1;
     });
+    // The recorder requires integer support even when it only records literals.
+    if (recordsInteger && metadata.integerTypes.empty()) {
+      metadata.integerTypes.insert("i64");
+    }
   }
 };
 } // namespace

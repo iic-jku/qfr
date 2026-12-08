@@ -265,12 +265,13 @@ program. To inspect more of the QIR output, capture its textual output stream.
 The stream includes labels, array and tuple structure, other recorded scalar
 values, and boundaries between shots.
 
-Adaptive compilation records Boolean and 64-bit integer scalars directly.
-Integer records appear in the captured stream. For classical registers, the
-compiler preserves both result order and the values at the time they were read.
-Registers containing only measurements can use QIR result arrays when stores can
-be combined safely; computed values and runtime-indexed stores use Boolean
-storage.
+Adaptive compilation records Boolean and 64-bit integer scalars directly. DDSIM
+prints each integer as a signed decimal value in the captured stream. For
+example, an OpenQASM `uint[64]` with all bits set prints as `-1`. For classical
+registers, the compiler preserves result order and the values at the time they
+were read. Registers containing only measurements can use QIR result arrays when
+stores can be combined safely; computed values and runtime-indexed stores use
+Boolean storage.
 
 Enable capture with DDSIM's boolean `custom2` parameter, then request the stream
 from `CustomProperty.CUSTOM1`:
@@ -328,8 +329,9 @@ declaration is reported with its actual and accepted LLVM function types.
 QC-to-QIR conversion records direct measurement and CBit-register returns in
 source order, including repetitions, and emits exit code 0 for successful
 execution. Adaptive Profile also records Boolean (`i1`) and integer (`i64`)
-scalars. Recording an `i64` requires the target's integer computation capability
-for that width, even when the value is constant. Explicit QC and QCO returns are
+scalars. Integer output requires a target with integer computation support. MQT
+Core declares the widths used for computation. If the program uses no such
+width, it declares `i64` for the recorder. Explicit QC and QCO returns are
 program data. Programs without results use a void QC or QCO entry function. Use
 OpenQASM or jeff interchange for other scalar output types.
 

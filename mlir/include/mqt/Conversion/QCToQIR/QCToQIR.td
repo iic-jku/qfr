@@ -70,8 +70,7 @@ def QCToQIR : Pass<"qc-to-qir", "mlir::ModuleOp"> {
 
     - Returns may contain direct measurements, direct CBit allocations, and
       `i1` or `i64` scalars. Scalars use Boolean or integer output records
-      without register storage. Integer output requires the `i64` integer
-      computation capability.
+      without register storage. Integer output requires integer computation support.
     - Returned registers use Result arrays when measurement stores can fuse safely
       and preserve returned measurement snapshots. Other stores use Boolean storage,
       including runtime-indexed accesses. Boolean output loads precede all output recording.
