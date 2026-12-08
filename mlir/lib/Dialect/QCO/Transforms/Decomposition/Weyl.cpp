@@ -276,12 +276,21 @@ static Specialization
 bestSpecialization(const TwoQubitWeylDecomposition& decomposition,
                    const std::optional<double>& requestedFidelity) {
   auto isClose = [&](double ap, double bp, double cp) -> bool {
+    if (!requestedFidelity) {
+      return false;
+    }
+    if (*requestedFidelity == 1.) {
+      // Fidelity rounds to one for resolvable differences in interaction
+      // angles.
+      return std::abs(decomposition.a() - ap) <=
+                 WEYL_DIAGONALIZATION_TOLERANCE &&
+             std::abs(decomposition.b() - bp) <=
+                 WEYL_DIAGONALIZATION_TOLERANCE &&
+             std::abs(decomposition.c() - cp) <= WEYL_DIAGONALIZATION_TOLERANCE;
+    }
     const auto tr = getTrace(decomposition.a(), decomposition.b(),
                              decomposition.c(), ap, bp, cp);
-    if (requestedFidelity) {
-      return traceToFidelity(tr) >= *requestedFidelity;
-    }
-    return false;
+    return traceToFidelity(tr) >= *requestedFidelity;
   };
 
   if (isClose(0., 0., 0.)) {
