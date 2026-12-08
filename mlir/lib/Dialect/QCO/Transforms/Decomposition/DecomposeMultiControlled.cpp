@@ -766,7 +766,7 @@ static CircuitPlan planMultiControlledRotation(OpBuilder& builder, Location loc,
                                                size_t numControls,
                                                UnitaryOpInterface rotation) {
   auto plan = planMultiControlledRz(builder, loc, theta, numControls);
-  if (numControls == 2 && isa<RYOp>(rotation.getOperation())) {
+  if (numControls <= 3 && isa<RYOp>(rotation.getOperation())) {
     // The CX toggles flip the RY angle directly.
     for (auto& operation : plan.ops) {
       if (operation.kind == PlanOpKind::RZ) {
@@ -905,8 +905,8 @@ static CircuitPlan planMcpSp22(OpBuilder& builder, Location loc,
 
 static CircuitPlan planMcpForWidth(OpBuilder& builder, Location loc,
                                    const mqt::FloatParameter& theta, size_t k) {
-  // The recursive RZ construction costs 6k²−26k+40 for k>=3; SP22 costs
-  // 4k²−4k+2. Choose before emitting any symbolic parameter arithmetic.
+  // The recursive RZ construction costs 6k²−26k+38 for k>=3; SP22 costs
+  // 4k²−4k+2. The costs tie at nine controls, above which SP22 is cheaper.
   if (k >= 9) {
     return planMcpSp22(builder, loc, theta, k);
   }
@@ -972,6 +972,23 @@ static CircuitPlan planMultiControlledRz(OpBuilder& builder, Location loc,
                                          const mqt::FloatParameter& theta,
                                          size_t k) {
   CircuitPlan plan;
+  if (k == 3) {
+    // Visit all eight control parities in a cyclic binary Gray code. Flipping
+    // the target negates its RZ angle. Alternating signs therefore add to
+    // theta on input 111 and cancel on every other control state.
+    constexpr std::array<size_t, 8> toggles = {0, 1, 0, 2, 0, 1, 0, 2};
+    const auto angle = mqt::scaleParameter(builder, loc, theta, 0.125);
+    const auto negative = mqt::scaleParameter(builder, loc, angle, -1.0);
+    for (const auto [i, control] : llvm::enumerate(toggles)) {
+      plan.append({.kind = PlanOpKind::CX, .wires = {control, k}});
+      plan.append({
+          .kind = PlanOpKind::RZ,
+          .wires = {k},
+          .angle = i % 2 == 0 ? negative : angle,
+      });
+    }
+    return plan;
+  }
   const auto appendHalfToggle = [&](size_t begin, size_t count, bool inverse) {
     if (count == 1) {
       plan.append({.kind = PlanOpKind::CX, .wires = {begin, k}});
@@ -1307,13 +1324,13 @@ static size_t borrowedMcxCost(size_t k) {
 static size_t parameterizedFallbackCost(size_t k, bool rotation) {
   assert(k >= 2);
   if (rotation) {
-    return k == 2 ? 4 : (k == 3 ? 10 : 12 * k - 32);
+    return k <= 3 ? size_t{1} << k : 12 * k - 32;
   }
   if (k == 2) {
     return 6;
   }
   // Recursive RZ below nine controls; SP22 otherwise.
-  return k < 9 ? 6 * k * k - 26 * k + 40 : 4 * k * k - 4 * k + 2;
+  return k < 9 ? 6 * k * k - 26 * k + 38 : 4 * k * k - 4 * k + 2;
 }
 
 static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
@@ -1384,7 +1401,7 @@ static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
   if (parameterized && k >= 5 && ancillas.size() == k - 2) {
     // Four RCCX toggles and two carries; phase sums widths five through k
     // above its four-control core.
-    const auto cost = rotation ? 8 * k - 6 : 4 * k * k - 2 * k - 24;
+    const auto cost = rotation ? 8 * k - 6 : 4 * k * k - 2 * k - 26;
     if (cost < bestCost) {
       bestCost = cost;
       used = k - 2;
