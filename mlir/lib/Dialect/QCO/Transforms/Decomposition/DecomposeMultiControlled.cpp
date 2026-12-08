@@ -960,24 +960,25 @@ static CircuitPlan planWithCleanAncillas(CircuitPlan residual, size_t k,
   return plan;
 }
 
-/// Rotate using only the original controls as temporary dirty workspace.
+/// Plan a controlled RZ without additional qubits.
 ///
-/// Zindorf–Bose, arXiv:2404.02279, Lemmas 5–8: a conjugated C²(iZ)
-/// implements each half-MCZ times a diagonal phase on non-target wires only.
-/// Those phases commute with target rotations and cancel with the inverse
-/// half-gates. Balanced halves supply at least count−2 opposite controls;
-/// every borrowed control retains its full joint state, with no external
-/// ancilla.
+/// Two or three controls use a cyclic Gray code. Alternating the signs of the
+/// rotations selects the all-ones control state. For larger widths, each half
+/// borrows controls from the other to implement its controlled Z. The extra
+/// phases commute with target rotations and cancel when the halves are
+/// uncomputed (Zindorf–Bose, arXiv:2404.02279, Lemmas 5–8).
 static CircuitPlan planMultiControlledRz(OpBuilder& builder, Location loc,
                                          const mqt::FloatParameter& theta,
                                          size_t k) {
+  assert(k >= 2);
   CircuitPlan plan;
-  if (k == 3) {
-    // Visit all eight control parities in a cyclic binary Gray code. Flipping
-    // the target negates its RZ angle. Alternating signs therefore add to
-    // theta on input 111 and cancel on every other control state.
-    constexpr std::array<size_t, 8> toggles = {0, 1, 0, 2, 0, 1, 0, 2};
-    const auto angle = mqt::scaleParameter(builder, loc, theta, 0.125);
+  if (k <= 3) {
+    constexpr std::array<size_t, 4> twoControls = {0, 1, 0, 1};
+    constexpr std::array<size_t, 8> threeControls = {0, 1, 0, 2, 0, 1, 0, 2};
+    const auto toggles = k == 2 ? ArrayRef<size_t>(twoControls)
+                                : ArrayRef<size_t>(threeControls);
+    const auto angle = mqt::scaleParameter(
+        builder, loc, theta, 1. / static_cast<double>(toggles.size()));
     const auto negative = mqt::scaleParameter(builder, loc, angle, -1.0);
     for (const auto [i, control] : llvm::enumerate(toggles)) {
       plan.append({.kind = PlanOpKind::CX, .wires = {control, k}});
@@ -990,10 +991,6 @@ static CircuitPlan planMultiControlledRz(OpBuilder& builder, Location loc,
     return plan;
   }
   const auto appendHalfToggle = [&](size_t begin, size_t count, bool inverse) {
-    if (count == 1) {
-      plan.append({.kind = PlanOpKind::CX, .wires = {begin, k}});
-      return;
-    }
     plan.append({.kind = PlanOpKind::H, .wires = {k}});
     const size_t firstOpposite = begin == 0 ? count : 0;
     const auto borrowed = [&](size_t i) {
