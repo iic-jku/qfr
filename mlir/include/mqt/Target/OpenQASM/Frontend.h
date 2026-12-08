@@ -215,8 +215,8 @@ struct RegisterDeclaration {
   std::string name;
   uint64_t width = 0;
   bool isScalar = false;
-  bool zeroInitialize = false;
   SourceLocation location;
+  bool zeroInitialize = false;
 };
 
 enum class QubitReferenceKind : uint8_t {

@@ -1271,6 +1271,21 @@ TEST(OpenQASMFrontendTest, RejectsMutableGlobalCapturesInGateBodies) {
               "OPENQASM 3.1; bit[2] c; c[0] = true; c[1] = false; "
               "gate g q { rz(uint[2](c)) q; }",
           },
+          {
+              "scalar-bit-condition",
+              "OPENQASM 3.1; bit flag; "
+              "gate g q { while (flag) {} }",
+          },
+          {
+              "indexed-bit-condition",
+              "OPENQASM 3.1; bit[2] c; "
+              "gate g q { while (c[0]) {} }",
+          },
+          {
+              "register-condition",
+              "OPENQASM 3.1; bit[2] c; "
+              "gate g q { while (c == 0) {} }",
+          },
           {"declaration", "OPENQASM 3.1; gate g q { int i = 0; }"},
           {"measurement", "OPENQASM 3.1; bit c; gate g q { measure q -> c; }"},
           {"reset", "OPENQASM 3.1; gate g q { reset q; }"},
