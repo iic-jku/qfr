@@ -14,6 +14,8 @@
 
 #include "nanobind/nanobind.h"
 
+#include "llvm/Support/Compiler.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -29,14 +31,14 @@ enum class CustomSessionParameter : uint8_t {
   Custom2,
   Custom3,
   Custom4,
-  Custom5
+  Custom5,
 };
 enum class CustomJobParameter : uint8_t {
   Custom1 = 1,
   Custom2,
   Custom3,
   Custom4,
-  Custom5
+  Custom5,
 };
 
 using PythonCustomJobParameter =
@@ -49,8 +51,9 @@ using JobParameterMap =
 /// Read a custom slot specified by either a typed key or a legacy keyword.
 template <typename Slot, typename Value>
 [[nodiscard]] const std::optional<Value>& customParameter(
-    const std::optional<std::map<Slot, std::optional<Value>>>& parameters,
-    Slot slot, const std::optional<Value>& legacyValue) {
+    const std::optional<std::map<Slot, std::optional<Value>>>& parameters
+        LLVM_LIFETIME_BOUND,
+    Slot slot, const std::optional<Value>& legacyValue LLVM_LIFETIME_BOUND) {
   if (parameters) {
     if (const auto it = parameters->find(slot); it != parameters->end()) {
       if (legacyValue) {

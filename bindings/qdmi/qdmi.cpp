@@ -103,9 +103,11 @@ qdmi::SessionConfig makeDriverSessionConfig(
     std::optional<std::filesystem::path> authFile,
     std::optional<std::string> authUrl, std::optional<std::string> username,
     std::optional<std::string> password, std::optional<std::string> projectId,
-    std::optional<std::string> custom1, std::optional<std::string> custom2,
-    std::optional<std::string> custom3, std::optional<std::string> custom4,
-    std::optional<std::string> custom5,
+    const std::optional<std::string>& custom1,
+    const std::optional<std::string>& custom2,
+    const std::optional<std::string>& custom3,
+    const std::optional<std::string>& custom4,
+    const std::optional<std::string>& custom5,
     const std::optional<SessionParameterMap>& customParameters) {
   return {
       .driverPath = std::move(driverPath),
@@ -287,18 +289,17 @@ void registerQDMI(nb::module_& qdmiModule) {
              std::optional<std::string> username,
              std::optional<std::string> password,
              std::optional<std::string> projectId,
-             std::optional<std::string> custom1,
-             std::optional<std::string> custom2,
-             std::optional<std::string> custom3,
-             std::optional<std::string> custom4,
-             std::optional<std::string> custom5,
+             const std::optional<std::string>& custom1,
+             const std::optional<std::string>& custom2,
+             const std::optional<std::string>& custom3,
+             const std::optional<std::string>& custom4,
+             const std::optional<std::string>& custom5,
              const std::optional<SessionParameterMap>& customParameters) {
             const auto config = makeDriverSessionConfig(
                 std::move(driverPath), std::move(token), std::move(authFile),
                 std::move(authUrl), std::move(username), std::move(password),
-                std::move(projectId), std::move(custom1), std::move(custom2),
-                std::move(custom3), std::move(custom4), std::move(custom5),
-                customParameters);
+                std::move(projectId), custom1, custom2, custom3, custom4,
+                custom5, customParameters);
             const nb::gil_scoped_release release;
             new (self) qdmi::Session(
                 invoke([&] { return qdmi::Session::create(config); }));
@@ -331,15 +332,16 @@ void registerQDMI(nb::module_& qdmiModule) {
          std::optional<std::string> username,
          std::optional<std::string> password,
          std::optional<std::string> projectId,
-         std::optional<std::string> custom1, std::optional<std::string> custom2,
-         std::optional<std::string> custom3, std::optional<std::string> custom4,
-         std::optional<std::string> custom5,
+         const std::optional<std::string>& custom1,
+         const std::optional<std::string>& custom2,
+         const std::optional<std::string>& custom3,
+         const std::optional<std::string>& custom4,
+         const std::optional<std::string>& custom5,
          const std::optional<SessionParameterMap>& customParameters) {
         const auto config = makeDriverSessionConfig(
             std::move(driverPath), std::move(token), std::move(authFile),
             std::move(authUrl), std::move(username), std::move(password),
-            std::move(projectId), std::move(custom1), std::move(custom2),
-            std::move(custom3), std::move(custom4), std::move(custom5),
+            std::move(projectId), custom1, custom2, custom3, custom4, custom5,
             customParameters);
         const nb::gil_scoped_release release;
         return invoke(

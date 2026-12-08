@@ -183,8 +183,9 @@ mqt\.core\.mlir\.CompilerTarget\.from_device$:
         \doc
 
 mqt\.core\.mlir\.CompilerTarget\.from_device_id$:
+    \from collections.abc import Mapping
     @staticmethod
-    def from_device_id(device_id: str, *, driver_path: str | os.PathLike[str] | None = None, token: str | None = None, auth_file: str | os.PathLike[str] | None = None, auth_url: str | None = None, username: str | None = None, password: str | None = None, project_id: str | None = None, custom1: str | None = None, custom2: str | None = None, custom3: str | None = None, custom4: str | None = None, custom5: str | None = None) -> CompilerTarget:
+    def from_device_id(device_id: str, *, driver_path: str | os.PathLike[str] | None = None, token: str | None = None, auth_file: str | os.PathLike[str] | None = None, auth_url: str | None = None, username: str | None = None, password: str | None = None, project_id: str | None = None, custom1: str | None = None, custom2: str | None = None, custom3: str | None = None, custom4: str | None = None, custom5: str | None = None, custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str | None] | None = None) -> CompilerTarget:
         \doc
 
 mqt\.core\.mlir\.__prefix__$:
@@ -541,6 +542,7 @@ mqt\.core\.mlir\.compile_program$:
 
 
 mqt\.core\.mlir\.submit_program$:
+    \from collections.abc import Mapping
     def submit_program(
         program: str | os.PathLike[str] | qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | CompiledProgram,
         *,
@@ -553,6 +555,7 @@ mqt\.core\.mlir\.submit_program$:
         custom3: str | bool | float | bytes | None = None,
         custom4: str | bool | float | bytes | None = None,
         custom5: str | bool | float | bytes | None = None,
+        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | float | bytes | None] | None = None,
         options: CompilationOptions | None = None,
     ) -> mqt.core.qdmi.Job:
         \doc
@@ -607,6 +610,7 @@ mqt\.core\.mlir\.QIRProgram\.write_bitcode$:
         \doc
 
 mqt\.core\.qdmi\.Session\.__init__$:
+    \from collections.abc import Mapping
     \import os
     def __init__(
         self,
@@ -623,9 +627,11 @@ mqt\.core\.qdmi\.Session\.__init__$:
         custom3: str | None = None,
         custom4: str | None = None,
         custom5: str | None = None,
+        custom_parameters: Mapping[CustomSessionParameter, str | None] | None = None,
     ) -> None: ...
 
 mqt\.core\.qdmi\.open_device$:
+    \from collections.abc import Mapping
     \import os
     def open_device(
         device_id: str,
@@ -642,6 +648,7 @@ mqt\.core\.qdmi\.open_device$:
         custom3: str | None = None,
         custom4: str | None = None,
         custom5: str | None = None,
+        custom_parameters: Mapping[CustomSessionParameter, str | None] | None = None,
     ) -> Device:
         \doc
 
@@ -651,6 +658,7 @@ mqt\.core\.qdmi\.builtin_driver\.add_manifest$:
         \doc
 
 mqt\.core\.qdmi\.builtin_driver\.open_device$:
+    \from collections.abc import Mapping
     \import os, mqt.core.qdmi
     def open_device(
         device_id: str,
@@ -671,6 +679,7 @@ mqt\.core\.qdmi\.builtin_driver\.open_device$:
         custom3: str | None = None,
         custom4: str | None = None,
         custom5: str | None = None,
+        custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str | None] | None = None,
     ) -> mqt.core.qdmi.Device:
         \doc
 
