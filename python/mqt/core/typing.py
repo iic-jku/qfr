@@ -8,6 +8,8 @@
 
 """Shared public typing helpers for MQT Core."""
 
+__lazy_modules__ = {"collections.abc", "mqt.core.qdmi"}
+
 import os  # ruff: ignore[typing-only-standard-library-import]
 from collections.abc import Mapping  # ruff: ignore[typing-only-standard-library-import] Runtime type hints.
 from typing import Any, TypedDict
