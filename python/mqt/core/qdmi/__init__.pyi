@@ -63,6 +63,7 @@ class Session:
         custom3: str | None = None,
         custom4: str | None = None,
         custom5: str | None = None,
+        custom_parameters: Mapping[CustomSessionParameter, str | None] | None = None,
     ) -> None: ...
     @property
     def devices(self) -> list[Device]:
@@ -90,6 +91,7 @@ def open_device(
     custom3: str | None = None,
     custom4: str | None = None,
     custom5: str | None = None,
+    custom_parameters: Mapping[CustomSessionParameter, str | None] | None = None,
 ) -> Device:
     """Open a client-visible device by stable ID in a fresh session."""
 

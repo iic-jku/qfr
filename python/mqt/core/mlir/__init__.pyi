@@ -611,6 +611,7 @@ class CompilerTarget:
         custom3: str | None = None,
         custom4: str | None = None,
         custom5: str | None = None,
+        custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str | None] | None = None,
     ) -> CompilerTarget:
         """Open a device through :func:`mqt.core.qdmi.open_device` and snapshot its compiler target."""
 
@@ -2099,6 +2100,7 @@ def submit_program(
     custom3: str | bool | float | bytes | None = None,
     custom4: str | bool | float | bytes | None = None,
     custom5: str | bool | float | bytes | None = None,
+    custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | float | bytes | None] | None = None,
     options: CompilationOptions | None = None,
 ) -> mqt.core.qdmi.Job:
     """Compile source or submit a compiled program to a device.

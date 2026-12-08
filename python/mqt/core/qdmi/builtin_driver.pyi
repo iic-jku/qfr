@@ -9,6 +9,7 @@
 """Configure the MQT Core QDMI driver."""
 
 import os
+from collections.abc import Mapping
 
 import mqt.core.qdmi
 
@@ -40,5 +41,6 @@ def open_device(
     custom3: str | None = None,
     custom4: str | None = None,
     custom5: str | None = None,
+    custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str | None] | None = None,
 ) -> mqt.core.qdmi.Device:
     """Open an independent device session with the MQT Core QDMI driver."""
