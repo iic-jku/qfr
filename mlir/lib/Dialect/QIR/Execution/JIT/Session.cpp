@@ -10,14 +10,18 @@
 
 #include "mqt/Dialect/QIR/Execution/JIT/Session.h"
 
+#include "mqt/Compiler/NativeGates.h"
 #include "mqt/Dialect/QIR/Execution/JIT/IRRewriter.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/QIR.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/Analysis/LoopAnalysisManager.h"
@@ -37,6 +41,7 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instructions.h"
@@ -44,6 +49,7 @@
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PassManager.h"
+#include "llvm/IR/Type.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Passes/OptimizationLevel.h"
@@ -469,9 +475,7 @@ JitSession::loadModuleFromMemory(const llvm::StringRef irBytes,
 
 JitSession::JitSession(Execution execution, std::optional<uint64_t> randomSeed,
                        llvm::raw_ostream* output)
-    : runtime_(std::make_unique<Runtime>(
-          randomSeed ? *randomSeed : Runtime::generateRandomSeed())),
-      execution_(execution) {
+    : runtime_(std::make_unique<Runtime>(randomSeed)), execution_(execution) {
   if (output != nullptr) {
     runtime_->setOstream(*output);
   } else {
@@ -483,6 +487,15 @@ Expected<std::unique_ptr<JitSession>>
 JitSession::create(llvm::StringRef irBytes, llvm::StringRef bufferName,
                    Execution execution, std::optional<uint64_t> randomSeed,
                    llvm::raw_ostream* output, std::optional<size_t> maxQubits) {
+  return create(irBytes, bufferName, execution, randomSeed, output, maxQubits,
+                {});
+}
+
+Expected<std::unique_ptr<JitSession>>
+JitSession::create(llvm::StringRef irBytes, llvm::StringRef bufferName,
+                   Execution execution, std::optional<uint64_t> randomSeed,
+                   llvm::raw_ostream* output, std::optional<size_t> maxQubits,
+                   llvm::StringRef expectedProfile) {
   auto loadedModule = loadModuleFromMemory(irBytes, bufferName);
   if (!loadedModule) {
     return loadedModule.takeError();
@@ -493,7 +506,8 @@ JitSession::create(llvm::StringRef irBytes, llvm::StringRef bufferName,
     session->runtime_->maxQubits_ =
         std::min(*maxQubits, dd::Package::MAX_POSSIBLE_QUBITS);
   }
-  if (auto error = session->initialize(std::move(*loadedModule), execution)) {
+  if (auto error = session->initialize(std::move(*loadedModule), execution,
+                                       expectedProfile)) {
     // A failed construction must not run program destructors.
     session->jit_.reset();
     return error;
@@ -546,7 +560,8 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
   auto* output = runtime.os;
   runtime.disableOutput();
   const auto restore = llvm::scope_exit([&] { runtime.os = output; });
-  if (shots != 0 && (samplingOutputs_ || tryTerminalSampling_)) {
+  if (shots != 0 &&
+      (samplingOutputs_ || branchSampling_ == BranchSampling::TerminalTrial)) {
     std::vector<dd::SamplingOutput> outputs;
     runtime.deferredOutputs_ = &outputs;
     runtime.extractState_ = true;
@@ -573,7 +588,7 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
       return 0;
     }
   }
-  if (!sampleBranches_ || shots == 0) {
+  if (!canSampleBranches() || shots == 0) {
     return sample(
         shots, [&](std::string_view shot) { ++counts[std::string(shot)]; },
         stateAvailable, false);
@@ -581,6 +596,26 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
   if (stateAvailable != nullptr) {
     *stateAvailable = false;
   }
+  return sampleBranchesWithRuntime(
+      runtime, shots,
+      [&](const std::string& shot, size_t count) { counts[shot] += count; });
+}
+
+Expected<int64_t> JitSession::sampleBranchesWithRuntime(
+    Runtime& runtime, size_t shots,
+    llvm::function_ref<void(const std::string&, size_t)> emit) {
+  if (!canSampleBranches() ||
+      (&runtime != runtime_.get() && !shareCompiledCode_)) {
+    return createStringError(
+        std::errc::invalid_argument,
+        "QIR entry point cannot group branches with this runtime");
+  }
+  if (shots == 0) {
+    return 0;
+  }
+  auto* output = runtime.os;
+  runtime.disableOutput();
+  const auto restoreOutput = llvm::scope_exit([&] { runtime.os = output; });
   Runtime::SamplingBranches branches{.count = shots};
   runtime.samplingBranches_ = &branches;
   const auto restoreBranches =
@@ -592,7 +627,7 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
     if (auto code = runWithRuntime(runtime); !code || *code != 0) {
       return code;
     }
-    counts[runtime.getMeasurements()] += branches.count;
+    emit(runtime.getMeasurements(), branches.count);
     if (branches.pending.empty()) {
       return 0;
     }
@@ -796,6 +831,66 @@ readStaticCapacity(const llvm::Module& llvmModule,
   return static_cast<size_t>(capacity);
 }
 
+/// Replace calls to a native alias by its standard runtime gate.
+static Error expandNativeAlias(llvm::Function& function,
+                               const mlir::NativeGateAlias& alias,
+                               llvm::StringRef replacement) {
+  auto& module = *function.getParent();
+  auto& context = module.getContext();
+  auto* f64 = llvm::Type::getDoubleTy(context);
+  auto* ptr = llvm::PointerType::getUnqual(context);
+  auto* voidType = llvm::Type::getVoidTy(context);
+  const auto numNative = alias.numNativeParameters();
+  llvm::SmallVector<llvm::Type*> nativeTypes(numNative, f64);
+  nativeTypes.append(alias.numQubits, ptr);
+  if (function.getFunctionType() !=
+      llvm::FunctionType::get(voidType, nativeTypes, false)) {
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             "Native QIR gate '" + function.getName() +
+                                 "' must take only its native parameters");
+  }
+  if (auto error = validateNativeABI(
+          function.getCallingConv(), function.getAttributes(),
+          "QIR runtime declaration '" + function.getName() + "'")) {
+    return error;
+  }
+  llvm::SmallVector<llvm::Type*> runtimeTypes(alias.parameters.size(), f64);
+  runtimeTypes.append(alias.numQubits, ptr);
+  const auto runtime = module.getOrInsertFunction(
+      replacement, llvm::FunctionType::get(voidType, runtimeTypes, false));
+  llvm::FunctionCallee phase;
+  if (alias.globalPhase != 0.) {
+    phase = module.getOrInsertFunction(
+        "__quantum__qis__gphase__body",
+        llvm::FunctionType::get(voidType, {f64}, false));
+  }
+  for (auto* user : llvm::make_early_inc_range(function.users())) {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(user);
+    if (call == nullptr || call->getCalledOperand() != &function) {
+      return createStringError(
+          std::make_error_code(std::errc::invalid_argument),
+          "Native QIR gate '" + function.getName() + "' requires direct calls");
+    }
+    llvm::IRBuilder<> builder(call);
+    const llvm::SmallVector<llvm::Value*> operands(call->args());
+    auto arguments = alias.expandParameters<llvm::Value*>(
+        llvm::ArrayRef(operands).take_front(numNative),
+        [&](double value) -> llvm::Value* {
+          return llvm::ConstantFP::get(f64, value);
+        });
+    llvm::append_range(arguments,
+                       llvm::ArrayRef(operands).drop_front(numNative));
+    if (phase) {
+      builder.CreateCall(phase, llvm::ConstantFP::get(f64, alias.globalPhase));
+    }
+    builder.CreateCall(runtime, arguments);
+    call->eraseFromParent();
+  }
+  function.eraseFromParent();
+  return Error::success();
+}
+
+/// Rename target spellings of QIS declarations to MQT Core runtime gates.
 static Error normalizeNativeQISNames(llvm::Module& module) {
   for (auto& function : llvm::make_early_inc_range(module)) {
     auto name = function.getName();
@@ -803,19 +898,22 @@ static Error normalizeNativeQISNames(llvm::Module& module) {
       continue;
     }
     auto [gate, specialization] = name.split("__");
-    llvm::StringRef canonical;
-    // Native GPI pulses keep the R(θ, φ) arguments of their compiled gate.
-    if (gate == "r" || gate == "gpi" || gate == "gpi2") {
-      canonical = "prx";
-    } else if (gate == "zz") {
-      canonical = "rzz";
-    } else if (gate == "u") {
-      canonical = "u3";
-    } else if (gate == "measure") {
-      canonical = "mz";
-    } else if (gate == "sdg" || gate == "tdg" || gate == "sxdg" ||
-               gate == "csdg") {
-      canonical = gate.drop_back(2);
+    auto canonical = mlir::canonicalOperationName(gate);
+    const auto alias = specialization == "body"
+                           ? mlir::nativeGateAlias(canonical)
+                           : std::nullopt;
+    if (alias) {
+      canonical = alias->canonicalName.str();
+    }
+    // Runtime names of the QIR gate table that differ from compiler names.
+    canonical = llvm::StringSwitch<std::string>(canonical)
+                    .Case("r", "prx")
+                    .Case("u", "u3")
+                    .Case("id", "i")
+                    .Case("measure", "mz")
+                    .Default(canonical);
+    if (llvm::StringRef(canonical).ends_with("dg")) {
+      canonical.resize(canonical.size() - 2);
       if (specialization == "body") {
         specialization = "adj";
       } else if (specialization == "ctl") {
@@ -823,12 +921,19 @@ static Error normalizeNativeQISNames(llvm::Module& module) {
       } else {
         continue;
       }
-    } else {
+    }
+    if (!alias && canonical == gate) {
       continue;
     }
     const auto replacement =
         (llvm::Twine("__quantum__qis__") + canonical + "__" + specialization)
             .str();
+    if (alias) {
+      if (auto error = expandNativeAlias(function, *alias, replacement)) {
+        return error;
+      }
+      continue;
+    }
     if (auto* existing = module.getFunction(replacement)) {
       if (existing->getFunctionType() != function.getFunctionType()) {
         return createStringError(
@@ -850,11 +955,13 @@ static Error normalizeNativeQISNames(llvm::Module& module) {
 }
 
 Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
-                             const Execution execution) {
+                             const Execution execution,
+                             llvm::StringRef expectedProfile) {
 
   std::string entryPointName;
   std::vector<std::pair<std::string, void*>> runtimeSymbols;
   bool hasAggregateLoads = false;
+  bool allowTerminalSampling = false;
   auto preparation = loadedModule.withModuleDo([&](llvm::Module& module)
                                                    -> Error {
     if (auto error = normalizeNativeQISNames(module)) {
@@ -915,6 +1022,16 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
       return selected.takeError();
     }
     auto& entryPoint = **selected;
+    if (!expectedProfile.empty()) {
+      const auto profile = entryPoint.getFnAttribute(QIR_PROFILES_ATTR);
+      if (!profile.isStringAttribute() ||
+          profile.getValueAsString() != expectedProfile) {
+        return createStringError(
+            std::errc::invalid_argument,
+            "QIR entry point must declare the '%s' profile",
+            expectedProfile.str().c_str());
+      }
+    }
     entryPointName = entryPoint.getName().str();
     runtime_->setOutputSchema(readOutputSchema(entryPoint));
     std::vector<std::pair<std::string, std::string>> metadata;
@@ -961,8 +1078,10 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
         first->getCalledFunction()->getName() == "__quantum__rt__initialize";
     // Destructors may inspect the last shot's collapsed state and Result
     // values.
-    if (execution == Execution::Sampling &&
-        module.getNamedGlobal("llvm.global_dtors") == nullptr) {
+    allowTerminalSampling =
+        execution == Execution::Sampling &&
+        module.getNamedGlobal("llvm.global_dtors") == nullptr;
+    if (allowTerminalSampling) {
       samplingOutputs_ = getStaticSamplingOutputs(entryPoint);
     }
     return Error::success();
@@ -1100,12 +1219,16 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
             llvm::OptimizationLevel::O1, llvm::ThinOrFullLTOPhase::None));
       }
       pipeline.run(module, moduleAnalyses);
-      sampleBranches_ =
-          execution == Execution::Sampling &&
-          qir::canSampleBranches(*module.getFunction(entryPointName));
-      tryTerminalSampling_ =
-          sampleBranches_ &&
-          qir::canDeferMeasurements(*module.getFunction(entryPointName));
+      auto& entryPoint = *module.getFunction(entryPointName);
+      if (allowTerminalSampling) {
+        samplingOutputs_ = getStaticSamplingOutputs(entryPoint);
+      }
+      if (!samplingOutputs_ && execution == Execution::Sampling) {
+        branchSampling_ = classifyBranchSampling(entryPoint);
+        if (!canShareCompiledCode() && canGroupWorkerCounts()) {
+          branchSampling_ = BranchSampling::PerShot;
+        }
+      }
     });
   }
 

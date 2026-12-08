@@ -99,7 +99,11 @@ SmallVector<Value> shor(qc::QCProgramBuilder& builder, const Shor& benchmark) {
   powers.reserve(static_cast<size_t>(2 * precision));
   auto power = options.base;
   auto inverse = inverseModulo(power, options.number);
+  int64_t identityRounds = 0;
   for (int64_t round = 0; round < precision; ++round) {
+    if (power == 1) {
+      ++identityRounds;
+    }
     powers.push_back(static_cast<int64_t>(power));
     powers.push_back(static_cast<int64_t>(inverse));
     power = (power * power) % options.number;
@@ -127,31 +131,35 @@ SmallVector<Value> shor(qc::QCProgramBuilder& builder, const Shor& benchmark) {
   auto firstCorrection = builder.floatConstant(-std::numbers::pi / 2.);
   auto half = builder.floatConstant(0.5);
   auto initialCorrection = builder.floatConstant(0.);
-  auto loop =
-      scf::ForOp::create(builder, zero, builder.indexConstant(precision), one,
-                         ValueRange{initialCorrection});
-  {
+  const auto emitRounds = [&](Value start, Value end, Value correction,
+                              bool applyMultiplier) {
+    auto loop =
+        scf::ForOp::create(builder, start, end, one, ValueRange{correction});
     OpBuilder::InsertionGuard guard(builder);
     builder.setInsertionPointToStart(loop.getBody());
     auto round = loop.getInductionVar();
-    auto powerIndex = arith::SubIOp::create(builder, last, round);
-    auto offset = arith::MulIOp::create(builder, powerIndex, stride);
-    auto inverseOffset = arith::AddIOp::create(builder, offset, one);
-    auto multiplier =
-        tensor::ExtractOp::create(builder, values, ValueRange{offset});
-    auto inverse =
-        tensor::ExtractOp::create(builder, values, ValueRange{inverseOffset});
-    builder.h(query);
-    builder.call(multiply, {
-                               query,
-                               value,
-                               accumulator,
-                               work,
-                               multiplier,
-                               inverse,
-                               modulus,
-                           });
-    auto correction = loop.getRegionIterArg(0);
+    if (applyMultiplier) {
+      auto powerIndex = arith::SubIOp::create(builder, last, round);
+      auto offset = arith::MulIOp::create(builder, powerIndex, stride);
+      auto inverseOffset = arith::AddIOp::create(builder, offset, one);
+      auto multiplier =
+          tensor::ExtractOp::create(builder, values, ValueRange{offset});
+      auto inverse =
+          tensor::ExtractOp::create(builder, values, ValueRange{inverseOffset});
+      builder.h(query);
+      builder.call(multiply, {
+                                 query,
+                                 value,
+                                 accumulator,
+                                 work,
+                                 multiplier,
+                                 inverse,
+                                 modulus,
+                             });
+    } else {
+      builder.h(query);
+    }
+    correction = loop.getRegionIterArg(0);
     builder.p(correction, query);
     builder.h(query);
     auto measured = builder.measure(query, result, round);
@@ -159,7 +167,17 @@ SmallVector<Value> shor(qc::QCProgramBuilder& builder, const Shor& benchmark) {
     auto next = detail::advancePhaseCorrection(builder, correction, measured,
                                                half, firstCorrection);
     scf::YieldOp::create(builder, ValueRange{next});
+    return loop.getResult(0);
+  };
+
+  // Squaring preserves one. Descending powers place identity rounds first.
+  auto splitRound = zero;
+  if (identityRounds != 0) {
+    splitRound = builder.indexConstant(identityRounds);
+    initialCorrection = emitRounds(zero, splitRound, initialCorrection, false);
   }
+  emitRounds(splitRound, builder.indexConstant(precision), initialCorrection,
+             true);
   return {result};
 }
 

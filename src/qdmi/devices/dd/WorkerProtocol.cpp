@@ -10,33 +10,29 @@
 
 #include "WorkerProtocol.hpp"
 
+#include "WorkerTransport.hpp"
+
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ExecutionEngine/Orc/Shared/SimplePackedSerialization.h"
-#include "llvm/Support/Errno.h"
-#include "llvm/Support/raw_socket_stream.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <span>
 #include <string>
-#ifndef _WIN32
-#include <sys/socket.h>
-#endif
 
 namespace qdmi::dd {
 namespace {
 using namespace llvm::orc::shared;
 constexpr uint32_t MAGIC = 0x4d515444;
-constexpr uint32_t VERSION = 4;
+constexpr uint32_t VERSION = 5;
 // Distinct from the response success byte (0 or 1).
 constexpr uint8_t SLOTS = 2;
 using Header = SPSArgList<uint32_t, uint32_t, uint64_t>;
-using Request = SPSArgList<int32_t, SPSString, uint64_t, SPSOptional<uint64_t>,
+using Request = SPSArgList<int32_t, SPSString, uint64_t, SPSOptional<uint32_t>,
                            uint8_t, uint64_t, uint8_t, uint16_t>;
 using Response = SPSArgList<uint8_t, SPSOptional<SPSString>, uint32_t,
                             SPSOptional<SPSString>>;
@@ -55,67 +51,29 @@ bool readOptional(SPSInputBuffer& buffer, std::optional<T>& value) {
   return SPSArgList<Tag>::deserialize(buffer, value.emplace());
 }
 
-bool readAll(llvm::raw_socket_stream& stream, char* data, size_t size) {
+bool readAll(const WorkerStream& stream, char* data, size_t size) {
   auto remaining = std::span(data, size);
   while (!remaining.empty()) {
-    const auto count = stream.read(remaining.data(), remaining.size());
-    if (count <= 0) {
+    const auto count = readWorker(stream, remaining.data(), remaining.size());
+    if (count == 0) {
       return false;
     }
-    remaining = remaining.subspan(static_cast<size_t>(count));
+    remaining = remaining.subspan(count);
   }
   return true;
-}
-// NOLINTNEXTLINE(misc-const-correctness): Windows writes through the stream.
-bool writeAll(llvm::raw_socket_stream& stream, llvm::StringRef bytes) {
-#ifdef _WIN32
-  stream.write(bytes.data(), bytes.size());
-  stream.flush();
-  const bool ok = !stream.has_error();
-  stream.clear_error();
-  return ok;
-#else
-  // LLVM exposes the descriptor only to subclasses. Use its inherited member
-  // pointer without downcasting the stream.
-  struct SocketAccess : llvm::raw_socket_stream {
-    static int descriptor(const llvm::raw_socket_stream& socket) {
-      return (socket.*&SocketAccess::get_fd)();
-    }
-  };
-  const auto socket = SocketAccess::descriptor(stream);
-  while (!bytes.empty()) {
-    // Suppress SIGPIPE per send: Darwin delivers it to the process, so masking
-    // only this thread cannot protect other host threads.
-    const auto count = llvm::sys::RetryAfterSignal(
-        -1, ::send, socket, bytes.data(), bytes.size(), MSG_NOSIGNAL);
-    if (count <= 0) {
-      return false;
-    }
-    bytes = bytes.drop_front(static_cast<size_t>(count));
-  }
-  return true;
-#endif
 }
 } // namespace
 
-void CloseWorkerStream::operator()(llvm::raw_socket_stream* stream) const {
-  // Close before LLVM 23's Winsock guard is destroyed. Transport failures
-  // already fail the job; a pending stream error must not abort the host.
-  stream->close();
-  stream->clear_error();
-  std::default_delete<llvm::raw_socket_stream>{}(stream);
-}
-
-bool writeFrame(llvm::raw_socket_stream& stream, llvm::StringRef bytes) {
+bool writeFrame(const WorkerStream& stream, llvm::StringRef bytes) {
   std::array<char, 16> header{};
   SPSOutputBuffer buffer(header.data(), header.size());
   Header::serialize(buffer, MAGIC, VERSION,
                     static_cast<uint64_t>(bytes.size()));
-  return writeAll(stream, llvm::StringRef(header.data(), header.size())) &&
-         writeAll(stream, bytes);
+  return writeWorker(stream, llvm::StringRef(header.data(), header.size())) &&
+         writeWorker(stream, bytes);
 }
 
-bool readFrame(llvm::raw_socket_stream& stream, std::string& bytes) {
+bool readFrame(const WorkerStream& stream, std::string& bytes) {
   std::array<char, 16> header{};
   if (!readAll(stream, header.data(), header.size())) {
     return false;
@@ -134,13 +92,13 @@ bool readFrame(llvm::raw_socket_stream& stream, std::string& bytes) {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
   std::array<char, 65536> chunk;
   while (size != 0) {
-    const auto count =
-        stream.read(chunk.data(), std::min<uint64_t>(size, chunk.size()));
-    if (count <= 0) {
+    const auto count = readWorker(stream, chunk.data(),
+                                  std::min<uint64_t>(size, chunk.size()));
+    if (count == 0) {
       return false;
     }
-    bytes.append(chunk.data(), static_cast<size_t>(count));
-    size -= static_cast<uint64_t>(count);
+    bytes.append(chunk.data(), count);
+    size -= count;
   }
   return true;
 }
@@ -166,7 +124,7 @@ bool decode(llvm::StringRef bytes, WorkerRequest& request) {
   uint8_t automatic = 0;
   if (!SPSArgList<int32_t, SPSString, uint64_t>::deserialize(
           buffer, request.format, request.program, request.shots) ||
-      !readOptional<uint64_t>(buffer, request.seed) ||
+      !readOptional<uint32_t>(buffer, request.seed) ||
       !SPSArgList<uint8_t, uint64_t, uint8_t, uint16_t>::deserialize(
           buffer, capture, request.maxWorkers, automatic, request.maxQubits) ||
       capture > 1 || automatic > 1 || request.maxWorkers == 0 ||

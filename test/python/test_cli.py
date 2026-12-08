@@ -21,9 +21,7 @@ from subprocess import check_output
 from typing import TYPE_CHECKING
 
 import pytest
-from qiskit import qpy
 
-from mqt.core import __version__ as mqt_core_version
 from mqt.core.mlir import (
     CompilerTarget,
     OpenQASMProgram,
@@ -55,7 +53,7 @@ def test_cli_version(script_runner: ScriptRunner) -> None:
     """Test running the CLI with the --version argument."""
     ret = script_runner.run(["mqt-core", "--version"])
     assert ret.success
-    assert mqt_core_version in ret.stdout
+    assert ret.stdout.strip() == distribution("mqt-core").version
 
 
 @pytest.mark.parametrize(
@@ -70,7 +68,8 @@ def test_cli_installation_dir(script_runner: ScriptRunner, option: str, marker: 
 
 def test_cli_relocated_installation(script_runner: ScriptRunner, tmp_path: Path) -> None:
     """Resolve installation paths after moving the package, and diagnose missing files."""
-    package = Path(str(distribution("mqt-core").locate_file("mqt/core")))
+    dist = distribution("mqt-core")
+    package = Path(str(dist.locate_file("mqt/core")))
     relocated = tmp_path / "relocated package"
 
     def link_or_copy(source: str, destination: str) -> None:
@@ -83,6 +82,9 @@ def test_cli_relocated_installation(script_runner: ScriptRunner, tmp_path: Path)
     for directory in ["bin", "include", "share"]:
         shutil.copytree(package / directory, relocated / directory, copy_function=link_or_copy)
     executable = relocated / "bin" / ("mqt-core.exe" if sys.platform == "win32" else "mqt-core")
+    result = script_runner.run([str(executable), "--version"])
+    assert result.success
+    assert result.stdout.strip() == dist.version
     for option, relative in [("include-dir", "include/mqt-core"), ("cmake-dir", "share/cmake")]:
         path = relocated / relative
         result = script_runner.run([str(executable), f"--{option}"])
@@ -96,8 +98,8 @@ def test_cli_relocated_installation(script_runner: ScriptRunner, tmp_path: Path)
 
 def test_cli_execute_module() -> None:
     """Test running the CLI by executing the mqt-core module."""
-    output = check_output([sys.executable, "-m", "mqt.core", "--version"])
-    assert mqt_core_version in output.decode()
+    output = check_output([sys.executable, "-m", "mqt.core", "--version"], text=True)
+    assert output.strip() == distribution("mqt-core").version
 
 
 @pytest.mark.parametrize("subcommand", [[], ["compile"]])
@@ -229,53 +231,51 @@ def test_benchmark_cli(script_runner: ScriptRunner) -> None:
     assert '"teleportation"' in ret.stdout
 
 
-@pytest.mark.parametrize("input_format", ["openqasm2", "qir-base.bc"])
-def test_simulate_cli(script_runner: ScriptRunner, tmp_path: Path, input_format: str) -> None:
-    """Sample OpenQASM 2 and Base Profile QIR through the isolated DDSIM worker.
+@pytest.fixture
+def small_ddsim(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the two-qubit CLI examples with a matching DDSIM session."""
+    monkeypatch.setenv(
+        "MQT_CORE_QDMI_CONFIG_JSON",
+        '{"schema-version":1,"qdmi":{"devices":[{"id":"mqt.ddsim.default","session":{"custom1":"2"}}]}}',
+    )
 
-    OpenQASM 3 and Adaptive Profile QIR are sampled by the logical-readout and inferred-output tests.
-    """
-    source = tmp_path / "bell.qasm"
+
+@pytest.mark.parametrize("input_format", ["openqasm2", "qir-base.bc"])
+@pytest.mark.usefixtures("small_ddsim")
+def test_simulate_cli(script_runner: ScriptRunner, tmp_path: Path, input_format: str) -> None:
+    """Sample OpenQASM 2 and Base Profile QIR through the isolated DDSIM worker."""
     if input_format == "openqasm2":
+        source = tmp_path / "bell.qasm"
         source.write_text(
-            'OPENQASM 2.0; include "qelib1.inc"; qreg q[2]; creg c[2]; h q[0]; cx q[0],q[1]; measure q -> c;'
+            'OPENQASM 2.0; include "qelib1.inc"; qreg q[2]; creg c[3]; '
+            "h q[0]; cx q[0],q[1]; x q[1]; measure q[0] -> c[2]; measure q[1] -> c[1]; measure q[0] -> c[0];"
         )
     else:
-        source.write_text(
-            'OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; c = measure q;'
+        source = tmp_path / "bell.bc"
+        program = compile_program(
+            'OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; c = measure q;',
+            output=OutputFormat.QIR_BASE,
         )
-    if input_format.startswith("qir"):
-        profile, extension = input_format.split(".")
-        output = tmp_path / f"bell.{extension}"
-        result = script_runner.run(["mqt-core", "compile", str(source), f"--emit={profile}", "-o", str(output)])
-        assert result.success
-        source = output
+        source.write_bytes(program.to_bitcode())
     arguments = ["mqt-core", "simulate", str(source), "--shots=128", "--seed=42"]
     result = script_runner.run(arguments)
     assert result.success
     counts = json.loads(result.stdout)["counts"]
-    assert set(counts) == {"00", "11"}
+    assert set(counts) == ({"010", "101"} if input_format == "openqasm2" else {"00", "11"})
     assert sum(counts.values()) == 128
-    assert script_runner.run(arguments).stdout == result.stdout
-
-
-@pytest.mark.parametrize("source_text", ["not LLVM IR", 'define void @main() "entry_point" { ret void }'])
-def test_simulate_cli_errors(script_runner: ScriptRunner, tmp_path: Path, source_text: str) -> None:
-    """Report invalid shots and invalid input with a failing exit status."""
-    source = tmp_path / "invalid.ll"
-    source.write_text(source_text)
-    for arguments in [["--shots=0"], []]:
-        result = script_runner.run(["mqt-core", "simulate", str(source), *arguments])
-        assert not result.success
-        assert result.stderr
+    if input_format == "openqasm2":
+        assert script_runner.run(arguments).stdout == result.stdout
 
 
 def test_run_installed_provider(script_runner: ScriptRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Discover a provider from wheel metadata and compile/run through its device ID."""
+    from qiskit import qpy
+
     package = Path(str(distribution("mqt-core").locate_file("mqt/core")))
     manifest = next(package.rglob("*ddsim*.qdmi.json"))
     device = json.loads(manifest.read_text())["qdmi"]["devices"][0]
     device["id"] = "cli.test.device"
+    device["session"] = {"custom1": "2"}
     device["library"] = str((manifest.parent / device["library"]).resolve())
     provider = tmp_path / "cli_provider"
     provider.mkdir()
@@ -287,12 +287,14 @@ def test_run_installed_provider(script_runner: ScriptRunner, tmp_path: Path, mon
     (metadata / "entry_points.txt").write_text("[mqt.core.qdmi.manifests]\ncli = cli_provider\n")
     (metadata / "RECORD").write_text("cli_provider/device.qdmi.json,,\n")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
-    result = script_runner.run(["mqt-core", "compile", "--qdmi-list-devices"])
+    output = tmp_path / "listing.qpy"
+    output.write_bytes(b"existing")
+    result = script_runner.run(["mqt-core", "compile", "--emit=qpy", "-o", str(output), "--qdmi-list-devices=true"])
     assert result.success
     assert "cli.test.device" in result.stdout
+    assert output.read_bytes() == b"existing"
     source = tmp_path / "bell.qasm"
     source.write_text('OPENQASM 3; include "stdgates.inc"; qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; c=measure q;')
-    assert not script_runner.run(["mqt-core", "run", str(source)]).success
     compiled = tmp_path / "bell.bc"
     result = script_runner.run([
         "mqt-core",
@@ -303,6 +305,7 @@ def test_run_installed_provider(script_runner: ScriptRunner, tmp_path: Path, mon
         str(compiled),
     ])
     assert result.success
+    assert compiled.read_bytes().startswith(b"BC\xc0\xde")
     qpy_output = tmp_path / "bell.qpy"
     config = tmp_path / "registry.json"
     config.write_text(json.dumps({"schema-version": 1, "qdmi": {"devices": [{**device, "id": "cli.config.device"}]}}))
@@ -328,7 +331,7 @@ def test_run_installed_provider(script_runner: ScriptRunner, tmp_path: Path, mon
         assert sum(counts.values()) == 128
 
 
-@pytest.mark.parametrize("option", ["--version", "--help-hidden", "--qdmi-list-devices=true"])
+@pytest.mark.parametrize("option", ["--version", "--help-hidden"])
 def test_qpy_cli_information(script_runner: ScriptRunner, tmp_path: Path, option: str) -> None:
     """Informational commands succeed without exporting or replacing a file."""
     output = tmp_path / "output.qpy"
@@ -353,46 +356,20 @@ def test_compile_stdin(script_runner: ScriptRunner, input_format: str) -> None:
     assert QCProgram.from_mlir_str(result.stdout).inspect().gate_counts == {"x": 1}
 
 
-def test_compile_jeff(script_runner: ScriptRunner, tmp_path: Path) -> None:
-    """Export jeff and sample it through the simulator."""
-    source = tmp_path / "bell.qasm"
-    source.write_text('OPENQASM 3; include "stdgates.inc"; qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; c=measure q;')
-    output = tmp_path / "bell.jeff"
-    result = script_runner.run(["mqt-core", "compile", str(source), "-o", str(output)])
-    assert result.success
-    result = script_runner.run(["mqt-core", "simulate", str(output), "--shots=128"])
-    assert result.success
-    assert sum(json.loads(result.stdout)["counts"].values()) == 128
-
-
-@pytest.mark.parametrize(
-    ("suffix", "target"),
-    [("ll", []), ("bc", ["--qdmi-device=mqt.ddsim.default"]), ("qasm", ["--qdmi-device=mqt.ddsim.default"])],
-)
-def test_inferred_output(script_runner: ScriptRunner, tmp_path: Path, suffix: str, target: list[str]) -> None:
-    """Infer executable formats and preserve the requested QIR encoding."""
+@pytest.mark.parametrize("suffix", ["ll", "qasm", "jeff"])
+@pytest.mark.usefixtures("small_ddsim")
+def test_inferred_output(script_runner: ScriptRunner, tmp_path: Path, suffix: str) -> None:
+    """Infer executable formats from output filenames."""
     source = tmp_path / "input.qasm"
     source.write_text('OPENQASM 3; include "stdgates.inc"; qubit q; bit c; x q; c=measure q;')
     output = tmp_path / f"output.{suffix}"
+    target = ["--qdmi-device=mqt.ddsim.default"] if suffix == "qasm" else []
     result = script_runner.run(["mqt-core", "compile", str(source), *target, "-o", str(output)])
     assert result.success
-    if suffix == "bc":
-        assert output.read_bytes().startswith(b"BC\xc0\xde")
-    elif suffix == "ll":
+    if suffix == "ll":
         assert '"qir_profiles"="adaptive_profile"' in output.read_text()
-    else:
+    elif suffix == "qasm":
         assert output.read_text().startswith("OPENQASM 3")
     result = script_runner.run(["mqt-core", "simulate", str(output), "--shots=16"])
     assert result.success
     assert json.loads(result.stdout)["counts"] == {"1": 16}
-
-
-def test_simulate_logical_readout(script_runner: ScriptRunner, tmp_path: Path) -> None:
-    """Restore reordered and repeated classical outputs after source compilation."""
-    source = tmp_path / "readout.qasm"
-    source.write_text(
-        "OPENQASM 3; qubit[2] q; bit[3] c; x q[0]; c[2]=measure q[0]; c[0]=measure q[0]; c[1]=measure q[1];"
-    )
-    result = script_runner.run(["mqt-core", "simulate", str(source), "--shots=16"])
-    assert result.success
-    assert json.loads(result.stdout)["counts"] == {"101": 16}

@@ -90,12 +90,6 @@ struct Constant {
   std::variant<bool, int64_t, uint64_t, double, FixedAngle> value = int64_t{0};
 };
 
-struct GateSignature {
-  size_t parameterCount = 0;
-  size_t qubitCount = 0;
-  bool variadicControls = false;
-};
-
 enum class SymbolKind : uint8_t {
   Scalar,
   Array,
@@ -427,6 +421,9 @@ public:
         constantExpressionStatus(syntax.expressions.size(), 0),
         constantValues(syntax.expressions.size()),
         constantTypes(syntax.expressions.size()) {
+    // Typed programs mirror the syntax closely; avoid regrowing them.
+    program.expressions.reserve(syntax.expressions.size());
+    program.statements.reserve(syntax.statements.size());
     enterScope();
   }
 
@@ -497,7 +494,7 @@ private:
     size_t scalars;
   };
   SmallVector<Scope> scopes;
-  llvm::StringMap<GateSignature> customGates;
+  llvm::StringMap<GateId> customGates;
   llvm::StringMap<uint32_t> subroutines_;
   StringRef activeSubroutine_;
   std::vector<std::shared_ptr<BitInitialization>> initializedBits;
@@ -1407,8 +1404,7 @@ private:
       MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
       return addCondition({
           .kind = ConditionKind::Literal,
-          .location =
-              sourceLocation(sources, syntax.expressions[syntaxId].location),
+          .location = getSourceLocation(syntax.expressions[syntaxId].location),
           .literal = asDouble(constant) != 0.0,
           .bit = {},
           .measurement = {},
@@ -1430,8 +1426,7 @@ private:
     const auto zero = addConstant(zeroValue);
     return addCondition({
         .kind = ConditionKind::Comparison,
-        .location =
-            sourceLocation(sources, syntax.expressions[syntaxId].location),
+        .location = getSourceLocation(syntax.expressions[syntaxId].location),
         .bit = {},
         .measurement = {},
         .comparisonLhs = value,
@@ -3314,6 +3309,8 @@ private:
     assert(syntax.bodyIncludeContexts.empty() ||
            syntax.body.size() == syntax.bodyIncludeContexts.size());
     for (const auto [index, id] : llvm::enumerate(syntax.body)) {
+      // Repeated includes share syntax IDs but bind fresh local variables.
+      sizeOfExpressions_.clear();
       if (!syntax.bodyIncludeContexts.empty()) {
         currentIncludeContext = syntax.bodyIncludeContexts[index];
       }
@@ -3537,6 +3534,24 @@ private:
                                analyzeMeasurement(statement.location, data));
             destination.push_back(analyzed);
             return success();
+          } else if constexpr (std::is_same_v<T, SyntaxDelay>) {
+            if (program.openQASM2) {
+              return fail(statement.location, "delay requires OpenQASM 3");
+            }
+            MQT_OQ3_TRY_ASSIGN(qubits, resolveQubitOperand(data.operand));
+            if (qubits.size() != 1) {
+              return fail(data.operand.location,
+                          "delay requires a single qubit");
+            }
+            MQT_OQ3_TRY_ASSIGN(
+                analyzed,
+                addStatement(statement.location, DelayStatement{
+                                                     .qubit = qubits.front(),
+                                                     .duration = data.duration,
+                                                     .unit = data.unit.str(),
+                                                 }));
+            destination.push_back(analyzed);
+            return success();
           } else if constexpr (std::is_same_v<T, SyntaxReset>) {
             MQT_OQ3_TRY_ASSIGN(analyzed,
                                analyzeReset(statement.location, data));
@@ -3548,14 +3563,7 @@ private:
             destination.push_back(analyzed);
             return success();
           } else if constexpr (std::is_same_v<T, SyntaxGateCall>) {
-            MQT_OQ3_TRY_ASSIGN(applications, analyzeGateApplication(data));
-            for (auto& application : applications) {
-              MQT_OQ3_TRY_ASSIGN(
-                  analyzed,
-                  addStatement(statement.location, std::move(application)));
-              destination.push_back(analyzed);
-            }
-            return success();
+            return analyzeGateApplication(data, destination);
           } else if constexpr (std::is_same_v<T, SyntaxGateDefinition>) {
             if (!global) {
               return fail(statement.location,
@@ -4703,6 +4711,7 @@ private:
             } else if constexpr (std::is_same_v<T, SyntaxGateCall> ||
                                  std::is_same_v<T, SyntaxMeasurement> ||
                                  std::is_same_v<T, SyntaxReset> ||
+                                 std::is_same_v<T, SyntaxDelay> ||
                                  std::is_same_v<T, SyntaxBarrier> ||
                                  std::is_same_v<T, SyntaxQubitDeclaration>) {
               return fail(
@@ -5078,10 +5087,8 @@ private:
                                   "' is already declared");
       }
     }
-    customGates[declaration.identifier] = {
-        .parameterCount = declaration.parameters.size(),
-        .qubitCount = declaration.qubits.size(),
-    };
+    customGates[declaration.identifier] =
+        static_cast<GateId>(program.gates.size());
     GateDefinition definition{
         .opaque = declaration.opaque,
         .name = declaration.identifier.str(),
@@ -5263,26 +5270,9 @@ private:
 
       if (!provenRegisterQubits.empty()) {
         size_t affineComparisons = 0;
-        llvm::DenseMap<RegisterId, SmallVector<const QubitReference*>>
-            registerQubits;
-        for (const auto& qubit : qubits) {
-          if (qubit.kind == QubitReferenceKind::Register) {
-            registerQubits[qubit.symbol].push_back(&qubit);
-          }
-        }
-        for (const auto& qubit : qubits) {
-          if (!qubit.provenIndex) {
-            continue;
-          }
-          for (const auto* other : registerQubits[qubit.symbol]) {
-            if (other == &qubit || (other->provenIndex && other < &qubit)) {
-              continue;
-            }
-            if (!proveDistinct(*other, qubit, affineComparisons)) {
-              return fail(location, "cannot prove that barrier operands "
-                                    "reference distinct qubits");
-            }
-          }
+        if (!affineOperandsAreDistinct(qubits, affineComparisons)) {
+          return fail(location, "cannot prove that barrier operands "
+                                "reference distinct qubits");
         }
       }
     }
@@ -5387,6 +5377,10 @@ private:
           afterThenInitialized[scalar] && afterElseInitialized[scalar];
       scalarGenerations[scalar] =
           std::max(afterThenGenerations[scalar], afterElseGenerations[scalar]);
+      if (afterThenGenerations[scalar] == beforeGenerations[scalar] &&
+          afterElseGenerations[scalar] == beforeGenerations[scalar]) {
+        continue;
+      }
       if (afterThenAffineScalarValues[scalar] &&
           afterElseAffineScalarValues[scalar] &&
           sameAffineValue(*afterThenAffineScalarValues[scalar],
@@ -6142,65 +6136,29 @@ private:
       }
       break;
     }
-    case Expr::Kind::Slice:
-    case Expr::Kind::Int:
-    case Expr::Kind::Float:
-    case Expr::Kind::Bool:
-    case Expr::Kind::FloatCast:
-    case Expr::Kind::IntCast:
-    case Expr::Kind::UintCast:
-    case Expr::Kind::AngleCast:
-    case Expr::Kind::Neg:
-    case Expr::Kind::BitNot:
-    case Expr::Kind::Add:
-    case Expr::Kind::Sub:
-    case Expr::Kind::Mul:
-    case Expr::Kind::Div:
-    case Expr::Kind::ArcCos:
-    case Expr::Kind::ArcSin:
-    case Expr::Kind::ArcTan:
-    case Expr::Kind::Ceiling:
-    case Expr::Kind::Cos:
-    case Expr::Kind::Exp:
-    case Expr::Kind::Floor:
-    case Expr::Kind::Log:
-    case Expr::Kind::Mod:
-    case Expr::Kind::BuiltinMod:
-    case Expr::Kind::Pow:
-    case Expr::Kind::BuiltinPow:
-    case Expr::Kind::BitAnd:
-    case Expr::Kind::BitOr:
-    case Expr::Kind::BitXor:
-    case Expr::Kind::ShiftLeft:
-    case Expr::Kind::ShiftRight:
-    case Expr::Kind::PopCount:
-    case Expr::Kind::RotateLeft:
-    case Expr::Kind::RotateRight:
-    case Expr::Kind::Sin:
-    case Expr::Kind::Sqrt:
-    case Expr::Kind::Tan:
+    default:
       return fail(condition.location, "condition must have bool type");
     }
     return addCondition(std::move(typed));
   }
 
-  [[nodiscard]] FailureOr<std::vector<GateApplication>>
-  analyzeGateApplication(const SyntaxGateCall& call) {
-    std::string callee = call.identifier.str();
+  [[nodiscard]] LogicalResult
+  analyzeGateApplication(const SyntaxGateCall& call,
+                         std::vector<StatementId>& destination) {
+    auto callee = call.identifier;
     const GateCatalogEntry* standard = lookupGate(callee);
     auto custom = customGates.find(callee);
     uint64_t compatibilityControls = 0;
     if (standard == nullptr && custom == customGates.end() &&
         program.openQASM2) {
       auto stripped = callee;
-      while (!stripped.empty() && stripped.front() == 'c') {
-        stripped.erase(stripped.begin());
+      while (stripped.consume_front("c")) {
         ++compatibilityControls;
       }
       standard = lookupGate(stripped);
       custom = customGates.find(stripped);
       if (standard != nullptr || custom != customGates.end()) {
-        callee = std::move(stripped);
+        callee = stripped;
       }
     }
     if (standard != nullptr && !isGateAvailable(*standard)) {
@@ -6220,13 +6178,10 @@ private:
                                      call.identifier + "'.");
     }
 
-    const auto signature =
-        standard != nullptr
-            ? GateSignature{.parameterCount = standard->parameterCount,
-                            .qubitCount = standard->qubitCount(),
-                            .variadicControls = standard->variadicControls,}
-            : custom->second;
-    if (signature.parameterCount != call.parameters.size()) {
+    const auto parameterCount =
+        standard != nullptr ? standard->parameterCount
+                            : program.gates[custom->second].parameterCount;
+    if (parameterCount != call.parameters.size()) {
       return fail(call.location, "Invalid number of parameters for gate '" +
                                      call.identifier + "'.");
     }
@@ -6325,14 +6280,18 @@ private:
     }
 
     const auto baseOperandCount = call.operands.size() - addedControls;
-    if (signature.variadicControls ? baseOperandCount < signature.qubitCount
-                                   : baseOperandCount != signature.qubitCount) {
+    const auto qubitCount = standard != nullptr
+                                ? standard->qubitCount()
+                                : program.gates[custom->second].qubitCount;
+    const bool variadic = standard != nullptr && standard->variadicControls;
+    if (variadic ? baseOperandCount < qubitCount
+                 : baseOperandCount != qubitCount) {
       return fail(call.location, "Invalid number of qubit operands for gate '" +
                                      call.identifier + "'.");
     }
 
     size_t emittedOperandCount = call.operands.size();
-    if (standard != nullptr && standard->variadicControls) {
+    if (variadic) {
       size_t activeBaseOperands = baseOperandCount;
       if (standard->name == "mcx_vchain") {
         if (baseOperandCount < 5) {
@@ -6356,7 +6315,8 @@ private:
               .value = static_cast<int64_t>(intrinsicControls),
           }),
       });
-      callee = canonicalGateName(standard->gate).str();
+      standard = lookupGate(canonicalGateName(standard->gate));
+      assert(standard && "variadic gate requires a catalog primitive");
       emittedOperandCount = addedControls + activeBaseOperands;
     }
 
@@ -6379,55 +6339,78 @@ private:
     }
 
     const auto broadcastWidth = registerWidth.value_or(1);
-    std::vector<GateApplication> applications;
-    applications.reserve(broadcastWidth);
+    const GateCallee resolved =
+        standard != nullptr ? GateCallee{standard} : GateCallee{custom->second};
     size_t affineComparisons = 0;
     for (size_t index = 0; index < broadcastWidth; ++index) {
       GateApplication application{
-          .callee = callee,
+          .callee = resolved,
           .parameters = parameters,
           .qubits = {},
           .modifiers = modifiers,
       };
+      application.qubits.reserve(emittedOperandCount);
       for (const auto& selection :
            ArrayRef(selections).take_front(emittedOperandCount)) {
         application.qubits.push_back(
             selection[selection.size() == 1 ? 0 : index]);
       }
-      llvm::DenseSet<std::tuple<QubitReferenceKind, uint32_t, uint64_t>>
-          staticQubits;
-      llvm::DenseMap<RegisterId, SmallVector<const QubitReference*>>
-          registerQubits;
-      for (const auto& qubit : application.qubits) {
-        if (!qubit.provenIndex &&
-            !staticQubits.insert({qubit.kind, qubit.symbol, qubit.index})
-                 .second) {
-          return fail(
-              call.location,
-              "cannot prove that gate operands reference distinct qubits");
-        }
-        if (qubit.kind == QubitReferenceKind::Register) {
-          registerQubits[qubit.symbol].push_back(&qubit);
-        }
+      if (!gateOperandsAreDistinct(application.qubits, affineComparisons)) {
+        return fail(
+            call.location,
+            "cannot prove that gate operands reference distinct qubits");
       }
-      for (const auto& qubit : application.qubits) {
-        if (!qubit.provenIndex) {
+      MQT_OQ3_TRY_ASSIGN(id,
+                         addStatement(call.location, std::move(application)));
+      destination.push_back(id);
+    }
+    return success();
+  }
+
+  [[nodiscard]] bool gateOperandsAreDistinct(ArrayRef<QubitReference> qubits,
+                                             size_t& affineComparisons) const {
+    if (qubits.size() < 2) {
+      return true;
+    }
+    if (qubits.size() == 2) {
+      return proveDistinct(qubits.front(), qubits.back(), affineComparisons);
+    }
+    llvm::DenseSet<std::tuple<QubitReferenceKind, uint32_t, uint64_t>> seen;
+    bool hasAffineOperand = false;
+    for (const auto& qubit : qubits) {
+      if (qubit.provenIndex) {
+        hasAffineOperand = true;
+      } else if (!seen.insert({qubit.kind, qubit.symbol, qubit.index}).second) {
+        return false;
+      }
+    }
+    return !hasAffineOperand ||
+           affineOperandsAreDistinct(qubits, affineComparisons);
+  }
+
+  [[nodiscard]] bool
+  affineOperandsAreDistinct(ArrayRef<QubitReference> qubits,
+                            size_t& affineComparisons) const {
+    llvm::DenseMap<RegisterId, SmallVector<const QubitReference*>> byRegister;
+    for (const auto& qubit : qubits) {
+      if (qubit.kind == QubitReferenceKind::Register) {
+        byRegister[qubit.symbol].push_back(&qubit);
+      }
+    }
+    for (const auto& qubit : qubits) {
+      if (!qubit.provenIndex) {
+        continue;
+      }
+      for (const auto* other : byRegister[qubit.symbol]) {
+        if (other == &qubit || (other->provenIndex && other < &qubit)) {
           continue;
         }
-        for (const auto* other : registerQubits[qubit.symbol]) {
-          if (other == &qubit || (other->provenIndex && other < &qubit)) {
-            continue;
-          }
-          if (!proveDistinct(*other, qubit, affineComparisons)) {
-            return fail(
-                call.location,
-                "cannot prove that gate operands reference distinct qubits");
-          }
+        if (!proveDistinct(*other, qubit, affineComparisons)) {
+          return false;
         }
       }
-      applications.push_back(std::move(application));
     }
-    return applications;
+    return true;
   }
 
   [[nodiscard]] FailureOr<std::vector<QubitReference>>

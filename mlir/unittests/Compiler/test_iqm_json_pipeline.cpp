@@ -93,6 +93,33 @@ TEST(IQMJSONPipelineTest, CompilesInputFormatsForAnExplicitTarget) {
   }
 }
 
+TEST(IQMJSONPipelineTest, DiscardsPhaseForTheRequestedIQMOutput) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      {llvm::cantFail(CompilerTarget::Site::create(0, "q0"))},
+      CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("r", 1, 2)),
+          llvm::cantFail(Capability::create("measure", 1, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  const TargetEnvironment environment(
+      target, llvm::cantFail(PayloadSpecification::forProgramFormat(
+                  ProgramFormat::OpenQASM3)));
+  auto output =
+      runDefaultPipeline(OpenQASMProgram("OPENQASM 3; qubit q; bit b; "
+                                         "gphase(0.25); r(0.2, 0.1) q; "
+                                         "b = measure q;"),
+                         ProgramFormat::IQMJSON, environment);
+  ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
+  const auto circuit = llvm::cantFail(
+      llvm::json::parse(std::get<IQMJSONProgram>(*output).source()));
+  const auto& instructions = *circuit.getAsObject()->getArray("instructions");
+  ASSERT_EQ(instructions.size(), 2U);
+  EXPECT_EQ(instructions.front().getAsObject()->getString("name"), "prx");
+  EXPECT_EQ(instructions.back().getAsObject()->getString("name"), "measure");
+}
+
 TEST(IQMJSONPipelineTest, PreservesReversedStoresToDistinctOutputRegisters) {
   auto context = createCompilerContext();
   qc::QCProgramBuilder builder(context.get());

@@ -14,6 +14,7 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
@@ -47,11 +48,17 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/DialectConversion.h"
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/Error.h"
+#include "llvm/Support/JSON.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <utility>
 
 namespace mlir {
@@ -60,6 +67,105 @@ using namespace qco;
 
 #define GEN_PASS_DEF_JEFFTOQCO
 #include "mqt/Conversion/JeffToQCO/JeffToQCO.h.inc"
+
+/// Layout indices are exact nonnegative i64 integers in both representations.
+static std::optional<int64_t> layoutIndex(const llvm::json::Value& value) {
+  auto index = value.getAsUINT64();
+  if (!index || !std::in_range<int64_t>(*index)) {
+    return std::nullopt;
+  }
+  return static_cast<int64_t>(*index);
+}
+
+static FailureOr<DictionaryAttr> decodeLayout(ModuleOp moduleOp,
+                                              StringRef text) {
+  auto parsed = llvm::json::parse(text);
+  if (!parsed) {
+    return moduleOp.emitError()
+           << "invalid mqt.layout JSON: " << llvm::toString(parsed.takeError());
+  }
+  const auto* object = parsed->getAsObject();
+  if (object == nullptr) {
+    return moduleOp.emitError("mqt.layout requires a JSON object");
+  }
+  Builder builder(moduleOp.getContext());
+  NamedAttrList fields;
+  for (const auto& [key, value] : *object) {
+    if (key == "input_count") {
+      auto count = layoutIndex(value);
+      if (!count) {
+        return moduleOp.emitError(
+            "mqt.layout input_count requires a nonnegative i64");
+      }
+      fields.set(key, builder.getI64IntegerAttr(*count));
+      continue;
+    }
+    const auto* array = value.getAsArray();
+    if (array == nullptr ||
+        (key != "initial" && key != "routing" && key != "sites")) {
+      return moduleOp.emitError()
+             << "invalid mqt.layout field: " << StringRef(key);
+    }
+    SmallVector<int64_t> indices;
+    for (const auto& element : *array) {
+      auto index = layoutIndex(element);
+      if (!index) {
+        return moduleOp.emitError() << "mqt.layout " << StringRef(key)
+                                    << " requires nonnegative i64 entries";
+      }
+      indices.push_back(*index);
+    }
+    fields.set(key, builder.getDenseI64ArrayAttr(indices));
+  }
+  auto attr = fields.getDictionary(moduleOp.getContext());
+  if (failed(mqt::QubitLayout::fromAttr(
+          attr, [&] { return moduleOp.emitError(); }))) {
+    return failure();
+  }
+  return attr;
+}
+
+/// Consume layout metadata so a later exchange cannot restore an obsolete
+/// layout.
+static LogicalResult deserializeLayout(ModuleOp moduleOp, bool discardLayout) {
+  auto metadata = jeff::getMetadata(moduleOp.getOperation());
+  if (failed(metadata)) {
+    return failure();
+  }
+  if (!*metadata) {
+    return success();
+  }
+  DictionaryAttr layout;
+  SmallVector<Attribute> other;
+  for (auto entry : *metadata) {
+    auto fields = cast<DictionaryAttr>(entry);
+    if (fields.getAs<StringAttr>("name").getValue() != mqt::kLayoutAttr) {
+      other.push_back(entry);
+      continue;
+    }
+    if (layout) {
+      return moduleOp.emitError("duplicate mqt.layout metadata");
+    }
+    auto text = jeff::deserializeTextMetadata(
+        moduleOp.getLoc(), fields.getAs<DenseI8ArrayAttr>("value"));
+    if (failed(text)) {
+      return failure();
+    }
+    auto decoded = decodeLayout(moduleOp, text->getValue());
+    if (failed(decoded)) {
+      return failure();
+    }
+    layout = *decoded;
+  }
+  if (layout) {
+    if (!discardLayout) {
+      moduleOp->setAttr(mqt::kLayoutAttr, layout);
+    }
+    return jeff::setMetadata(moduleOp.getOperation(),
+                             ArrayAttr::get(moduleOp.getContext(), other));
+  }
+  return success();
+}
 
 /// Restore input names from jeff text metadata.
 static LogicalResult deserializeInputNames(func::FuncOp function) {
@@ -83,6 +189,46 @@ static LogicalResult deserializeInputNames(func::FuncOp function) {
         return failure();
       }
       function.setArgAttr(argument.getArgNumber(), key, *name);
+    }
+  }
+  return success();
+}
+
+/// Record the site claimed by a tagged allocation before converting any uses.
+static LogicalResult
+readStaticSite(jeff::QubitAllocOp op, Block& entryBlock,
+               DenseSet<int64_t>& claimedSites,
+               DenseMap<Operation*, int64_t>& staticSites) {
+  auto metadata = jeff::getMetadata(op.getOperation());
+  if (failed(metadata)) {
+    return failure();
+  }
+  if (!*metadata) {
+    return success();
+  }
+  for (auto entry : *metadata) {
+    auto fields = cast<DictionaryAttr>(entry);
+    if (fields.getAs<StringAttr>("name").getValue() != "mqt.static_site") {
+      continue;
+    }
+    if (op->getBlock() != &entryBlock) {
+      return op.emitError(
+          "static sites require an allocation in the program entry block");
+    }
+    auto text = jeff::deserializeTextMetadata(
+        op.getLoc(), fields.getAs<DenseI8ArrayAttr>("value"));
+    if (failed(text)) {
+      return failure();
+    }
+    int64_t id = 0;
+    if (text->getValue().getAsInteger(10, id) || id < 0) {
+      return op.emitError("mqt.static_site requires a nonnegative decimal i64");
+    }
+    if (!staticSites.try_emplace(op, id).second) {
+      return op.emitError("multiple mqt.static_site entries on one allocation");
+    }
+    if (!claimedSites.insert(id).second) {
+      return op.emitError() << "duplicate static site " << id;
     }
   }
   return success();
@@ -730,14 +876,21 @@ struct ConvertJeffQuregFreeZeroOpToQCO final
   }
 };
 
-/// Converts jeff.qubit_alloc to qco.alloc
+/// Restore tagged physical sites and lower ordinary qubit allocations.
 struct ConvertJeffQubitAllocOpToQCO final
     : OpConversionPattern<jeff::QubitAllocOp> {
-  using OpConversionPattern::OpConversionPattern;
+  ConvertJeffQubitAllocOpToQCO(TypeConverter& converter, MLIRContext* ctx,
+                               const DenseMap<Operation*, int64_t>& sites)
+      : OpConversionPattern(converter, ctx), sites_(sites) {}
+  const DenseMap<Operation*, int64_t>& sites_;
 
   LogicalResult
   matchAndRewrite(jeff::QubitAllocOp op, OpAdaptor /*adaptor*/,
                   ConversionPatternRewriter& rewriter) const override {
+    if (auto site = sites_.find(op); site != sites_.end()) {
+      rewriter.replaceOpWithNewOp<StaticOp>(op, site->second);
+      return success();
+    }
     rewriter.replaceOpWithNewOp<AllocOp>(op);
     return success();
   }
@@ -911,14 +1064,6 @@ struct ConvertJeffCustomOpToQCO final : OpConversionPattern<jeff::CustomOp> {
     auto params = op.getParams();
     auto name = op.getName();
 
-    if (name == "sx") {
-      if (targets.size() != 1 || !params.empty()) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom sx expects exactly one target and no parameters");
-      }
-      return createGateFromJeffArity<SXOp, jeff::CustomOp, 1, 0>(
-          op, rewriter, controls, targets, params);
-    }
     if (name == "barrier") {
       if (!params.empty()) {
         return rewriter.notifyMatchFailure(
@@ -927,61 +1072,26 @@ struct ConvertJeffCustomOpToQCO final : OpConversionPattern<jeff::CustomOp> {
       createBarrierOp(op, adaptor, rewriter);
       return success();
     }
-    if (name == "r") {
-      if (targets.size() != 1 || params.size() != 2) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom r expects one target and two parameters");
-      }
-      return createGateFromJeffArity<ROp, jeff::CustomOp, 1, 2>(
-          op, rewriter, controls, targets, params);
-    }
-    if (name == "iswap") {
-      if (targets.size() != 2 || !params.empty()) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom iswap expects two targets and no parameters");
-      }
-      return createGateFromJeffArity<iSWAPOp, jeff::CustomOp, 2, 0>(
-          op, rewriter, controls, targets, params);
-    }
-    if (name == "dcx") {
-      if (targets.size() != 2 || !params.empty()) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom dcx expects two targets and no parameters");
-      }
-      return createGateFromJeffArity<DCXOp, jeff::CustomOp, 2, 0>(
-          op, rewriter, controls, targets, params);
-    }
-    if (name == "ecr") {
-      if (targets.size() != 2 || !params.empty()) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom ecr expects two targets and no parameters");
-      }
-      return createGateFromJeffArity<ECROp, jeff::CustomOp, 2, 0>(
-          op, rewriter, controls, targets, params);
-    }
-    if (name == "xx_plus_yy") {
-      if (targets.size() != 2 || params.size() != 2) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom xx_plus_yy expects two targets and two parameters");
-      }
-      return createGateFromJeffArity<XXPlusYYOp, jeff::CustomOp, 2, 2>(
-          op, rewriter, controls, targets, params);
-    }
-    if (name == "xx_minus_yy") {
-      if (targets.size() != 2 || params.size() != 2) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom xx_minus_yy expects two targets and two parameters");
-      }
-      return createGateFromJeffArity<XXMinusYYOp, jeff::CustomOp, 2, 2>(
-          op, rewriter, controls, targets, params);
-    }
-    if (name == "rccx") {
-      if (targets.size() != 3 || !params.empty()) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom rccx expects three targets and no parameters");
-      }
-      return createGateFromJeffArity<RCCXOp, jeff::CustomOp, 3, 0>(
-          op, rewriter, controls, targets, params);
+    // jeff spells the standard gates it lacks as custom operations.
+    using Converter =
+        LogicalResult (*)(jeff::CustomOp&, ConversionPatternRewriter&,
+                          ValueRange, ValueRange, ValueRange);
+    const auto convert =
+        llvm::StringSwitch<Converter>(name)
+            .Case("sx", createGateFromJeffArity<SXOp, jeff::CustomOp, 1, 0>)
+            .Case("r", createGateFromJeffArity<ROp, jeff::CustomOp, 1, 2>)
+            .Case("iswap",
+                  createGateFromJeffArity<iSWAPOp, jeff::CustomOp, 2, 0>)
+            .Case("dcx", createGateFromJeffArity<DCXOp, jeff::CustomOp, 2, 0>)
+            .Case("ecr", createGateFromJeffArity<ECROp, jeff::CustomOp, 2, 0>)
+            .Case("xx_plus_yy",
+                  createGateFromJeffArity<XXPlusYYOp, jeff::CustomOp, 2, 2>)
+            .Case("xx_minus_yy",
+                  createGateFromJeffArity<XXMinusYYOp, jeff::CustomOp, 2, 2>)
+            .Case("rccx", createGateFromJeffArity<RCCXOp, jeff::CustomOp, 3, 0>)
+            .Default(nullptr);
+    if (convert != nullptr) {
+      return convert(op, rewriter, controls, targets, params);
     }
     return rewriter.notifyMatchFailure(op,
                                        "Unsupported custom operation: " + name);
@@ -1400,7 +1510,19 @@ protected:
         });
     JeffToQCOTypeConverter typeConverter(context, preserveArrayValues);
     DenseSet<Operation*> sharedArrayUpdates;
+    DenseSet<int64_t> claimedSites;
+    DenseMap<Operation*, int64_t> staticSites;
+    size_t quantumAllocations = 0;
     const auto unsupportedInputs = moduleOp.walk([&](Operation* operation) {
+      if (auto alloc = dyn_cast<jeff::QubitAllocOp>(operation)) {
+        if (failed(readStaticSite(alloc, entryPoint->getBody().front(),
+                                  claimedSites, staticSites))) {
+          return WalkResult::interrupt();
+        }
+        ++quantumAllocations;
+      } else if (isa<jeff::QuregAllocOp>(operation)) {
+        ++quantumAllocations;
+      }
       if (auto constant = dyn_cast<jeff::IntArrayConst1Op>(operation);
           constant && getCBitType(constant.getType()) &&
           std::cmp_not_equal(constant.getInArray().size(),
@@ -1481,6 +1603,11 @@ protected:
       signalPassFailure();
       return;
     }
+    if (!staticSites.empty() && staticSites.size() != quantumAllocations) {
+      moduleOp.emitError("cannot mix static and dynamic qubit allocations");
+      signalPassFailure();
+      return;
+    }
     ConversionTarget target(*context);
     RewritePatternSet patterns(context);
 
@@ -1550,13 +1677,14 @@ protected:
                  ConvertJeffArrayLength<jeff::IntArrayLengthOp>,
                  ConvertJeffArrayLength<jeff::FloatArrayLengthOp>>(
         typeConverter, context, PatternBenefit(2));
+    patterns.add<ConvertJeffQubitAllocOpToQCO>(typeConverter, context,
+                                               staticSites);
     patterns.add<
         ConvertJeffQuregAllocOpToQCO, ConvertJeffQuregExtractIndexOpToQCO,
         ConvertJeffQuregInsertIndexOpToQCO, ConvertJeffQuregFreeZeroOpToQCO,
-        ConvertJeffQubitAllocOpToQCO, ConvertJeffQubitFreeOpToQCO,
-        ConvertJeffQubitFreeZeroOpToQCO, ConvertJeffQubitMeasureOpToQCO,
-        ConvertJeffQubitMeasureNDOpToQCO, ConvertJeffQubitResetOpToQCO,
-        ConvertJeffGPhaseOpToQCO,
+        ConvertJeffQubitFreeOpToQCO, ConvertJeffQubitFreeZeroOpToQCO,
+        ConvertJeffQubitMeasureOpToQCO, ConvertJeffQubitMeasureNDOpToQCO,
+        ConvertJeffQubitResetOpToQCO, ConvertJeffGPhaseOpToQCO,
         ConvertJeffOneTargetZeroParameterToQCO<jeff::IOp, IdOp>,
         ConvertJeffOneTargetZeroParameterToQCO<jeff::XOp, XOp>,
         ConvertJeffOneTargetZeroParameterToQCO<jeff::YOp, YOp>,
@@ -1580,6 +1708,10 @@ protected:
       return;
     }
 
+    if (failed(deserializeLayout(moduleOp, discardLayout))) {
+      signalPassFailure();
+      return;
+    }
     moduleOp->removeAttr("jeff.entrypoint");
     moduleOp->removeAttr("jeff.strings");
     moduleOp->removeAttr("jeff.tool");

@@ -10,13 +10,42 @@
 
 #include "mqt/Target/OpenQASM/GateCatalog.h"
 
+#include "mqt/Compiler/NativeGates.h"
+#include "mqt/Dialect/QC/Translation/StandardGate.h"
+
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <array>
+#include <cassert>
+#include <cstddef>
 
 namespace mlir::openqasm::frontend {
+
+// Native aliases such as `gpi` take only the parameters they leave open.
+static size_t catalogParameterCount(const llvm::StringRef name,
+                                    const qc::StandardGate gate) {
+  const auto& descriptor = qc::getStandardGateDescriptor(gate);
+  const auto alias = nativeGateAlias(name);
+  assert((!alias || alias->canonicalName == descriptor.operationSymbol) &&
+         "native alias entry must name its standard gate");
+  return alias ? alias->numNativeParameters() : descriptor.parameterCount;
+}
+
+GateCatalogEntry::GateCatalogEntry(const llvm::StringRef name,
+                                   const qc::StandardGate gate,
+                                   const size_t controlCount,
+                                   const GateAvailability availability,
+                                   const bool variadicControls,
+                                   const bool inverse) noexcept
+    : name(name), gate(gate), parameterCount(catalogParameterCount(name, gate)),
+      controlCount(controlCount +
+                   qc::getStandardGateDescriptor(gate).controlCount),
+      targetCount(qc::getStandardGateDescriptor(gate).targetCount),
+      availability(availability), variadicControls(variadicControls),
+      inverse(inverse) {}
+
 namespace {
 
 using Availability = GateAvailability;
@@ -62,9 +91,9 @@ const std::array CATALOG{
     GateCatalogEntry{"phase", qc::StandardGate::P, 0, STD},
     GateCatalogEntry{"cphase", qc::StandardGate::P, 1, STD},
     GateCatalogEntry{"u2", qc::StandardGate::U2, 0, BOTH},
-    GateCatalogEntry{"u3", qc::StandardGate::U3, 0, BOTH},
-    GateCatalogEntry{"u", qc::StandardGate::U3, 0, COMPAT},
-    GateCatalogEntry{"cu3", qc::StandardGate::U3, 1, QE_LIB1},
+    GateCatalogEntry{"u3", qc::StandardGate::U, 0, BOTH},
+    GateCatalogEntry{"u", qc::StandardGate::U, 0, COMPAT},
+    GateCatalogEntry{"cu3", qc::StandardGate::U, 1, QE_LIB1},
     GateCatalogEntry{"CX", qc::StandardGate::X, 1, STD},
     GateCatalogEntry{"cnot", qc::StandardGate::X, 1, COMPAT},
     GateCatalogEntry{"c3x", qc::StandardGate::X, 3, COMPAT},
@@ -75,8 +104,8 @@ const std::array CATALOG{
     GateCatalogEntry{"prx", qc::StandardGate::R, 0, COMPAT},
     GateCatalogEntry{"cr", qc::StandardGate::R, 1, COMPAT},
     GateCatalogEntry{"fredkin", qc::StandardGate::SWAP, 1, COMPAT},
-    GateCatalogEntry{"iswap", qc::StandardGate::ISWAP, 0, COMPAT},
-    GateCatalogEntry{"iswapdg", qc::StandardGate::ISWAP, 0, COMPAT, false,
+    GateCatalogEntry{"iswap", qc::StandardGate::iSWAP, 0, COMPAT},
+    GateCatalogEntry{"iswapdg", qc::StandardGate::iSWAP, 0, COMPAT, false,
                      true},
     GateCatalogEntry{"dcx", qc::StandardGate::DCX, 0, COMPAT},
     GateCatalogEntry{"ecr", qc::StandardGate::ECR, 0, COMPAT},
@@ -87,8 +116,9 @@ const std::array CATALOG{
     GateCatalogEntry{"rzz", qc::StandardGate::RZZ, 0, COMPAT},
     GateCatalogEntry{"xx_plus_yy", qc::StandardGate::XXPlusYY, 0, COMPAT},
     GateCatalogEntry{"xx_minus_yy", qc::StandardGate::XXMinusYY, 0, COMPAT},
-    GateCatalogEntry{"gpi", qc::StandardGate::GPI, 0, COMPAT},
-    GateCatalogEntry{"gpi2", qc::StandardGate::GPI2, 0, COMPAT},
+    GateCatalogEntry{"gpi", qc::StandardGate::R, 0, COMPAT},
+    GateCatalogEntry{"gpi2", qc::StandardGate::R, 0, COMPAT},
+    GateCatalogEntry{"sqrt_iswap", qc::StandardGate::XXPlusYY, 0, COMPAT},
     GateCatalogEntry{"zz", qc::StandardGate::RZZ, 0, COMPAT},
     GateCatalogEntry{"mcx", qc::StandardGate::X, 1, COMPAT, true},
     GateCatalogEntry{"mcx_gray", qc::StandardGate::X, 1, COMPAT, true},
@@ -113,7 +143,7 @@ const GateCatalogEntry* lookupGate(const llvm::StringRef name) {
 }
 
 llvm::StringRef canonicalGateName(const qc::StandardGate gate) {
-  return gate == qc::StandardGate::U3
+  return gate == qc::StandardGate::U
              ? "u3"
              : qc::getStandardGateDescriptor(gate).operationSymbol;
 }

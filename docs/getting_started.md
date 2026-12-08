@@ -35,8 +35,7 @@ destination and creates a device job in one call. Use
 {py:func}`~mqt.core.mlir.compile_program` separately when reusing a native
 {py:class}`~mqt.core.mlir.CompiledProgram` for multiple jobs. `job.wait()` waits
 for completion and reports execution failure. Both Adaptive QIR and OpenQASM 3
-execute the same circuit; `custom1=17` selects DDSIM's random seed. Custom job
-properties are device-specific.
+execute the same circuit with a sampling seed of 17.
 
 The driver first checks for even numbers, primes, and perfect powers. These need
 no quantum execution and use zero attempts. Otherwise it tries base 2, then

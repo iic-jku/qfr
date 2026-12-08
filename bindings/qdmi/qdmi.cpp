@@ -33,8 +33,9 @@
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
 
-#include <array>
+#include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -48,7 +49,7 @@ namespace mqt {
 using bindings::bindResult;
 using bindings::invoke;
 using bindings::PythonCustomJobParameter;
-using bindings::toCustomJobParameter;
+using bindings::toJobParameters;
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -113,8 +114,10 @@ qdmi::SessionConfig makeDriverSessionConfig(
     const std::optional<std::string>& authUrl,
     const std::optional<std::string>& username,
     const std::optional<std::string>& password,
+    const std::optional<std::string>& projectId,
     const std::optional<std::string>& deviceConfig,
     const std::optional<std::filesystem::path>& deviceConfigFile,
+    std::optional<uint64_t> requestTimeoutMs,
     const std::optional<std::string>& custom1,
     const std::optional<std::string>& custom2,
     const std::optional<std::string>& custom3,
@@ -134,6 +137,9 @@ qdmi::SessionConfig makeDriverSessionConfig(
       session[key] = *value;
     }
   };
+  if (requestTimeoutMs) {
+    session["request-timeout-ms"] = *requestTimeoutMs;
+  }
   setString("base-url", baseUrl);
   setString("token", token);
   if (authFile) {
@@ -146,6 +152,7 @@ qdmi::SessionConfig makeDriverSessionConfig(
   setString("auth-url", authUrl);
   setString("username", username);
   setString("password", password);
+  setString("project-id", projectId);
   setString("custom1", custom1);
   setString("custom2", custom2);
   setString("custom3", custom3);
@@ -200,6 +207,27 @@ template <typename Query>
   }
   throw nb::type_error(
       "value_type must be exactly str, bool, int, float, or bytes");
+}
+
+/// Read a job result or program into a new, uninitialized bytes object.
+///
+/// Both device calls run without the GIL.
+template <class Size, class Read>
+[[nodiscard]] nb::bytes readBytes(const Size& size, const Read& read) {
+  const auto count = [&] {
+    const nb::gil_scoped_release release;
+    return bindings::unwrap(size());
+  }();
+  // A bytes object created from null is uninitialized.
+  nb::bytes bytes(nullptr, count);
+  // The object is not shared yet, so its buffer may still be written.
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+  auto* const data = static_cast<std::byte*>(const_cast<void*>(bytes.data()));
+  {
+    const nb::gil_scoped_release release;
+    bindings::unwrap(read(std::span(data, count)));
+  }
+  return bytes;
 }
 
 } // namespace
@@ -287,6 +315,18 @@ void registerQDMI(nb::module_& qdmiModule) {
       "Open a client-visible device by stable ID in a fresh session.");
 
   qdmiModule.def(
+      "open_ddsim_device", bindResult(&qdmi::openDDSIMDevice),
+      "num_qubits"_a = std::nullopt, nb::call_guard<nb::gil_scoped_release>(),
+      R"pb(Open an independent DDSIM session through the builtin QDMI driver.
+
+Args:
+    num_qubits: Maximum number of qubits, from 1 to 65,535. None uses the
+        configured device width.
+
+Returns:
+    The opened DDSIM device.)pb");
+
+  qdmiModule.def(
       "device_ids",
       [] {
         return invoke([]() -> llvm::Expected<std::vector<std::string>> {
@@ -333,12 +373,8 @@ Returns:
   job.def(
       "get_dense_statevector",
       [](const qdmi::Job& self, size_t programIndex) {
-        auto values = [&] {
-          const nb::gil_scoped_release release;
-          return bindings::invoke(&qdmi::Job::getDenseStateVector, self,
-                                  programIndex);
-        }();
-        return bindings::ownedArray(std::move(values));
+        return bindings::readResultArray<std::complex<double>>(
+            self, QDMI_JOB_RESULT_STATEVECTOR_DENSE, programIndex);
       },
       "program_index"_a = 0,
       "Return a one-dimensional complex128 NumPy array owning the retrieved "
@@ -347,12 +383,8 @@ Returns:
   job.def(
       "get_dense_probabilities",
       [](const qdmi::Job& self, size_t programIndex) {
-        auto values = [&] {
-          const nb::gil_scoped_release release;
-          return bindings::invoke(&qdmi::Job::getDenseProbabilities, self,
-                                  programIndex);
-        }();
-        return bindings::ownedArray(std::move(values));
+        return bindings::readResultArray<double>(
+            self, QDMI_JOB_RESULT_PROBABILITIES_DENSE, programIndex);
       },
       "program_index"_a = 0,
       "Return a one-dimensional float64 NumPy array owning the retrieved "
@@ -436,12 +468,10 @@ when the custom slot is unsupported.)pb");
         if (!valueType.is(nb::builtins()["bytes"])) {
           throw nb::type_error("value_type must be bytes");
         }
-        const auto program = [&] {
-          const nb::gil_scoped_release release;
-          return invoke([&] { return self.getProgramBytes(programIndex); });
-        }();
-        return nb::bytes(reinterpret_cast<const char*>(program.data()),
-                         program.size());
+        return readBytes([&] { return self.getProgramSize(programIndex); },
+                         [&](const std::span<std::byte> buffer) {
+                           return self.readProgram(buffer, programIndex);
+                         });
       },
       "value_type"_a, "program_index"_a = 0,
       nb::sig("def get_program(self, value_type: type[bytes], "
@@ -457,17 +487,18 @@ when the custom slot is unsupported.)pb");
   job.def(
       "get_results",
       [](const qdmi::Job& self, const int result, const size_t programIndex) {
-        const auto value = [&] {
-          const nb::gil_scoped_release release;
-          return invoke([&] {
-            return self.getResults(static_cast<QDMI_Job_Result>(result),
-                                   programIndex);
-          });
-        }();
-        return nb::bytes(value.data(), value.size());
+        const auto kind = static_cast<QDMI_Job_Result>(result);
+        return readBytes([&] { return self.getResultSize(kind, programIndex); },
+                         [&](const std::span<std::byte> buffer) {
+                           return self.readResult(kind, buffer, programIndex);
+                         });
       },
       "result"_a, "program_index"_a = 0,
       "Returns an indexed result as exact bytes.");
+
+  job.def_prop_ro("seed", bindResult(&qdmi::Job::getSeed),
+                  nb::call_guard<nb::gil_scoped_release>(),
+                  "The explicit base seed of the job.");
 
   job.def_prop_ro("num_shots", bindResult(&qdmi::Job::getNumShots),
                   nb::call_guard<nb::gil_scoped_release>(),
@@ -592,6 +623,11 @@ Returns:
              nb::call_guard<nb::gil_scoped_release>(),
              "Returns the list of operations supported by the device.");
 
+  device.def("is_fully_connected", bindResult(&qdmi::Device::isFullyConnected),
+             nb::call_guard<nb::gil_scoped_release>(),
+             "Returns whether every ordered pair of distinct regular sites is "
+             "coupled, or None if unavailable.");
+
   device.def("coupling_map", bindResult(&qdmi::Device::getCouplingMap),
              nb::call_guard<nb::gil_scoped_release>(),
              "Returns the coupling map of the device as a list of site pairs.");
@@ -626,6 +662,10 @@ Returns:
              bindResult(&qdmi::Device::getSupportedProgramFormats),
              nb::call_guard<nb::gil_scoped_release>(),
              "Returns the list of program formats supported by the device.");
+
+  device.def("supports_seed", bindResult(&qdmi::Device::supportsSeed),
+             nb::call_guard<nb::gil_scoped_release>(),
+             "Check whether jobs in this session accept a simulator seed.");
 
   device.def("child_devices", bindResult(&qdmi::Device::getChildDevices),
              nb::call_guard<nb::gil_scoped_release>(),
@@ -667,26 +707,23 @@ when the custom slot is unsupported.)pb");
       "submit_job",
       [](const qdmi::Device& self, const PythonProgram& program,
          QDMI_Program_Format format, std::optional<size_t> numShots,
+         std::optional<uint32_t> seed,
          const std::optional<PythonCustomJobParameter>& custom1,
          const std::optional<PythonCustomJobParameter>& custom2,
          const std::optional<PythonCustomJobParameter>& custom3,
          const std::optional<PythonCustomJobParameter>& custom4,
          const std::optional<PythonCustomJobParameter>& custom5) {
-        const auto params = std::array{
-            toCustomJobParameter(custom1), toCustomJobParameter(custom2),
-            toCustomJobParameter(custom3), toCustomJobParameter(custom4),
-            toCustomJobParameter(custom5),
-        };
+        const auto parameters = toJobParameters(
+            numShots, seed, custom1, custom2, custom3, custom4, custom5);
         return withProgramPayload(program, [&](const auto& payload) {
           const nb::gil_scoped_release release;
-          return invoke([&] {
-            return self.submitJob(payload, format, numShots, params[0],
-                                  params[1], params[2], params[3], params[4]);
-          });
+          return invoke(
+              [&] { return self.submitJob(payload, format, parameters); });
         });
       },
       "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
-      nb::kw_only(), "custom1"_a.noconvert() = nb::none(),
+      nb::kw_only(), "seed"_a = nb::none(),
+      "custom1"_a.noconvert() = nb::none(),
       "custom2"_a.noconvert() = nb::none(),
       "custom3"_a.noconvert() = nb::none(),
       "custom4"_a.noconvert() = nb::none(),
@@ -697,27 +734,23 @@ when the custom slot is unsupported.)pb");
       "try_submit_job",
       [](const qdmi::Device& self, const PythonProgram& program,
          QDMI_Program_Format format, std::optional<size_t> numShots,
+         std::optional<uint32_t> seed,
          const std::optional<PythonCustomJobParameter>& custom1,
          const std::optional<PythonCustomJobParameter>& custom2,
          const std::optional<PythonCustomJobParameter>& custom3,
          const std::optional<PythonCustomJobParameter>& custom4,
          const std::optional<PythonCustomJobParameter>& custom5) {
-        const auto params = std::array{
-            toCustomJobParameter(custom1), toCustomJobParameter(custom2),
-            toCustomJobParameter(custom3), toCustomJobParameter(custom4),
-            toCustomJobParameter(custom5),
-        };
+        const auto parameters = toJobParameters(
+            numShots, seed, custom1, custom2, custom3, custom4, custom5);
         return withProgramPayload(program, [&](const auto& payload) {
           const nb::gil_scoped_release release;
-          return invoke([&] {
-            return self.trySubmitJob(payload, format, numShots, params[0],
-                                     params[1], params[2], params[3],
-                                     params[4]);
-          });
+          return invoke(
+              [&] { return self.trySubmitJob(payload, format, parameters); });
         });
       },
       "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
-      nb::kw_only(), "custom1"_a.noconvert() = nb::none(),
+      nb::kw_only(), "seed"_a = nb::none(),
+      "custom1"_a.noconvert() = nb::none(),
       "custom2"_a.noconvert() = nb::none(),
       "custom3"_a.noconvert() = nb::none(),
       "custom4"_a.noconvert() = nb::none(),
@@ -855,6 +888,12 @@ when the custom slot is unsupported.)pb");
                 "params"_a.sig("...") = std::vector<double>{},
                 "Returns the number of parameters the operation has.");
 
+  operation.def("parameter_domain",
+                bindResult(&qdmi::Operation::getParameterDomain),
+                nb::call_guard<nb::gil_scoped_release>(),
+                "Return the operation's parameter domain. An empty list means "
+                "its numeric parameters are unrestricted.");
+
   operation.def("duration", bindResult(&qdmi::Operation::getDuration),
                 nb::call_guard<nb::gil_scoped_release>(),
                 "sites"_a.sig("...") = std::vector<qdmi::Site>{},
@@ -887,6 +926,12 @@ when the custom slot is unsupported.)pb");
                 "sites"_a.sig("...") = std::vector<qdmi::Site>{},
                 "params"_a.sig("...") = std::vector<double>{},
                 "Returns the idling fidelity of the operation.");
+
+  operation.def("is_applicable_everywhere",
+                bindResult(&qdmi::Operation::isApplicableEverywhere),
+                nb::call_guard<nb::gil_scoped_release>(),
+                "Returns whether the operation supports every ordered "
+                "placement at each supported arity, or None if unavailable.");
 
   operation.def("is_zoned", bindResult(&qdmi::Operation::isZoned),
                 nb::call_guard<nb::gil_scoped_release>(),
@@ -973,16 +1018,19 @@ The first call fixes the MQT Core QDMI driver configuration.)pb");
          const std::optional<std::string>& authUrl,
          const std::optional<std::string>& username,
          const std::optional<std::string>& password,
+         const std::optional<std::string>& projectId,
          const std::optional<std::string>& deviceConfig,
          const std::optional<std::filesystem::path>& deviceConfigFile,
+         std::optional<uint64_t> requestTimeoutMs,
          const std::optional<std::string>& custom1,
          const std::optional<std::string>& custom2,
          const std::optional<std::string>& custom3,
          const std::optional<std::string>& custom4,
          const std::optional<std::string>& custom5) {
         const auto config = makeDeviceSessionJson(
-            baseUrl, token, authFile, authUrl, username, password, deviceConfig,
-            deviceConfigFile, custom1, custom2, custom3, custom4, custom5);
+            baseUrl, token, authFile, authUrl, username, password, projectId,
+            deviceConfig, deviceConfigFile, requestTimeoutMs, custom1, custom2,
+            custom3, custom4, custom5);
         const nb::gil_scoped_release release;
         return invoke([&] {
           return qdmi::builtin_driver::openDevice(deviceId, config, driverPath);
@@ -992,7 +1040,9 @@ The first call fixes the MQT Core QDMI driver configuration.)pb");
       "base_url"_a = std::nullopt, "token"_a = std::nullopt,
       "auth_file"_a = std::nullopt, "auth_url"_a = std::nullopt,
       "username"_a = std::nullopt, "password"_a = std::nullopt,
-      "device_config"_a = std::nullopt, "device_config_file"_a = std::nullopt,
+      "project_id"_a = std::nullopt, "device_config"_a = std::nullopt,
+      "device_config_file"_a = std::nullopt,
+      "request_timeout_ms"_a.noconvert() = nb::none(),
       "custom1"_a = std::nullopt, "custom2"_a = std::nullopt,
       "custom3"_a = std::nullopt, "custom4"_a = std::nullopt,
       "custom5"_a = std::nullopt,

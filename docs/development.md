@@ -204,6 +204,14 @@ gitmoji convention:
 - Preserve legitimate human `Co-authored-by` trailers. Record AI assistance with
   `Assisted-by`, never by representing an AI system as an author.
 
+## Pull request descriptions
+
+Use the repository's PR template. Explain what changed and why, including any
+dependencies, user-facing limitations, or migration details reviewers need. Omit
+validation commands, test counts, and pass/fail summaries; CI reports these
+results. Mention tests added or changed only when they help explain behavior or
+regression coverage.
+
 ## Prose and terminology
 
 Write for someone who knows the task but has not read the implementation or
@@ -263,7 +271,8 @@ Prefer established terms from quantum computing, LLVM/MLIR, HPC, and computer
 science. Explain specialist language where readers first need it; a glossary
 link alone does not introduce a concept. Use a consistent term for each concept,
 but do not invent a compound name for an ordinary action or implementation
-detail. Preserve project names such as `jeff` and `jeff-mlir`.
+detail. Write the project name as “MQT Core” in full. Preserve the spelling of
+other project names, such as `jeff` and `jeff-mlir`.
 
 The {doc}`glossary` helps readers interpret recurring terms across guides. It is
 not an inventory of classes or a place to establish new field-wide definitions.
@@ -280,11 +289,10 @@ Explain each map's domain and direction beside its API. Review technical
 references as well as guides for unnecessary shorthand; precision does not
 require unexplained compound names.
 
-When terminology is uncertain, record the term, affected uses, source evidence,
-and proposed action in an audit for review. Lack of a source is a reason to
-investigate, not proof that a term was invented. Coordinate approved terminology
-changes across guides, API descriptions, and examples without silently renaming
-public symbols.
+When terminology is uncertain, give reviewers the term, affected uses, source
+evidence, and proposed wording. Lack of a source is a reason to investigate, not
+proof that a term was invented. Coordinate approved terminology changes across
+guides, API descriptions, and examples without silently renaming public symbols.
 
 ### Reviewing prose
 
@@ -319,7 +327,11 @@ workflow details on demand. Define outcomes and constraints rather than
 prescribing each step. Complete authorized work through relevant validation;
 repeat checks only for new changes, failures, or unresolved concerns.
 
-Plans and audit files should preserve useful decisions, not log routine tasks.
+Keep working notes with the task. When someone else needs to resume it, record
+the open question, the evidence so far, and the next step. Document a lasting
+design constraint where contributors maintain the affected subsystem and link to
+the specification or maintainer decision that establishes it.
+
 Benchmark only when requested or needed to answer a concrete performance
 question. Keep ad hoc experiments outside the repository unless explicitly
 requested.
@@ -335,9 +347,19 @@ or when explicitly asked. Feature and fix PR descriptions must explain
 user-facing changes, limitations, and required migrations, with relevant labels
 for Release Drafter.
 
-During release preparation, record notable user-facing changes with PR
-references and all contributing human authors. Group entries by user workflow
-and subsystem. Fold refinements to functionality that has never shipped into its
+For changes that warrant a changelog entry, include the proposed text in the PR
+description's "Proposed changelog entry" section, starting with the appropriate
+gitmoji and using imperative mood. If the change should be associated with an
+existing entry, write `Associate with <PR link>` instead, linking to the PR
+associated with that entry. Remove the section when no changelog entry is
+needed.
+
+During release preparation, record noteworthy changes to behavior,
+compatibility, security, or performance with PR references and all contributing
+human authors. Judge significance by user impact, not diff size. Omit entries
+for minor documentation edits, formatting, test-only changes, or internal
+maintenance without noteworthy user impact. Group entries by user workflow and
+subsystem. Fold refinements to functionality that has never shipped into its
 feature entry. After release, describe subsequent changes relative to that
 published behavior.
 
@@ -385,6 +407,10 @@ direct unit tests when they protect a distinct contract that workflows cannot
 observe clearly or cheaply, such as numerical limits, ownership, error recovery,
 or bounded resource use. Do not fabricate impossible internal states merely to
 increase coverage. Investigate whether unreachable branches should exist.
+
+Existing tests are sufficient when they already protect the changed behavior. Do
+not add tests solely for routine dependency or version bumps, metadata,
+formatting, or documentation edits. Run the relevant existing checks instead.
 
 Assign each contract to its owning layer. C++ tests cover native semantics;
 Python tests cover SDK behavior, argument conversion, exceptions, object
@@ -449,6 +475,16 @@ intersphinx provides them. Use checked subprocess calls for CLI examples.
 Ordinary code fences document configuration or interfaces without executing
 them. Give figures descriptive alternative text and preserve full contracts in
 linked references when they would interrupt a tutorial.
+
+CI builds PR previews with a shallow checkout. The installed package and docs
+show `0.0.0.dev<PR number>`. Main and release tags use the version derived from
+Git history. The shared change detector selects the docs job for the aggregate
+**🚦 Check**. After CI finishes, a separate workflow publishes the HTML and
+offline ZIP to [Read the Docs][rtd-direct-upload] if the PR, branch, or tag
+still points to the build commit. On Read the Docs, `latest` follows `main` and
+`stable` follows the highest `vMAJOR.MINOR.PATCH` tag.
+
+[rtd-direct-upload]: https://docs.readthedocs.com/platform/stable/guides/build/direct-upload.html
 
 ## MLIR
 
@@ -600,6 +636,9 @@ infrastructure. Adapt the useful principles from the [MLIR Testing Guide]
 - Verify input and successful output around pass-pipeline tests.
 - Expose behavioral fixes through an existing workflow when possible; add a
   focused regression only for a contract it cannot cover.
+- Add MLIR unit tests to the executable of their area (`Dialect`, `Conversion`,
+  `Target`, or `Compiler`). Each executable links its own copy of the static
+  MLIR libraries, so a new one costs a full link.
 
 ### Debugging
 

@@ -16,6 +16,7 @@
 #include "dd/Package.hpp"
 #include "dd/ShotStreams.hpp"
 #include "dd/StateGeneration.hpp"
+#include "dd/WorkerBudget.hpp"
 #include "mqt/Dialect/CBit/IR/CBitAttributes.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
@@ -65,24 +66,19 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
-#include <charconv>
 #include <cmath>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <functional>
 #include <future>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <random>
 #include <span>
 #include <string>
-#include <string_view>
 #include <system_error>
 #include <type_traits>
 #include <utility>
@@ -90,60 +86,9 @@
 #include <vector>
 
 namespace mlir::qco {
-namespace {
-struct WorkerBudget {
-  std::mutex mutex;
-  std::condition_variable available;
-  size_t active = 0;
-  const size_t limit = [] {
-    const size_t hardware = static_cast<size_t>(std::max(
-        1U, llvm::heavyweight_hardware_concurrency().compute_thread_count()));
-    if (const char* raw = std::getenv("MQT_CORE_DD_WORKER_BUDGET")) {
-      const std::string_view value(raw);
-      size_t parsed = 0;
-      const auto [end, error] =
-          std::from_chars(value.data(), value.data() + value.size(), parsed);
-      if (error == std::errc{} && end == value.data() + value.size() &&
-          parsed > 0) {
-        return std::min(parsed, hardware);
-      }
-    }
-    return hardware;
-  }();
-};
-} // namespace
-
-static WorkerBudget& workerBudget() {
-  static WorkerBudget budget;
+static dd::WorkerBudget& workerBudget() {
+  static dd::WorkerBudget budget;
   return budget;
-}
-
-static size_t reserveSamplingWorkers(size_t requested, size_t shots) {
-  if (shots == 0) {
-    return 0;
-  }
-  auto& budget = workerBudget();
-  const size_t limit =
-      std::min(shots, requested == 0 ? budget.limit : requested);
-  const size_t granted = std::min(limit, budget.limit);
-  std::unique_lock lock(budget.mutex);
-  budget.available.wait(
-      lock, [&] { return budget.limit - budget.active >= granted; });
-  budget.active += granted;
-  return granted;
-}
-
-static void releaseSamplingWorkers(size_t count) {
-  if (count == 0) {
-    return;
-  }
-  auto& budget = workerBudget();
-  {
-    const std::scoped_lock lock(budget.mutex);
-    assert(budget.active >= count);
-    budget.active -= count;
-  }
-  budget.available.notify_all();
 }
 
 namespace {
@@ -162,12 +107,12 @@ struct QubitMap {
     return it->second;
   }
 
-  LogicalResult remapUnitary(UnitaryOpInterface unitary) {
+  LogicalResult remapWires(WireOpInterface wires) {
     for (auto [in, out] :
-         llvm::zip_equal(unitary.getInputQubits(), unitary.getOutputQubits())) {
+         llvm::zip_equal(wires.getInputQubits(), wires.getOutputQubits())) {
       const auto q = lookup(in);
       if (!q) {
-        return unitary.emitError()
+        return wires.emitError()
                << "qubit SSA value is not mapped for QCO DD construction";
       }
       bind(out, *q);
@@ -484,7 +429,7 @@ static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
     return success();
   }
   if (isa<BarrierOp>(op)) {
-    return walk.qubits->remapUnitary(unitary);
+    return walk.qubits->remapWires(unitary);
   }
   DynamicMatrix local;
   if (auto power = dyn_cast<PowOp>(op)) {
@@ -520,7 +465,7 @@ static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
     return op->emitError(llvm::toString(matrix.takeError()));
   }
   state = walk.dd->applyOperation(*matrix, state);
-  return walk.qubits->remapUnitary(unitary);
+  return walk.qubits->remapWires(unitary);
 }
 
 template <typename StateDD>
@@ -584,7 +529,7 @@ static LogicalResult applyDecodedStandard(UnitaryOpInterface unitary,
     matrix = *result;
   }
   state = walk.dd->applyOperation(matrix, state);
-  return walk.qubits->remapUnitary(unitary);
+  return walk.qubits->remapWires(unitary);
 }
 
 static LogicalResult validateReturn(func::ReturnOp returnOp,
@@ -1709,7 +1654,8 @@ static FailureOr<TensorSlots> allocateZeroQubits(size_t count, WalkState& walk,
     if (!zeros) {
       return op->emitError(llvm::toString(zeros.takeError()));
     }
-    extended = walk.dd->kronecker(*zeros, state, first, /*incIdx=*/false);
+    extended = llvm::cantFail(
+        walk.dd->kronecker(*zeros, state, first, /*incIdx=*/false));
     walk.dd->incRef(extended);
     walk.dd->decRef(*zeros);
   }
@@ -1957,6 +1903,7 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
         return storeRegister(store, *walk.classical);
       })
       .Case([](memref::DeallocOp) { return success(); })
+      .Case([&](DelayOp delay) { return walk.qubits->remapWires(delay); })
       .Case([&](MeasureOp measureOp) -> LogicalResult {
         if constexpr (!std::is_same_v<StateDD, dd::VectorDD>) {
           return measureOp.emitError()
@@ -2555,7 +2502,7 @@ expectationValues(func::FuncOp func,
   if (failed(state)) {
     return failure();
   }
-  const auto guard = llvm::make_scope_exit([&] { package.decRef(*state); });
+  const auto guard = llvm::scope_exit([&] { package.decRef(*state); });
   auto values = package.expectationValues(*state, observables);
   if (!values) {
     return func.emitError(llvm::toString(values.takeError()));
@@ -2753,7 +2700,7 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
   GateCache gateCache(dd);
   std::function<LogicalResult(Block::iterator, Group)> visit =
       [&](Block::iterator current, Group group) -> LogicalResult {
-    const auto guard = llvm::make_scope_exit([&] { dd.decRef(group.state); });
+    const auto guard = llvm::scope_exit([&] { dd.decRef(group.state); });
     WalkState walk{
         .qubits = &group.qubits,
         .tensors = &group.tensors,
@@ -3159,28 +3106,28 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
 }
 
 static FailureOr<std::map<std::string, size_t>>
-sampleProgram(func::FuncOp func, size_t shots, uint64_t seed,
+sampleProgram(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
               const DDArgumentBindings& argumentBindings,
               std::vector<std::string>* shotResults,
               DDSamplingState* retainedState, const DDExecutionOptions& options,
-              size_t workers, bool collectCounts,
+              size_t requestedWorkers, bool collectCounts,
               function_ref<size_t(size_t)> requestWorkers) {
   if (retainedState != nullptr) {
     *retainedState = {};
   }
   if (shotResults != nullptr) {
     shotResults->clear();
-    shotResults->reserve(shots);
   }
-  size_t grant = reserveSamplingWorkers(1, shots);
+  size_t workers = shots == 0 ? 0 : workerBudget().reserve(1);
   const auto release =
-      llvm::make_scope_exit([&] { releaseSamplingWorkers(grant); });
+      llvm::scope_exit([&] { workerBudget().release(workers); });
   auto packageResult = dd::Package::create(0);
   if (!packageResult) {
     return func.emitError(llvm::toString(packageResult.takeError()));
   }
   auto dd = std::move(*packageResult);
-  std::mt19937_64 rng(seed == 0 ? std::random_device{}() : seed);
+  const auto baseSeed = seed ? *seed : std::random_device{}();
+  std::mt19937_64 rng(baseSeed);
   auto prepared = prepare(func, *dd, argumentBindings, options.maxQubits);
   if (failed(prepared)) {
     return failure();
@@ -3191,6 +3138,9 @@ sampleProgram(func::FuncOp func, size_t shots, uint64_t seed,
   }
   if (shots == 0) {
     return std::map<std::string, size_t>{};
+  }
+  if (shotResults != nullptr) {
+    shotResults->reserve(shots);
   }
   if (!plan->dynamic) {
     bool adaptive = false;
@@ -3213,27 +3163,24 @@ sampleProgram(func::FuncOp func, size_t shots, uint64_t seed,
     return sampleBranches(func, *dd, shots, rng, *prepared, *plan, *regions,
                           shotResults, options, collectCounts);
   }
-  if (workers == 0) {
+  if (requestedWorkers == 0) {
     // Keep small jobs serial and bound repeated prefix work per package.
-    workers = std::clamp(shots / 256, size_t{1}, size_t{8});
+    requestedWorkers = std::clamp(shots / 256, size_t{1}, size_t{8});
   }
-  workers = std::min(workers, shots);
-  const size_t requested = workers;
-  if (!func.getContext()->isMultithreadingEnabled()) {
-    workers = 1;
+  requestedWorkers = std::min(requestedWorkers, shots);
+  if (requestedWorkers > 1 && func.getContext()->isMultithreadingEnabled()) {
+    workers = workerBudget().reserve(requestedWorkers, workers);
   }
-  if (workers > 1) {
-    releaseSamplingWorkers(std::exchange(grant, 0));
-    grant = reserveSamplingWorkers(workers, shots);
-    workers = requestWorkers && grant > 1 ? requestWorkers(grant) : grant;
-    if (workers == 0 || workers > grant) {
+  if (requestWorkers && workers > 1) {
+    const size_t accepted = requestWorkers(workers);
+    if (accepted == 0 || accepted > workers) {
       return func.emitError()
-             << "sampling worker grant must be between 1 and " << grant;
+             << "sampling worker grant must be between 1 and " << workers;
     }
-    releaseSamplingWorkers(grant - workers);
-    grant = workers;
+    workerBudget().release(workers - accepted);
+    workers = accepted;
   }
-  const size_t streamCount = seed != 0 ? requested : workers;
+  const size_t streamCount = seed ? requestedWorkers : workers;
   if (streamCount == 1) {
     return sampleImpl(func, *dd, shots, rng, *prepared, shotResults, nullptr,
                       *plan, options, collectCounts, /*forceDynamic=*/true);
@@ -3263,8 +3210,7 @@ sampleProgram(func::FuncOp func, size_t shots, uint64_t seed,
         .prepared = std::move(*next),
     });
   }
-  const auto streams =
-      dd::makeShotStreams(shots, streamCount, seed != 0 ? seed : rng());
+  const auto streams = dd::makeShotStreams(shots, streamCount, baseSeed);
   SmallVector<std::map<std::string, size_t>, 8> parts(streamCount);
   SmallVector<std::vector<std::string>, 8> samples(
       shotResults != nullptr ? streamCount : 0);
@@ -3313,7 +3259,7 @@ sampleProgram(func::FuncOp func, size_t shots, uint64_t seed,
 }
 
 FailureOr<std::map<std::string, size_t>>
-sample(func::FuncOp func, size_t shots, uint64_t seed,
+sample(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
        const DDArgumentBindings& argumentBindings,
        std::vector<std::string>* shotResults, DDSamplingState* retainedState,
        const DDExecutionOptions& options, size_t workers) {
@@ -3322,7 +3268,7 @@ sample(func::FuncOp func, size_t shots, uint64_t seed,
 }
 
 FailureOr<std::map<std::string, size_t>>
-sample(func::FuncOp func, size_t shots, uint64_t seed,
+sample(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
        const DDArgumentBindings& argumentBindings,
        std::vector<std::string>* shotResults, DDSamplingState* retainedState,
        const DDExecutionOptions& options, size_t workers,
@@ -3331,7 +3277,8 @@ sample(func::FuncOp func, size_t shots, uint64_t seed,
                        retainedState, options, workers, true, requestWorkers);
 }
 
-LogicalResult sampleShots(func::FuncOp func, size_t shots, uint64_t seed,
+LogicalResult sampleShots(func::FuncOp func, size_t shots,
+                          std::optional<uint32_t> seed,
                           std::vector<std::string>& shotResults,
                           const DDArgumentBindings& argumentBindings,
                           DDSamplingState* retainedState,

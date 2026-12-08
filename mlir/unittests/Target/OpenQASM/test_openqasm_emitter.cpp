@@ -279,19 +279,6 @@ TEST(OpenQASMTargetTest, EmitsVerifiedQCDirectly) {
   EXPECT_EQ(gates, 2);
 }
 
-TEST(OpenQASMTargetTest, ProductionTranslationUsesTheStagedPipeline) {
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(BROADCAST_PROGRAM, &context);
-  ASSERT_TRUE(moduleOp);
-  EXPECT_TRUE(succeeded(verify(*moduleOp)));
-
-  bool hasQuantumOperation = false;
-  moduleOp->walk([&](Operation* operation) {
-    hasQuantumOperation |= isa<qc::HOp>(operation);
-  });
-  EXPECT_TRUE(hasQuantumOperation);
-}
-
 TEST(OpenQASMTargetTest, EmitsScalarMathFunctions) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.0;
@@ -644,7 +631,7 @@ out = measure q;
   auto pair = moduleOp->lookupSymbol<func::FuncOp>("pair");
   ASSERT_TRUE(pair);
   EXPECT_TRUE(pair.isPrivate());
-  EXPECT_TRUE(mqt::isUnitaryFunction(pair));
+  EXPECT_TRUE(mlir::mqt::isUnitaryFunction(pair));
   const std::array<Type, 3> expectedTypes{
       Float64Type::get(&context),
       qc::QubitType::get(&context),
@@ -654,33 +641,36 @@ out = measure q;
   EXPECT_EQ(std::distance(pair.getOps<qc::CallOp>().begin(),
                           pair.getOps<qc::CallOp>().end()),
             0);
-  auto entry = mqt::getEntryPoint(*moduleOp);
+  auto entry = mlir::mqt::getEntryPoint(*moduleOp);
   ASSERT_TRUE(entry);
   size_t pairCalls = 0;
   entry.walk([&](qc::CallOp) { ++pairCalls; });
   EXPECT_EQ(pairCalls, 1);
 }
 
-TEST(OpenQASMTargetTest, ResolvesManyCustomGateDefinitionsThroughTheIndex) {
-  constexpr size_t definitionCount = 2048;
-  std::string source = "OPENQASM 3.1;\nqubit q;\n";
-  source.reserve(definitionCount * 40);
-  for (size_t index = 0; index < definitionCount; ++index) {
-    source += "gate g" + std::to_string(index) + " target { x target; }\n";
-  }
-  for (size_t index = 0; index < definitionCount; ++index) {
-    source += "g" + std::to_string(index) + " q;\n";
-  }
+TEST(OpenQASMTargetTest, BindsGateCallsAtTheirDeclarations) {
+  constexpr llvm::StringLiteral source = R"qasm(
+OPENQASM 3.1;
+qubit[3] q;
+x q[0];
+gate x a {}
+x q[1];
+mcx q[0], q[1], q[2];
+)qasm";
 
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
-  size_t xGates = 0;
-  moduleOp->walk(
-      [&](Operation* operation) { xGates += isa<qc::XOp>(operation); });
-  EXPECT_EQ(xGates, definitionCount);
+  auto entry = mlir::mqt::getEntryPoint(*moduleOp);
+  ASSERT_TRUE(entry);
+  EXPECT_EQ(llvm::range_size(entry.getOps<qc::XOp>()), 1);
+  EXPECT_EQ(llvm::range_size(entry.getOps<qc::CallOp>()), 1);
+  auto controls = entry.getOps<qc::CtrlOp>();
+  ASSERT_EQ(llvm::range_size(controls), 1);
+  auto control = *controls.begin();
+  EXPECT_EQ(control.getNumControls(), 2);
+  EXPECT_EQ(llvm::range_size(control.getRegion().getOps<qc::XOp>()), 1);
 }
 
 TEST(OpenQASMTargetTest, LowersOpenQASM2ControlledGateCompatibilityPrefixes) {
@@ -912,12 +902,12 @@ _mqt_entry0 q;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  auto entry = mqt::getEntryPoint(*moduleOp);
+  auto entry = mlir::mqt::getEntryPoint(*moduleOp);
   ASSERT_TRUE(entry);
   for (const auto* const name : {"main", "_mqt_entry", "_mqt_entry0"}) {
     auto gate = moduleOp->lookupSymbol<func::FuncOp>(name);
     ASSERT_TRUE(gate);
-    EXPECT_TRUE(mqt::isUnitaryFunction(gate));
+    EXPECT_TRUE(mlir::mqt::isUnitaryFunction(gate));
     EXPECT_NE(entry, gate);
   }
 }
@@ -979,14 +969,14 @@ bit result = measure q;
 
   auto repeated = moduleOp->lookupSymbol<func::FuncOp>("repeated");
   ASSERT_TRUE(repeated);
-  EXPECT_FALSE(mqt::isUnitaryFunction(repeated));
+  EXPECT_FALSE(mlir::mqt::isUnitaryFunction(repeated));
   auto wrapper = moduleOp->lookupSymbol<func::FuncOp>("wrapper");
   ASSERT_TRUE(wrapper);
-  EXPECT_FALSE(mqt::isUnitaryFunction(wrapper));
+  EXPECT_FALSE(mlir::mqt::isUnitaryFunction(wrapper));
   EXPECT_EQ(std::distance(repeated.getOps<scf::ForOp>().begin(),
                           repeated.getOps<scf::ForOp>().end()),
             1);
-  auto entry = mqt::getEntryPoint(*moduleOp);
+  auto entry = mlir::mqt::getEntryPoint(*moduleOp);
   ASSERT_TRUE(entry);
   auto calls = entry.getOps<func::CallOp>();
   ASSERT_EQ(std::distance(calls.begin(), calls.end()), 1);
@@ -2200,8 +2190,8 @@ x q;
   auto wrapper = moduleOp->lookupSymbol<func::FuncOp>("wrapper");
   ASSERT_TRUE(looped);
   ASSERT_TRUE(wrapper);
-  EXPECT_TRUE(mqt::isUnitaryFunction(looped));
-  EXPECT_TRUE(mqt::isUnitaryFunction(wrapper));
+  EXPECT_TRUE(mlir::mqt::isUnitaryFunction(looped));
+  EXPECT_TRUE(mlir::mqt::isUnitaryFunction(wrapper));
   EXPECT_EQ(std::distance(wrapper.getOps<qc::CallOp>().begin(),
                           wrapper.getOps<qc::CallOp>().end()),
             1);
@@ -2941,12 +2931,12 @@ TEST(OpenQASMTargetTest, StopsEmissionAtEveryOperationBudgetBoundary) {
       R"qasm(OPENQASM 3.1; bit[6] b = "110101"; bit[3] a = b[5:-2:0]; b[1:3] = a;)qasm",
       R"qasm(OPENQASM 3.1; qubit[4] q; bit[4] b = 0; for int i in [0:3] { x q[i:i]; b[i:i] = measure q[i:i]; })qasm",
   };
+  MLIRContext context;
   for (const auto* source : sources) {
     SCOPED_TRACE(source);
     bool succeededOnce = false;
     for (size_t limit = 0; limit <= 256; ++limit) {
       SCOPED_TRACE(limit);
-      MLIRContext context;
       size_t diagnostics = 0;
       ScopedDiagnosticHandler handler(&context, [&](Diagnostic&) {
         ++diagnostics;

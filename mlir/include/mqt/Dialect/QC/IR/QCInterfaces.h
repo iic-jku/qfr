@@ -15,6 +15,7 @@
 #include "mlir/Support/LLVM.h"
 
 #include <cstddef>
+#include <string_view>
 
 namespace mlir::qc {
 

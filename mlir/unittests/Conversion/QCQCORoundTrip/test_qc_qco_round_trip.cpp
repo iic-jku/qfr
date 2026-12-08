@@ -80,15 +80,6 @@ protected:
     pm.addPass(createQCToQCO());
     return pm.run(moduleOp);
   }
-
-  static void expectNoScratchStorage(ModuleOp moduleOp) {
-    bool containsScratchStorage = false;
-    moduleOp.walk([&](Operation* operation) {
-      containsScratchStorage |=
-          isa<memref::AllocaOp, memref::LoadOp, memref::StoreOp>(operation);
-    });
-    EXPECT_FALSE(containsScratchStorage);
-  }
 };
 
 } // namespace
@@ -163,6 +154,60 @@ TEST_F(QCQCORoundTripTest, PreservesReusableFunctions) {
   }
 }
 
+TEST_F(QCQCORoundTripTest, KeepsHelperAllocationsLocal) {
+  constexpr StringLiteral qcSource = R"mlir(
+module {
+  func.func private @helper(%condition: i1, %q: !qc.qubit) {
+    %scratch = qc.alloc : !qc.qubit
+    scf.if %condition {
+      %zero = arith.constant 0 : index
+      %reg = memref.alloc() : memref<1x!qc.qubit>
+      %elem = memref.load %reg[%zero] : memref<1x!qc.qubit>
+      qc.h %elem : !qc.qubit
+      qc.h %scratch : !qc.qubit
+      qc.h %q : !qc.qubit
+      memref.dealloc %reg : memref<1x!qc.qubit>
+    }
+    qc.dealloc %scratch : !qc.qubit
+    return
+  }
+  func.func @main(%condition: i1) attributes {mqt.entry_point} {
+    %q = qc.alloc : !qc.qubit
+    func.call @helper(%condition, %q) : (i1, !qc.qubit) -> ()
+    qc.dealloc %q : !qc.qubit
+    return
+  }
+}
+)mlir";
+  auto moduleOp = parseSourceString<ModuleOp>(qcSource, &context);
+  ASSERT_TRUE(moduleOp);
+  auto helper = moduleOp->lookupSymbol<func::FuncOp>("helper");
+  ASSERT_TRUE(helper);
+  const auto signature = helper.getFunctionType();
+
+  ASSERT_TRUE(succeeded(runRoundTrip(*moduleOp)));
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+
+  // Both allocations stay local to their original blocks.
+  helper = moduleOp->lookupSymbol<func::FuncOp>("helper");
+  ASSERT_TRUE(helper);
+  EXPECT_EQ(helper.getFunctionType(), signature);
+  auto* entry = &helper.getBody().front();
+  size_t scalars = 0;
+  size_t nestedRegisters = 0;
+  helper.walk([&](Operation* operation) {
+    if (isa<qc::AllocOp>(operation)) {
+      EXPECT_EQ(operation->getBlock(), entry);
+      ++scalars;
+    } else if (isa<memref::AllocOp>(operation)) {
+      EXPECT_NE(operation->getBlock(), entry);
+      ++nestedRegisters;
+    }
+  });
+  EXPECT_EQ(scalars, 1U);
+  EXPECT_EQ(nestedRegisters, 1U);
+}
+
 TEST_F(QCQCORoundTripTest, PreservesClassicalRegistersWithoutConversion) {
   constexpr llvm::StringLiteral source = R"mlir(
 module {
@@ -219,86 +264,6 @@ module {
   auto returnOp = cast<func::ReturnOp>(main.getBody().front().getTerminator());
   EXPECT_EQ(returnOp.getOperand(0), allocations[0].getResult());
   EXPECT_EQ(returnOp.getOperand(1), allocations[1].getResult());
-}
-
-TEST_F(QCQCORoundTripTest, PreservesClassicalIfResultWithoutScratch) {
-  constexpr llvm::StringLiteral source = R"mlir(
-module {
-  func.func @main(%condition: i1) -> i64
-      attributes {mqt.entry_point} {
-    %q = qc.alloc : !qc.qubit
-    %result = scf.if %condition -> i64 {
-      qc.h %q : !qc.qubit
-      %then = arith.constant 1 : i64
-      scf.yield %then : i64
-    } else {
-      qc.x %q : !qc.qubit
-      %else = arith.constant 2 : i64
-      scf.yield %else : i64
-    }
-    qc.dealloc %q : !qc.qubit
-    return %result : i64
-  }
-}
-)mlir";
-
-  auto moduleOp = parseSourceString<ModuleOp>(source, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  ASSERT_TRUE(succeeded(runRoundTrip(*moduleOp)));
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
-  scf::IfOp ifOp;
-  moduleOp->walk([&](scf::IfOp candidate) { ifOp = candidate; });
-  ASSERT_TRUE(ifOp);
-  ASSERT_EQ(ifOp.getNumResults(), 1);
-
-  auto main = moduleOp->lookupSymbol<func::FuncOp>("main");
-  ASSERT_TRUE(main);
-  auto returnOp = cast<func::ReturnOp>(main.getBody().front().getTerminator());
-  EXPECT_EQ(returnOp.getOperand(0), ifOp.getResult(0));
-  expectNoScratchStorage(*moduleOp);
-}
-
-TEST_F(QCQCORoundTripTest, PreservesClassicalIndexSwitchResultWithoutScratch) {
-  constexpr llvm::StringLiteral source = R"mlir(
-module {
-  func.func @main(%index: index) -> i64
-      attributes {mqt.entry_point} {
-    %q = qc.alloc : !qc.qubit
-    %result = scf.index_switch %index -> i64
-    case 0 {
-      qc.h %q : !qc.qubit
-      %case = arith.constant 1 : i64
-      scf.yield %case : i64
-    }
-    default {
-      qc.x %q : !qc.qubit
-      %default = arith.constant 2 : i64
-      scf.yield %default : i64
-    }
-    qc.dealloc %q : !qc.qubit
-    return %result : i64
-  }
-}
-)mlir";
-
-  auto moduleOp = parseSourceString<ModuleOp>(source, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  ASSERT_TRUE(succeeded(runRoundTrip(*moduleOp)));
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
-  scf::IndexSwitchOp switchOp;
-  moduleOp->walk([&](scf::IndexSwitchOp candidate) { switchOp = candidate; });
-  ASSERT_TRUE(switchOp);
-  ASSERT_EQ(switchOp.getNumResults(), 1);
-
-  auto main = moduleOp->lookupSymbol<func::FuncOp>("main");
-  ASSERT_TRUE(main);
-  auto returnOp = cast<func::ReturnOp>(main.getBody().front().getTerminator());
-  EXPECT_EQ(returnOp.getOperand(0), switchOp.getResult(0));
-  expectNoScratchStorage(*moduleOp);
 }
 
 TEST_F(QCQCORoundTripTest, PreservesDenseUnitaryMatrixAndQubitArity) {

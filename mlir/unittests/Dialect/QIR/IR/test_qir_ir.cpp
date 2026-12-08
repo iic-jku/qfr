@@ -42,6 +42,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/LLVMContext.h"
@@ -76,9 +77,9 @@ static LLVM::ModuleFlagAttr findModuleFlag(ModuleOp moduleOp,
 }
 
 static LogicalResult attachQIRMetadata(ModuleOp module,
-                                       bool useAdaptive = false) {
+                                       QIRProfile profile = QIRProfile::Base) {
   PassManager manager(module.getContext());
-  manager.addPass(qir::createQIRSetAttributesAndMetadata({useAdaptive}));
+  manager.addPass(qir::createQIRSetAttributesAndMetadata({profile}));
   return manager.run(module);
 }
 
@@ -101,6 +102,59 @@ protected:
 
 } // namespace
 
+TEST_F(QIRTest, CleanupPreservesCheckedQubitAllocation) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    llvm.func @__quantum__rt__qubit_array_allocate(i64, !llvm.ptr, !llvm.ptr)
+    llvm.func @__quantum__rt__qubit_array_release(i64, !llvm.ptr)
+    llvm.func @checked() -> i1 {
+      %one = llvm.mlir.constant(1 : i64) : i64
+      %array = llvm.alloca %one x !llvm.ptr : (i64) -> !llvm.ptr
+      %err = llvm.alloca %one x i1 : (i64) -> !llvm.ptr
+      llvm.call @__quantum__rt__qubit_array_allocate(%one, %array, %err) : (i64, !llvm.ptr, !llvm.ptr) -> ()
+      llvm.call @__quantum__rt__qubit_array_release(%one, %array) : (i64, !llvm.ptr) -> ()
+      %status = llvm.load %err : !llvm.ptr -> i1
+      llvm.return %status : i1
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  PassManager manager(context.get());
+  manager.addPass(createQIRCleanupPass());
+  ASSERT_TRUE(succeeded(manager.run(*program)));
+  auto checked = program->lookupSymbol<LLVM::LLVMFuncOp>("checked");
+  auto calls = llvm::to_vector(checked.front().getOps<LLVM::CallOp>());
+  ASSERT_EQ(calls.size(), 2U);
+  EXPECT_EQ(calls[0].getCallee(), QIR_QUBIT_ARRAY_ALLOC);
+  EXPECT_EQ(calls[1].getCallee(), QIR_QUBIT_ARRAY_RELEASE);
+  auto returned = cast<LLVM::ReturnOp>(checked.front().getTerminator());
+  auto load = returned.getOperand(0).getDefiningOp<LLVM::LoadOp>();
+  ASSERT_TRUE(load);
+  EXPECT_EQ(load.getAddr(), calls[0].getOperand(2));
+}
+
+TEST_F(QIRTest, CleanupErasesUnreachableBlocks) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(module {
+    llvm.func @__quantum__qis__x__body(!llvm.ptr)
+    llvm.func @__quantum__qis__z__body(!llvm.ptr)
+    llvm.func @main() attributes {passthrough = ["entry_point"]} {
+      %zero = llvm.mlir.zero : !llvm.ptr
+      llvm.call @__quantum__qis__x__body(%zero) : (!llvm.ptr) -> ()
+      llvm.br ^exit
+    ^unreachable:
+      llvm.call @__quantum__qis__z__body(%zero) : (!llvm.ptr) -> ()
+      llvm.br ^exit
+    ^exit:
+      llvm.return
+    }
+  })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(
+      succeeded(runQIRCleanupPipeline(program.get(), QIRProfile::Adaptive)));
+  EXPECT_TRUE(succeeded(verify(*program)));
+  EXPECT_TRUE(program->lookupSymbol("__quantum__qis__x__body"));
+  EXPECT_FALSE(program->lookupSymbol("__quantum__qis__z__body"));
+}
+
 TEST_F(QIRTest, CanonicalizesDuplicateStaticQubits) {
   auto program = ::mqt::test::buildMLIRProgram(
       context.get(), MQT_NAMED_BUILDER(staticQubitsWithDuplicates),
@@ -112,8 +166,10 @@ TEST_F(QIRTest, CanonicalizesDuplicateStaticQubits) {
   ASSERT_TRUE(reference);
   ASSERT_TRUE(succeeded(verify(*program)));
   ASSERT_TRUE(succeeded(verify(*reference)));
-  ASSERT_TRUE(succeeded(runQIRCleanupPipeline(program.get(), true)));
-  ASSERT_TRUE(succeeded(runQIRCleanupPipeline(reference.get(), true)));
+  ASSERT_TRUE(
+      succeeded(runQIRCleanupPipeline(program.get(), QIRProfile::Adaptive)));
+  ASSERT_TRUE(
+      succeeded(runQIRCleanupPipeline(reference.get(), QIRProfile::Adaptive)));
   EXPECT_TRUE(succeeded(verify(*program)));
   EXPECT_TRUE(succeeded(verify(*reference)));
   EXPECT_TRUE(
@@ -172,6 +228,10 @@ TEST_F(QIRTest, BuilderReturnsEmptyModuleOnVerificationFailure) {
   ScopedDiagnosticHandler diagnostics(context.get(),
                                       [](Diagnostic&) { return success(); });
   EXPECT_FALSE(builder.finalize(builder.doubleConstant(0.0)));
+  EXPECT_FALSE(
+      QIRProgramBuilder::build(context.get(), [](QIRProgramBuilder& b) {
+        return b.doubleConstant(0.0);
+      }));
 }
 
 TEST_F(QIRTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
@@ -196,7 +256,8 @@ TEST_F(QIRTest, AdaptiveBuilderRecordsAndReleasesResourcesInAllocationOrder) {
   QIRProgramBuilder builder(context.get());
   builder.initialize();
   std::array<SmallVector<Value>, 4> allocated;
-  for (int64_t i = 0; i < 12; ++i) {
+  // Each scalar is followed by a one-slot register.
+  for (int64_t i = 0; i < 24; i += 2) {
     auto qubit = builder.allocQubit();
     allocated[0].push_back(qubit);
     auto qubits = builder.allocQubitRegister(1);
@@ -204,12 +265,12 @@ TEST_F(QIRTest, AdaptiveBuilderRecordsAndReleasesResourcesInAllocationOrder) {
     auto index = builder.intConstant(0);
     builder.x(builder.loadQubit(qubits.value, index));
     builder.x(builder.loadQubit(qubits.value, index));
-    auto result = builder.measure(qubit, i);
+    auto result = builder.measure(qubit, i, /*record=*/i != 0);
     auto allocation = result.getDefiningOp<LLVM::CallOp>();
     ASSERT_TRUE(allocation);
     EXPECT_EQ(allocation.getCallee(), QIR_RESULT_ALLOC);
     allocated[2].push_back(result);
-    auto results = builder.allocClassicalBitRegister(1);
+    auto results = builder.allocClassicalBitRegister(1, /*record=*/i != 0);
     builder.measure(qubit, results, 0);
     allocated[3].push_back(results.array);
   }
@@ -217,22 +278,31 @@ TEST_F(QIRTest, AdaptiveBuilderRecordsAndReleasesResourcesInAllocationOrder) {
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   std::array<SmallVector<Value>, 4> released;
-  SmallVector<Value> recorded;
+  std::array<SmallVector<Value>, 2> recorded;
+  bool outputStarted = false;
   moduleOp->walk([&](LLVM::CallOp call) {
     if (call.getCallee() == QIR_QUBIT_RELEASE) {
       released[0].push_back(call.getOperand(0));
     } else if (call.getCallee() == QIR_QUBIT_ARRAY_RELEASE) {
       released[1].push_back(call.getOperand(1));
     } else if (call.getCallee() == QIR_RESULT_RELEASE) {
+      // The first allocation is scratch storage.
+      EXPECT_EQ(outputStarted, !released[2].empty());
       released[2].push_back(call.getOperand(0));
     } else if (call.getCallee() == QIR_RESULT_ARRAY_RELEASE) {
+      EXPECT_EQ(outputStarted, !released[3].empty());
       released[3].push_back(call.getOperand(1));
+    } else if (call.getCallee() == QIR_RECORD_OUTPUT) {
+      outputStarted = true;
+      recorded[0].push_back(call.getOperand(0));
     } else if (call.getCallee() == QIR_RESULT_ARRAY_RECORD_OUTPUT) {
-      recorded.push_back(call.getOperand(1));
+      outputStarted = true;
+      recorded[1].push_back(call.getOperand(1));
     }
   });
   EXPECT_EQ(released, allocated);
-  EXPECT_EQ(recorded, allocated[3]);
+  EXPECT_TRUE(llvm::equal(recorded[0], ArrayRef(allocated[2]).drop_front()));
+  EXPECT_TRUE(llvm::equal(recorded[1], ArrayRef(allocated[3]).drop_front()));
 }
 
 TEST_F(QIRTest, AdaptiveBuilderUsesAnArrayForWideClassicalRegisters) {
@@ -305,6 +375,22 @@ TEST_F(QIRTest, AdaptiveBuilderDoesNotReleaseExplicitStaticResults) {
   EXPECT_FALSE(module->lookupSymbol<LLVM::LLVMFuncOp>(QIR_RESULT_RELEASE));
 }
 
+TEST_F(QIRTest, AdaptiveScalarMeasurementRejectsRegisterSlots) {
+  const auto overlap = [](QIRProgramBuilder& builder) {
+    auto qubit = builder.allocQubit();
+    const auto reg = builder.allocClassicalBitRegister(1);
+    builder.measure(qubit, reg, 0);
+    builder.measure(qubit, 0);
+    return builder.intConstant(0);
+  };
+  for (const bool staticResults : {false, true}) {
+    EXPECT_DEATH(QIRProgramBuilder::build(context.get(), overlap,
+                                          QIRProgramBuilder::Profile::Adaptive,
+                                          staticResults),
+                 "result slot belongs to a classical register");
+  }
+}
+
 TEST_F(QIRTest, BuilderRejectsMixedResultAllocationModes) {
   EXPECT_DEATH(
       {
@@ -344,6 +430,17 @@ TEST_F(QIRTest, BuilderRejectsOutOfBoundsClassicalRegisterIndices) {
         builder.measure(q, c, 1);
       },
       "Register index is out of bounds");
+}
+
+TEST_F(QIRTest, BuilderRejectsAnotherProgramsClassicalRegister) {
+  QIRProgramBuilder first(context.get());
+  first.initialize();
+  auto reg = first.allocClassicalBitRegister(1);
+  QIRProgramBuilder second(context.get());
+  second.initialize();
+  second.allocClassicalBitRegister(1);
+  EXPECT_DEATH(second.loadClassicalBit(reg, 0),
+               "does not belong to this builder");
 }
 
 TEST_F(QIRTest, BuilderReturnsCompleteClassicalRegister) {
@@ -520,9 +617,11 @@ TEST_F(QIRTest, MetadataDeclaresResourceCapacities) {
           context.get(),
           [&](QIRProgramBuilder& builder) {
             for (const auto index : testCase.indices) {
-              auto qubit = builder.staticQubit(index);
-              builder.x(qubit);
-              builder.measure(qubit, index);
+              builder.x(builder.staticQubit(index));
+            }
+            for (auto index : llvm::SetVector<int64_t>(
+                     testCase.indices.begin(), testCase.indices.end())) {
+              builder.measure(builder.staticQubit(index), index);
             }
             return builder.intConstant(0);
           },
@@ -659,7 +758,7 @@ TEST_F(QIRTest, MetadataCountsResourceRolesAcrossCalls) {
     auto moduleOp = parseSourceString<ModuleOp>(ir, context.get());
     ASSERT_TRUE(moduleOp);
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
-    ASSERT_TRUE(succeeded(attachQIRMetadata(*moduleOp)));
+    ASSERT_TRUE(succeeded(attachQIRMetadata(*moduleOp, QIRProfile::Adaptive)));
     EXPECT_TRUE(succeeded(verify(*moduleOp)));
     OpBuilder builder(context.get());
     const auto attributes = getMainFunction(*moduleOp).getPassthroughAttr();
@@ -759,7 +858,7 @@ TEST_F(QIRTest, MetadataClassifiesLoopDependenciesAcrossFunctions) {
     auto moduleOp = parseSourceString<ModuleOp>(ir, context.get());
     ASSERT_TRUE(moduleOp);
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
-    ASSERT_TRUE(succeeded(attachQIRMetadata(*moduleOp, true)));
+    ASSERT_TRUE(succeeded(attachQIRMetadata(*moduleOp, QIRProfile::Adaptive)));
     EXPECT_TRUE(succeeded(verify(*moduleOp)));
     const auto flag = findModuleFlag(*moduleOp, "backwards_branching");
     ASSERT_TRUE(flag);
@@ -813,7 +912,8 @@ TEST_F(QIRTest, MetadataIncludesStaticQubitsLoadedFromRegisters) {
                                               context.get());
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  ASSERT_TRUE(succeeded(attachQIRMetadata(moduleOp.get(), true)));
+  ASSERT_TRUE(
+      succeeded(attachQIRMetadata(moduleOp.get(), QIRProfile::Adaptive)));
   auto main = getMainFunction(moduleOp.get());
   OpBuilder builder(context.get());
   EXPECT_TRUE(llvm::is_contained(
@@ -870,7 +970,7 @@ TEST_F(QIRTest, AdaptiveBuilderSelectsControlledSpecializationsByArity) {
       module->lookupSymbol<LLVM::LLVMFuncOp>("__quantum__qis__r__body"));
 }
 
-TEST_F(QIRTest, BaseBuilderUsesGenericSpecializationForThreeControls) {
+TEST_F(QIRTest, BaseBuilderRejectsOperationsOutsideProfile) {
   auto module = QIRProgramBuilder::build(
       context.get(),
       [](QIRProgramBuilder& builder) {
@@ -883,23 +983,16 @@ TEST_F(QIRTest, BaseBuilderUsesGenericSpecializationForThreeControls) {
       },
       QIRProgramBuilder::Profile::Base);
 
-  ASSERT_TRUE(module);
-  ASSERT_TRUE(succeeded(verify(*module)));
-  EXPECT_TRUE(module->lookupSymbol<LLVM::LLVMFuncOp>(QIR_RX_CTL));
-  auto main = getMainFunction(module.get());
-  ASSERT_TRUE(main);
-  const auto passthrough = main->getAttrOfType<ArrayAttr>("passthrough");
-  ASSERT_TRUE(passthrough);
-  EXPECT_TRUE(llvm::is_contained(
-      passthrough,
-      ArrayAttr::get(context.get(),
-                     {StringAttr::get(context.get(), "qir_profiles"),
-                      StringAttr::get(context.get(), "base_profile")})));
-  EXPECT_TRUE(llvm::is_contained(
-      passthrough,
-      ArrayAttr::get(context.get(),
-                     {StringAttr::get(context.get(), "required_num_qubits"),
-                      StringAttr::get(context.get(), "8")})));
+  EXPECT_FALSE(module);
+  EXPECT_FALSE(QIRProgramBuilder::build(
+      context.get(),
+      [](QIRProgramBuilder& builder) {
+        auto qubit = builder.allocQubit();
+        builder.measure(qubit, 0);
+        builder.x(qubit);
+        return builder.intConstant(0);
+      },
+      QIRProgramBuilder::Profile::Base));
 }
 
 TEST_F(QIRTest, UsesTranslationCompatibleModuleFlagWidths) {
@@ -973,7 +1066,7 @@ TEST_F(QIRTest, ResourceRuntimeCallsRequireQIR21) {
                                         .str(),
                                     context.get());
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(attachQIRMetadata(*moduleOp, true)));
+    ASSERT_TRUE(succeeded(attachQIRMetadata(*moduleOp, QIRProfile::Adaptive)));
     EXPECT_EQ(cast<IntegerAttr>(
                   findModuleFlag(*moduleOp, "qir_minor_version").getValue())
                   .getInt(),
@@ -1002,7 +1095,7 @@ TEST_F(QIRTest, ClassicalStorageRequiresArrayAndElementCapabilities) {
   })mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(attachQIRMetadata(*moduleOp, true)));
+  ASSERT_TRUE(succeeded(attachQIRMetadata(*moduleOp, QIRProfile::Adaptive)));
   const auto arrays = findModuleFlag(*moduleOp, "arrays");
   ASSERT_TRUE(arrays);
   EXPECT_EQ(cast<IntegerAttr>(arrays.getValue()).getInt(), 1);
@@ -1030,7 +1123,7 @@ TEST_F(QIRTest, OutputLabelPointerDoesNotRequireArrays) {
   })mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(attachQIRMetadata(*moduleOp, true)));
+  ASSERT_TRUE(succeeded(attachQIRMetadata(*moduleOp, QIRProfile::Adaptive)));
   const auto arrays = findModuleFlag(*moduleOp, "arrays");
   EXPECT_FALSE(arrays);
   EXPECT_EQ(cast<IntegerAttr>(
@@ -1089,7 +1182,7 @@ TEST_F(QIRTest, DerivesAdaptiveClassicalCapabilities) {
   builder.setInsertionPointToEnd(caseBlock);
   LLVM::ReturnOp::create(builder, location, doubled);
 
-  ASSERT_TRUE(attachQIRMetadata(moduleOp, true).succeeded());
+  ASSERT_TRUE(attachQIRMetadata(moduleOp, QIRProfile::Adaptive).succeeded());
   const auto integerFlag = findModuleFlag(moduleOp, "int_computations");
   ASSERT_TRUE(integerFlag);
   EXPECT_EQ(integerFlag.getBehavior(), LLVM::ModFlagBehavior::Append);

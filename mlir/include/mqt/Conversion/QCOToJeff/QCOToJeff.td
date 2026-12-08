@@ -29,8 +29,8 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     normalization to preserve aliases and writes. Borrowed helper signatures
     that remain after inlining are rejected; jeff has no reference-array ABI.
 
-    `qco.static` exports as `jeff.qubit_alloc`; static site indices are not
-    preserved. Exchange programs before device mapping.
+    Each static qubit uses a `jeff.qubit_alloc` with its site ID stored as
+    decimal text in `mqt.static_site` metadata. Module `mqt.layout` metadata preserves placement and routing.
   }];
 
   let dependentDialects = ["mlir::func::FuncDialect", "mlir::jeff::JeffDialect",

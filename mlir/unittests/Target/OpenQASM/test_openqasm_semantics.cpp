@@ -60,6 +60,7 @@ TEST(OpenQASMFrontendTest, RejectsInvalidScalarSubroutines) {
            "def f() { def g() {} }",
            "def f() { array[int, 1] x; }",
            "def f() { qubit q; }",
+           "def f() { delay[1ns] $0; }",
            "def f(qubit q) {}",
            "def f(angle x) {}",
            "def f() -> angle { return pi; }",
@@ -610,6 +611,8 @@ TEST(OpenQASMFrontendTest, RejectsInvalidClassicalArrays) {
               "integer expression",
           },
           {"array[int, 1] a = {0}; if (a[0]) {}", "bool type"},
+          {"array[int, 4] a; int i = 1; if (sizeof(a[:i])) {}", "bool type"},
+          {"array[int, 1] a; if (a ++ missing) {}", "bool type"},
           {"array[int, 1] a = {0}; a = 1;", "array or subarray source"},
           {
               "int value = 1; array[int, 1] a = value;",
@@ -1059,6 +1062,43 @@ TEST(OpenQASMFrontendTest, AcceptsWideBarrierWithUnrelatedAffineOperand) {
     }
   }
   FAIL() << "expected a barrier";
+}
+
+TEST(OpenQASMFrontendTest, PreservesTicksInScientificAndDecimalLiterals) {
+  const auto result = openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3; delay[9.007199254740993e15dt] $0; delay[.5 µs] $0;");
+  ASSERT_TRUE(result) << result.diagnostics.front().message;
+  const auto& statements = result.program->statements;
+  ASSERT_EQ(statements.size(), 2);
+  const auto& ticks =
+      std::get<openqasm::frontend::DelayStatement>(statements.front().data);
+  const auto& time =
+      std::get<openqasm::frontend::DelayStatement>(statements.back().data);
+  EXPECT_EQ(std::get<uint64_t>(ticks.duration), 9007199254740993ULL);
+  EXPECT_EQ(time.unit, "us");
+  EXPECT_EQ(std::get<double>(time.duration), 0.5);
+}
+
+TEST(OpenQASMFrontendTest, DiagnosesUnsupportedDelayForms) {
+  constexpr auto cases =
+      std::to_array<std::pair<llvm::StringLiteral, llvm::StringLiteral>>({
+          {"OPENQASM 2.0; qreg q[1]; delay[1dt] q[0];", "requires OpenQASM 3"},
+          {"OPENQASM 3; qubit[2] q; delay[1ns] q;", "single qubit"},
+          {"OPENQASM 3; delay[1ps] $0;", "literal delay duration"},
+          {"OPENQASM 3; delay[1.5dt] $0;", "unsigned 64-bit integer"},
+          {
+              "OPENQASM 3; delay[18446744073709551616dt] $0;",
+              "unsigned 64-bit integer",
+          },
+      });
+  for (const auto& [source, diagnostic] : cases) {
+    SCOPED_TRACE(source.str());
+    const auto result = openqasm::frontend::analyzeOpenQASM(source);
+    ASSERT_FALSE(result);
+    ASSERT_FALSE(result.diagnostics.empty());
+    EXPECT_NE(result.diagnostics.front().message.find(diagnostic.str()),
+              std::string::npos);
+  }
 }
 
 TEST(OpenQASMFrontendTest, RejectsDuplicateBarrierQubits) {
@@ -1938,7 +1978,7 @@ if (a > b && b < a && a == 7.0 * pi / 8.0) { x q; }
     const auto& data = analyzed.program->statements[statement].data;
     if (const auto* application =
             std::get_if<openqasm::frontend::GateApplication>(&data);
-        application != nullptr && application->callee == "rx") {
+        application != nullptr && !application->parameters.empty()) {
       ASSERT_LT(parameterIndex, expectedParameters.size());
       const auto& parameter =
           analyzed.program->expressions.at(application->parameters.front());
@@ -2066,7 +2106,7 @@ if (operand >= 9.0) { x q; }
     const auto& data = analyzed.program->statements[statement].data;
     if (const auto* application =
             std::get_if<openqasm::frontend::GateApplication>(&data);
-        application != nullptr && application->callee == "rx") {
+        application != nullptr && !application->parameters.empty()) {
       ASSERT_LT(parameterIndex, expectedParameters.size());
       ASSERT_EQ(application->parameters.size(), 1);
       const auto& parameter =
@@ -2956,3 +2996,45 @@ TEST(OpenQASMFrontendTest, AcceptsExactWidthBitStringsAndFloatCasts) {
 }
 
 } // namespace
+
+TEST(OpenQASMFrontendTest, RoundsDecimalFloatLiteralsCorrectly) {
+  struct Literal {
+    llvm::StringLiteral spelling;
+    double value;
+  };
+  // Compiler literals are correctly rounded; subnormals and underflow take
+  // the out-of-range path of the conversion.
+  constexpr auto literals = std::to_array<Literal>({
+      {"0.1", 0.1},
+      {".5", 0.5},
+      {"5.", 5.0},
+      {"1E+3", 1e3},
+      {"1e-3", 1e-3},
+      {"1_2.3_4e+1_0", 12.34e10},
+      {"3.14159265358979323846264338327950288", std::numbers::pi},
+      {"0.30000000000000004", 0.30000000000000004},
+      {"1.7976931348623157e308", 1.7976931348623157e308},
+      {"2.2250738585072014e-308", 2.2250738585072014e-308},
+      {"4.9e-324", 4.9e-324},
+      {"1e-400", 0.0},
+  });
+  for (const auto& literal : literals) {
+    SCOPED_TRACE(literal.spelling.str());
+    const std::string source = "OPENQASM 3.1; include \"stdgates.inc\"; "
+                               "qubit q; rx(" +
+                               literal.spelling.str() + ") q;";
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+    ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+    const auto* application = std::get_if<openqasm::frontend::GateApplication>(
+        &analyzed.program->statements[analyzed.program->body.back()].data);
+    ASSERT_NE(application, nullptr);
+    const auto& parameter =
+        analyzed.program->expressions.at(application->parameters.front());
+    const auto& value =
+        parameter.kind == openqasm::frontend::ExpressionKind::Cast
+            ? analyzed.program->expressions.at(parameter.lhs)
+            : parameter;
+    ASSERT_EQ(value.kind, openqasm::frontend::ExpressionKind::Constant);
+    EXPECT_EQ(std::get<double>(value.constant), literal.value);
+  }
+}

@@ -17,11 +17,6 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 
 namespace mlir::qco {
-/// Check whether CBit or MemRef effects may access aliased storage.
-///
-/// Direct allocations own distinct storage; other handles may alias them.
-bool hasPotentialClassicalAliases(Block& block);
-
 /// Visit SSA, nested-capture, and ordered memory-effect dependencies.
 ///
 /// Calls the visitor with predecessor and successor operations in this block.

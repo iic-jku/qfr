@@ -15,6 +15,7 @@ from typing import Annotated, overload
 
 import numpy as np
 from numpy.typing import NDArray
+from typing_extensions import override
 
 from mqt.core.qdmi import builtin_driver as builtin_driver
 
@@ -24,9 +25,9 @@ class Session:
     def __init__(
         self,
         *,
-        driver_path: str | os.PathLike | None = None,
+        driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
         token: str | None = None,
-        auth_file: str | os.PathLike | None = None,
+        auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
         auth_url: str | None = None,
         username: str | None = None,
         password: str | None = None,
@@ -51,9 +52,9 @@ class Session:
 def open_device(
     device_id: str,
     *,
-    driver_path: str | os.PathLike | None = None,
+    driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
     token: str | None = None,
-    auth_file: str | os.PathLike | None = None,
+    auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
     auth_url: str | None = None,
     username: str | None = None,
     password: str | None = None,
@@ -65,6 +66,17 @@ def open_device(
     custom5: str | None = None,
 ) -> Device:
     """Open a client-visible device by stable ID in a fresh session."""
+
+def open_ddsim_device(num_qubits: int | None = None) -> Device:
+    """Open an independent DDSIM session through the builtin QDMI driver.
+
+    Args:
+        num_qubits: Maximum number of qubits, from 1 to 65,535. None uses the
+            configured device width.
+
+    Returns:
+        The opened DDSIM device.
+    """
 
 def device_ids() -> list[str]:
     """Return the stable IDs visible to a fresh QDMI driver session."""
@@ -179,6 +191,10 @@ class Job:
         """Returns an indexed result as exact bytes."""
 
     @property
+    def seed(self) -> int:
+        """The explicit base seed of the job."""
+
+    @property
     def num_shots(self) -> int:
         """The number of shots."""
 
@@ -186,7 +202,9 @@ class Job:
     def queue_position(self) -> int | None:
         """The number of jobs ahead in the queue, or None if unavailable or not applicable in the current state."""
 
+    @override
     def __eq__(self, arg: object, /) -> bool: ...
+    @override
     def __ne__(self, arg: object, /) -> bool: ...
 
     class Status(enum.Enum):
@@ -312,6 +330,9 @@ class Device:
     def operations(self) -> list[Device.Operation]:
         """Returns the list of operations supported by the device."""
 
+    def is_fully_connected(self) -> bool | None:
+        """Returns whether every ordered pair of distinct regular sites is coupled, or None if unavailable."""
+
     def coupling_map(self) -> list[tuple[Device.Site, Device.Site]] | None:
         """Returns the coupling map of the device as a list of site pairs."""
 
@@ -335,6 +356,9 @@ class Device:
 
     def supported_program_formats(self) -> list[ProgramFormat]:
         """Returns the list of program formats supported by the device."""
+
+    def supports_seed(self) -> bool:
+        """Check whether jobs in this session accept a simulator seed."""
 
     def child_devices(self) -> list[Device]:
         """Returns the direct child devices managed by this device."""
@@ -373,6 +397,7 @@ class Device:
         program_format: ProgramFormat,
         num_shots: int | None = None,
         *,
+        seed: int | None = None,
         custom1: str | bool | float | bytes | None = None,
         custom2: str | bool | float | bytes | None = None,
         custom3: str | bool | float | bytes | None = None,
@@ -387,6 +412,7 @@ class Device:
         program_format: ProgramFormat,
         num_shots: int | None = None,
         *,
+        seed: int | None = None,
         custom1: str | bool | float | bytes | None = None,
         custom2: str | bool | float | bytes | None = None,
         custom3: str | bool | float | bytes | None = None,
@@ -398,7 +424,9 @@ class Device:
     def retrieve_job_by_id(self, job_id: str) -> Job:
         """Retrieves an existing job by its device-provided ID."""
 
+    @override
     def __eq__(self, arg: object, /) -> bool: ...
+    @override
     def __ne__(self, arg: object, /) -> bool: ...
 
     class Site:
@@ -464,7 +492,9 @@ class Device:
             when the custom slot is unsupported.
             """
 
+        @override
         def __eq__(self, arg: object, /) -> bool: ...
+        @override
         def __ne__(self, arg: object, /) -> bool: ...
 
     class Operation:
@@ -478,6 +508,9 @@ class Device:
 
         def parameters_num(self, sites: Sequence[Device.Site] = ..., params: Sequence[float] = ...) -> int:
             """Returns the number of parameters the operation has."""
+
+        def parameter_domain(self) -> list[list[tuple[float, float]]]:
+            """Return the operation's parameter domain. An empty list means its numeric parameters are unrestricted."""
 
         def duration(self, sites: Sequence[Device.Site] = ..., params: Sequence[float] = ...) -> int | None:
             """Returns the duration of the operation."""
@@ -493,6 +526,9 @@ class Device:
 
         def idling_fidelity(self, sites: Sequence[Device.Site] = ..., params: Sequence[float] = ...) -> float | None:
             """Returns the idling fidelity of the operation."""
+
+        def is_applicable_everywhere(self) -> bool | None:
+            """Returns whether the operation supports every ordered placement at each supported arity, or None if unavailable."""
 
         def is_zoned(self) -> bool:
             """Returns whether the operation is zoned."""
@@ -561,5 +597,7 @@ class Device:
             when the custom slot is unsupported.
             """
 
+        @override
         def __eq__(self, arg: object, /) -> bool: ...
+        @override
         def __ne__(self, arg: object, /) -> bool: ...

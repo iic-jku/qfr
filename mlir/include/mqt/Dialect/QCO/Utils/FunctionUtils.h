@@ -28,10 +28,6 @@ namespace mlir::qco {
 /// predicate.
 [[nodiscard]] OperandRange getYieldedValues(Block& block);
 
-/// Argument continued by a synthetic trailing result of an ordinary call.
-[[nodiscard]] FailureOr<unsigned> getCallArgumentForResult(func::CallOp call,
-                                                           unsigned result);
-
 /// Return the quantum argument continued by @p value.
 ///
 /// QCO functions return one trailing value for every scalar qubit or register

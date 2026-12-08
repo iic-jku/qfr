@@ -28,10 +28,11 @@ from typing import TYPE_CHECKING, Any
 
 from qiskit.providers import JobError, JobStatus, JobV1
 from qiskit.result import Result
-from qiskit.result.models import ExperimentResult
+from qiskit.result.models import ExperimentResult, ExperimentResultData
+from typing_extensions import override
 
 from mqt.core.mlir._qiskit import ResultDecodingError, readout
-from mqt.core.plugins.qdmi_batch import Batch, BatchEntry
+from mqt.core.plugins.qdmi_batch import Batch, BatchEntry, FailureStage
 from mqt.core.plugins.qiskit.exceptions import JobExecutionError, JobSubmissionError
 from mqt.core.qdmi import Job as QDMIJobHandle
 
@@ -64,6 +65,7 @@ class QDMIJob(JobV1):
         max_retries: Lifetime replacement limit per confirmed failed entry;
             disabled by default. Cancelled or uncertain jobs are never retried.
         job_parameters: Custom submission parameters retained for replacements.
+        seed: Base seed for the ordered programs in this job.
     """
 
     def __init__(
@@ -75,6 +77,7 @@ class QDMIJob(JobV1):
         memory: bool,
         max_retries: int = 0,
         job_parameters: QDMIJobParameters | None = None,
+        seed: int | None = None,
     ) -> None:
         """Prepare compiled programs without submitting or querying remote jobs.
 
@@ -103,7 +106,7 @@ class QDMIJob(JobV1):
                 {
                     "name": f"circuit-{index}",
                     "memory_slots": program.result_width,
-                    "creg_sizes": [["c", program.result_width]] if program.result_width else [],
+                    "creg_sizes": [["c", program.result_width]] if bool(program.result_width) else [],
                     "metadata": {},
                 },
             )
@@ -111,8 +114,7 @@ class QDMIJob(JobV1):
         ]
         self._shots = shots
         self._memory = memory
-        self._job_parameters = job_parameters.copy() if job_parameters is not None else {}
-        self._submit_group = backend._batch_submitter(self._job_parameters, len(self._programs))  # ruff:ignore[private-member-access] Backend-specific submission policy.
+        self._job_parameters: QDMIJobParameters = job_parameters.copy() if job_parameters is not None else {}
         self._result: Result | None = None
         self._result_layouts = tuple(program.result_layout for program in self._programs)
         for header, layout in zip(self._headers, self._result_layouts, strict=True):
@@ -123,10 +125,10 @@ class QDMIJob(JobV1):
         self._batch: Batch[QDMIJob, ExperimentResult] = Batch(
             self,
             [BatchEntry(i) for i in range(len(programs))],
-            submit=QDMIJob._submit_entry,
+            submit=QDMIJob._submit_programs,
             decode=QDMIJob._collect_result,
-            submit_programs=QDMIJob._submit_programs,
             supports_programs=QDMIJob._supports_programs,
+            seed=seed,
             group_by=[program.program_format for program in self._programs],
             submission_error=lambda job, msg: JobSubmissionError(msg, job=job),
             execution_error=lambda job, msg: JobExecutionError(msg, job=job),
@@ -138,20 +140,21 @@ class QDMIJob(JobV1):
         """Ordered snapshots of inputs, submission attempts, results, and failures."""
         return self._batch.entries
 
-    def _submit_entry(self, index: int) -> QDMIJobHandle:
-        job = self._submit_programs([index])
-        if job is None:
-            msg = "Provider declined a single-program job."
-            raise RuntimeError(msg)
-        return job
-
     def _submit_programs(self, indices: Sequence[int]) -> QDMIJobHandle | None:
         programs = [self._programs[index] for index in indices]
-        return self._submit_group(indices, programs, self._shots, self._destinations[programs[0].program_format])
+        return self._context.try_submit(
+            programs,
+            self._shots,
+            destination=self._destinations[programs[0].program_format],
+            seed=self._batch.seed_for(indices[0]),
+            **self._job_parameters,
+        )
 
     def _supports_programs(self, indices: Sequence[int]) -> bool:
         program_format = self._programs[indices[0]].program_format
-        return self._context.supports(program_format, len(indices), self._shots, **self._job_parameters)
+        return self._context.supports(
+            program_format, len(indices), self._shots, seed=self._batch.seed_for(indices[0]), **self._job_parameters
+        )
 
     def collect(self) -> tuple[BatchEntry[ExperimentResult], ...]:
         """Read existing jobs without replacement executions or aggregate errors.
@@ -174,6 +177,7 @@ class QDMIJob(JobV1):
         self._batch.resubmit(indices, allow_unknown=allow_unknown)
         return self
 
+    @override
     def job_id(self) -> str:
         """Return the first entry's earliest accepted remote job ID.
 
@@ -190,6 +194,7 @@ class QDMIJob(JobV1):
             self._job_id = handle.id
         return self._job_id
 
+    @override
     def cancel(self) -> bool:
         """Disable automatic retries and attempt to cancel every job.
 
@@ -198,6 +203,7 @@ class QDMIJob(JobV1):
         """
         return self._batch.cancel()
 
+    @override
     def result(self) -> Result:
         """Get the result of the job.
 
@@ -224,7 +230,7 @@ class QDMIJob(JobV1):
                 results=[entry.result for entry in self.entries],
             )
         except BaseException as exc:
-            self._batch.record_failure(0, "assembly", exc)
+            self._batch.record_failure(0, FailureStage.ASSEMBLY, exc)
             if not isinstance(exc, Exception):
                 raise
             msg = f"Failed to assemble Qiskit results: {exc}"
@@ -256,13 +262,9 @@ class QDMIJob(JobV1):
             if self._memory:
                 exc.add_note("memory=True and BackendSamplerV2 require valid QDMI SHOTS results.")
             raise
-        return ExperimentResult.from_dict({
-            "success": True,
-            "shots": self._shots,
-            "data": data,
-            "header": header,
-        })
+        return ExperimentResult(shots=self._shots, success=True, data=ExperimentResultData(**data), header=header)
 
+    @override
     def status(self) -> JobStatus:
         """Get the status of the job.
 
@@ -290,10 +292,11 @@ class QDMIJob(JobV1):
         }
 
         statuses = []
-        for entry, qdmi_status in zip(self.entries, self._batch.statuses(), strict=True):
+        for program_status, entry in zip(self._batch.statuses(), self.entries, strict=True):
             if not entry.attempts:
                 statuses.append(JobStatus.INITIALIZING)
                 continue
+            qdmi_status = program_status if program_status is not None else entry.attempts[-1].job_status
             if qdmi_status is None:
                 statuses.append(JobStatus.ERROR)
                 continue
@@ -314,6 +317,7 @@ class QDMIJob(JobV1):
             return JobStatus.INITIALIZING
         return JobStatus.DONE
 
+    @override
     def submit(self, indices: Sequence[int] | None = None) -> None:
         """Submit selected untouched entries, or all remaining untouched entries.
 

@@ -43,9 +43,9 @@ namespace {
 
 using mqt::catalyst::Context;
 using mqt::catalyst::createDevice;
+using mqt::catalyst::JobParameters;
 using mqt::catalyst::QDMIDevice;
 using mqt::runtime::decodeSamples;
-using mqt::runtime::JobParameters;
 using mqt::runtime::marginalCounts;
 using mqt::runtime::marginalProbabilities;
 using mqt::runtime::readout;
@@ -93,14 +93,18 @@ static int getResults(QDMI_Device_Job job, size_t, QDMI_Job_Result result,
   return QDMI_ERROR_NOTSUPPORTED;
 }
 
+static qdmi::Device openThreeQubitDdsimDevice() {
+  return llvm::cantFail(qdmi::builtin_driver::openDevice("mqt.ddsim.default",
+                                                         R"({"custom1":"3"})"));
+}
+
 TEST(CatalystQDMI, ValidatesProviderResultsAndRetainsBinaryParameters) {
-  auto device =
-      llvm::cantFail(qdmi::builtin_driver::openDevice("mqt.ddsim.default"));
+  auto device = openThreeQubitDdsimDevice();
   auto& api =
       const_cast<qdmi::DeviceAPI&>(static_cast<QDMI_Device>(device)->api());
   const auto originalGetResults = api.device_job_get_results;
   setParameter = api.device_job_set_parameter;
-  const auto restore = llvm::make_scope_exit([&] {
+  const auto restore = llvm::scope_exit([&] {
     api.device_job_get_results = originalGetResults;
     api.device_job_set_parameter = setParameter;
   });
@@ -121,9 +125,8 @@ TEST(CatalystQDMI, ValidatesProviderResultsAndRetainsBinaryParameters) {
   };
   auto context = [&] {
     JobParameters parameters;
-    parameters[0] = 42;
     parameters[4] = expected;
-    return Context::create(device, std::move(parameters));
+    return Context::create(device, std::move(parameters), std::nullopt, {}, 42);
   }();
   QDMIDevice recorder(context);
   const auto wires = recorder.AllocateQubits(3);
@@ -138,16 +141,17 @@ TEST(CatalystQDMI, ValidatesProviderResultsAndRetainsBinaryParameters) {
   importer.namedOperation("PauliX", {}, {0});
   const auto program =
       llvm::cantFail(mlir::compileProgram(importer.takeProgram(), device));
-  auto job = llvm::cantFail(mlir::submitProgram(device, program, 2));
+  auto job = llvm::cantFail(mlir::submitProgram(device, program, {.shots = 2}));
   ASSERT_TRUE(llvm::cantFail(job.wait()));
   EXPECT_EQ(decodeSamples(job, 3, 2, 0, program.resultLayout()),
             (std::vector<int8_t>{1, 0, 0, 1, 0, 0}));
   api.device_job_get_results = getResults;
   returnedKeys.clear();
   returnedShots = "100,10 0";
-  EXPECT_EQ(
-      marginalCounts(readout(job, 3, 2, 0, std::nullopt, false), {2, 1, 0}),
-      (std::map<std::string, size_t>{{"100", 2}}));
+  const auto counts = readout(job, 3, 2, 0, std::nullopt, false);
+  EXPECT_TRUE(counts.order.empty());
+  EXPECT_EQ(marginalCounts(counts, {2, 1, 0}),
+            (std::map<std::string, size_t>{{"100", 2}}));
   returnedShots = "10 0,001";
   EXPECT_EQ(decodeSamples(job, 3, 2), (std::vector<int8_t>{0, 0, 1, 1, 0, 0}));
   const mlir::ResultLayout layout{
@@ -156,21 +160,30 @@ TEST(CatalystQDMI, ValidatesProviderResultsAndRetainsBinaryParameters) {
   };
   EXPECT_EQ(decodeSamples(job, 4, 2, 0, layout),
             (std::vector<int8_t>{1, 0, 0, 1, 0, 0, 1, 0}));
-  EXPECT_THROW(decodeSamples(job, 3, 2, 0, layout), std::runtime_error);
+  EXPECT_THROW(std::ignore = decodeSamples(job, 3, 2, 0, layout),
+               std::runtime_error);
+  returnedKeys = "111";
+  returnedCounts = {2};
+  queries.clear();
   for (const auto* malformed :
        {"001", "0000,001", "0x1,001", "00\xFF,001", "000,001,001"}) {
     returnedShots = malformed;
-    EXPECT_THROW(decodeSamples(job, 3, 2), std::runtime_error);
+    EXPECT_THROW(std::ignore = decodeSamples(job, 3, 2), std::runtime_error);
   }
+  EXPECT_TRUE(std::ranges::all_of(queries, [](const auto& query) {
+    return query.second == QDMI_JOB_RESULT_SHOTS;
+  }));
   returnedShots.reset();
-  returnedKeys = "10 0,001";
-  returnedCounts = {2, 3};
+  returnedKeys = "10 0,001,100";
+  returnedCounts = {1, 3, 1};
   queries.clear();
+  EXPECT_EQ(
+      marginalCounts(readout(job, 3, 5, 0, std::nullopt, false), {0, 1, 2}),
+      (std::map<std::string, size_t>{{"001", 2}, {"100", 3}}));
   EXPECT_EQ(marginalCounts(readout(job, 4, 5, 0, layout, false), {3, 2, 1, 0}),
             (std::map<std::string, size_t>{{"0100", 3}, {"1001", 2}}));
-  EXPECT_EQ(
-      marginalProbabilities(readout(job, 4, 5, 0, layout, false), {0, 2}, 5),
-      (std::vector<double>{0.0, 0.6, 0.4, 0.0}));
+  EXPECT_EQ(marginalProbabilities(readout(job, 4, 5, 0, layout, false), {0, 2}),
+            (std::vector<double>{0.0, 0.6, 0.4, 0.0}));
   EXPECT_TRUE(std::ranges::none_of(queries, [](const auto& query) {
     return query.second == QDMI_JOB_RESULT_SHOTS;
   }));
@@ -180,22 +193,22 @@ TEST(CatalystQDMI, ValidatesProviderResultsAndRetainsBinaryParameters) {
   EXPECT_EQ(decodeSamples(job, 4, 5, 0, layout),
             (std::vector<int8_t>{0, 0, 1, 0, 0, 0, 1, 0, 0, 0,
                                  1, 0, 1, 0, 0, 1, 1, 0, 0, 1}));
-  EXPECT_THROW(decodeSamples(job, 3, 4), std::runtime_error);
-  EXPECT_THROW(decodeSamples(job, 3, 6), std::runtime_error);
+  EXPECT_THROW(std::ignore = decodeSamples(job, 3, 4), std::runtime_error);
+  EXPECT_THROW(std::ignore = decodeSamples(job, 3, 6), std::runtime_error);
   returnedKeys = "10x,001";
-  EXPECT_THROW(decodeSamples(job, 3, 5), std::runtime_error);
+  EXPECT_THROW(std::ignore = decodeSamples(job, 3, 5), std::runtime_error);
   returnedShots = "100,001,001,100,001";
-  EXPECT_THROW(readout(job, 3, 5, 0, std::nullopt, false), std::runtime_error);
+  EXPECT_THROW(std::ignore = readout(job, 3, 5, 0, std::nullopt, false),
+               std::runtime_error);
 }
 
 TEST(CatalystQDMI, AggregateReadoutKeepsCountsAndSamplesFromOneJob) {
-  auto device =
-      llvm::cantFail(qdmi::builtin_driver::openDevice("mqt.ddsim.default"));
+  auto device = openThreeQubitDdsimDevice();
   auto& api =
       const_cast<qdmi::DeviceAPI&>(static_cast<QDMI_Device>(device)->api());
   const auto original = api.device_job_get_results;
   const auto restore =
-      llvm::make_scope_exit([&] { api.device_job_get_results = original; });
+      llvm::scope_exit([&] { api.device_job_get_results = original; });
   auto context = Context::create(device);
   api.device_job_get_results = getResults;
   for (const bool countsAvailable : {false, true}) {
@@ -245,11 +258,8 @@ TEST(CatalystQDMI, AggregateReadoutKeepsCountsAndSamplesFromOneJob) {
 
 TEST(CatalystQDMI, MatrixGatesShareCorrelatedTerminalReadouts) {
   constexpr size_t shots = 512;
-  JobParameters parameters;
-  parameters[0] = 42;
-  QDMIDevice runtime(Context::create(
-      llvm::cantFail(qdmi::builtin_driver::openDevice("mqt.ddsim.default")),
-      parameters));
+  QDMIDevice runtime(
+      Context::create(openThreeQubitDdsimDevice(), {}, std::nullopt, {}, 42));
   const auto wires = runtime.AllocateQubits(3);
   runtime.SetDeviceShots(shots);
   // H, S-dagger, and RX(pi/6) give P(q0 = 1) = 3/4.
@@ -298,8 +308,7 @@ TEST(CatalystQDMI, MatrixGatesShareCorrelatedTerminalReadouts) {
 }
 
 TEST(CatalystQDMI, TerminalReadoutPreservesWireOrder) {
-  const auto device =
-      llvm::cantFail(qdmi::builtin_driver::openDevice("mqt.ddsim.default"));
+  const auto device = openThreeQubitDdsimDevice();
   for (const auto format :
        {QDMI_PROGRAM_FORMAT_QASM3, QDMI_PROGRAM_FORMAT_QIRBASESTRING}) {
     QDMIDevice runtime(Context::create(device, {}, format));
@@ -316,13 +325,12 @@ TEST(CatalystQDMI, TerminalReadoutPreservesWireOrder) {
 }
 
 TEST(CatalystQDMI, UntouchedWiresNeedNoSubmission) {
-  const auto device =
-      llvm::cantFail(qdmi::builtin_driver::openDevice("mqt.ddsim.default"));
+  const auto device = openThreeQubitDdsimDevice();
   auto& api =
       const_cast<qdmi::DeviceAPI&>(static_cast<QDMI_Device>(device)->api());
   const auto originalSubmit = api.device_job_submit;
   const auto restore =
-      llvm::make_scope_exit([&] { api.device_job_submit = originalSubmit; });
+      llvm::scope_exit([&] { api.device_job_submit = originalSubmit; });
   api.device_job_submit = [](QDMI_Device_Job) -> int {
     ADD_FAILURE() << "Untouched wires must not submit a provider job";
     return QDMI_ERROR_NOTSUPPORTED;
@@ -339,8 +347,7 @@ TEST(CatalystQDMI, UntouchedWiresNeedNoSubmission) {
 }
 
 TEST(CatalystQDMI, InvalidBasisStateLeavesRecordingUsable) {
-  QDMIDevice runtime(Context::create(
-      llvm::cantFail(qdmi::builtin_driver::openDevice("mqt.ddsim.default"))));
+  QDMIDevice runtime(Context::create(openThreeQubitDdsimDevice()));
   const auto wires = runtime.AllocateQubits(3);
   runtime.SetDeviceShots(4);
   std::vector<int8_t> bits{9, 1, 9, 2};
@@ -360,8 +367,7 @@ TEST(CatalystQDMI, InvalidBasisStateLeavesRecordingUsable) {
 }
 
 TEST(CatalystQDMI, FactoryRetainsContextAndRejectsInvalidLifetimes) {
-  auto context = Context::create(
-      llvm::cantFail(qdmi::builtin_driver::openDevice("mqt.ddsim.default")));
+  auto context = Context::create(openThreeQubitDdsimDevice());
   const auto kwargs = "{'context': " + std::to_string(context->id()) + '}';
   auto runtime = std::unique_ptr<Catalyst::Runtime::QuantumDevice>(
       createDevice(kwargs.c_str()));
@@ -379,7 +385,7 @@ TEST(CatalystQDMI, FactoryRetainsContextAndRejectsInvalidLifetimes) {
   runtime->ReleaseQubits(replacement);
   runtime.reset();
   second.reset();
-  EXPECT_THROW(createDevice(kwargs.c_str()), std::runtime_error);
+  EXPECT_THROW(std::ignore = createDevice(kwargs.c_str()), std::runtime_error);
 }
 
 TEST(CatalystRecorder, ReleasesInternedAttributesPeriodically) {

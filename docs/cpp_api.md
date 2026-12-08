@@ -95,8 +95,8 @@ Runtime component requires no LLVM SDK.
 
 CMake provides the `MQT::mqt-core` imported executable target. Use
 `mqt-core compile` and `mqt-core bench` in custom commands or from the command
-line. DDSIM launches `mqt-core simulate --worker-socket <socket>` as a separate
-process using its internal worker protocol.
+line. DDSIM launches `mqt-core simulate --worker-socket <endpoint>` as a
+separate process using its internal worker protocol.
 
 ```{code-cell} ipython3
 :tags: [remove-cell]
@@ -112,9 +112,10 @@ Build and install MQT Core from source, then request the `Development`
 component. It provides `MQT::CoreDD`, `MQT::CoreQDMI`, and `MQT::CoreBench`. The
 DD, QDMI C++ client, and benchmark libraries are static so LLVM errors stay
 within the consuming binary. Compile consumers with a compatible C++ toolchain.
-Development consumers require an LLVM SDK matching the major and minor version
-used to build MQT Core. CMake finds LLVM and propagates its headers and
-libraries through the imported targets.
+Development consumers require an LLVM SDK with the same major and minor version
+and the same ABI-breaking checks setting as the SDK used to build MQT Core.
+CMake checks compatibility and propagates the LLVM headers and libraries through
+the imported targets.
 
 ```cmake
 find_package(mqt-core CONFIG REQUIRED COMPONENTS Development)

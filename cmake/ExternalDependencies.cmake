@@ -12,6 +12,17 @@ include(FetchContent)
 include(CMakeDependentOption)
 set(FETCH_PACKAGES "")
 
+# Each cibuildwheel run starts with an empty stamp directory. Its wheels share
+# dependency sources even when isolated Python environments reset CMake's cache.
+if(PROJECT_IS_TOP_LEVEL AND "$ENV{CIBUILDWHEEL}" STREQUAL "1")
+  cmake_path(HASH FETCHCONTENT_BASE_DIR _deps_key)
+  set(_wheel_stamp "${PROJECT_SOURCE_DIR}/build/cibuildwheel-stamps/${_deps_key}")
+  if(IS_DIRECTORY "${FETCHCONTENT_BASE_DIR}" AND EXISTS "${_wheel_stamp}")
+    set(FETCHCONTENT_FULLY_DISCONNECTED ON)
+  endif()
+  file(GENERATE OUTPUT "${_wheel_stamp}" CONTENT "")
+endif()
+
 if(BUILD_MQT_CORE_BINDINGS)
   # Detect the installed nanobind package and import it into CMake
   execute_process(
@@ -24,7 +35,7 @@ endif()
 fetchcontent_declare(
   jeff-mlir
   GIT_REPOSITORY https://github.com/unitaryfoundation/jeff-mlir.git
-  GIT_TAG 43b96ad62871e2a5eccf84c63abea45ecaf69ae5
+  GIT_TAG 4b8bdf6018414b451e8a1db3d6c7fb21b9b2eff7
   EXCLUDE_FROM_ALL)
 block()
   # Cap'n Proto defines a global `check` target when BUILD_TESTING is enabled.
@@ -43,19 +54,21 @@ if(MSVC AND TARGET capnp)
 endif()
 
 if(BUILD_MQT_CORE_TESTS)
-  set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-  # Disable the install instructions for GTest, as we do not need them.
-  set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
-  set(GTEST_VERSION 1.17.0 CACHE STRING "Google Test version")
-  set(GTEST_URL https://github.com/google/googletest/archive/refs/tags/v${GTEST_VERSION}.tar.gz)
-  fetchcontent_declare(googletest URL ${GTEST_URL} FIND_PACKAGE_ARGS ${GTEST_VERSION} NAMES GTest)
+  set(GTEST_VERSION 1.18.0 CACHE STRING "Minimum installed GoogleTest version")
+  # renovate: datasource=github-tags depName=google/googletest
+  set(GTEST_REV
+      "063de7e9578f82b369302001269680b4b1553359" # tag=v1.18.0
+      CACHE STRING "GoogleTest source revision")
+  fetchcontent_declare(
+    googletest
+    URL https://github.com/google/googletest/archive/${GTEST_REV}.tar.gz
+    EXCLUDE_FROM_ALL
+    FIND_PACKAGE_ARGS ${GTEST_VERSION} NAMES GTest)
   list(APPEND FETCH_PACKAGES googletest)
 endif()
 
-set(QDMI_MINIMUM_VERSION 1.4.0 CACHE STRING "Minimum QDMI version")
-set(QDMI_VERSION 1.4.0 CACHE STRING "QDMI version")
-set(QDMI_REV
-    "6db03d83ad602aaa9fe928b5c3fc5cce84b10061" # v1.4.0
+set(QDMI_MINIMUM_VERSION 1.4.1)
+set(QDMI_REV "fd9bf856257ee886582b52a13fcbd6663d4787b3"
     CACHE STRING "QDMI identifier (tag, branch or commit hash)")
 set(QDMI_REPO_OWNER "Munich-Quantum-Software-Stack"
     CACHE STRING "QDMI repository owner (change when using a fork)")
@@ -63,8 +76,7 @@ cmake_dependent_option(INSTALL_QDMI "Install QDMI library" ON "MQT_CORE_INSTALL"
 fetchcontent_declare(
   qdmi
   GIT_REPOSITORY https://github.com/${QDMI_REPO_OWNER}/qdmi.git
-  GIT_TAG ${QDMI_REV}
-  FIND_PACKAGE_ARGS ${QDMI_MINIMUM_VERSION})
+  GIT_TAG ${QDMI_REV})
 list(APPEND FETCH_PACKAGES qdmi)
 
 fetchcontent_makeavailable(${FETCH_PACKAGES})

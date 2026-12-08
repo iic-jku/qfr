@@ -55,6 +55,16 @@ def test_basis_states() -> None:
         package.dec_ref_vec(state)
 
 
+def test_seeded_measurement() -> None:
+    """Each explicit seed restarts the measurement on the supplied state."""
+    package = DDPackage(8)
+    state = package.basis_state(8, [BasisStates.plus] * 8)
+    for seed in (0, 2**32 - 1):
+        expected = package.measure_all(state, seed=seed)
+        assert package.measure_all(state, seed=seed) == expected
+    package.dec_ref_vec(state)
+
+
 def test_from_strided_vector() -> None:
     """Preserve offsets, negative strides, and read-only broadcast amplitudes."""
     package = DDPackage(3)

@@ -11,6 +11,7 @@
 #pragma once
 
 #include "mqt/Compiler/CompilationOptions.h"
+#include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 
 #include "mlir/Support/LLVM.h"
 
@@ -84,12 +85,15 @@ void populateQIRPreparationPipeline(mlir::OpPassManager& pm,
 /// Populate the qubit reuse pipeline including its preparation passes.
 void populateQubitReusePipeline(mlir::OpPassManager& pm);
 
-/// Return whether @p minQubits is valid for multi-controlled decomposition.
-[[nodiscard]] bool isDecomposeMultiControlledConfigValid(uint64_t minQubits);
-
 /// Populate the multi-controlled decomposition pass sequence.
 void populateDecomposeMultiControlledPipeline(mlir::OpPassManager& pm,
                                               uint64_t minQubits);
+
+/// Parse a module-level MLIR textual pass pipeline into @p pm.
+///
+/// Accept the pipeline with or without its `builtin.module(...)` anchor.
+[[nodiscard]] llvm::Error parseModulePassPipeline(mlir::StringRef pipeline,
+                                                  mlir::OpPassManager& pm);
 
 /// Parse and run a module-level MLIR textual pass pipeline.
 ///
@@ -105,37 +109,28 @@ runPassPipeline(mlir::ModuleOp moduleOp, mlir::StringRef pipeline,
 
 /// Populate a QC-oriented cleanup pipeline on the given pass manager.
 ///
-/// Adds generic cleanup, unused-qubit removal, register shrinking, and
-/// dead-value removal.
+/// Simplifies classical values and removes unused qubits and symbols.
 void populateQCCleanupPipeline(mlir::OpPassManager& pm);
 
-/// Run QC cleanup that preserves defined values on every syntactic loop edge.
-///
-/// Source formats cannot represent the poison backedge values introduced by
-/// RemoveDeadValues, even when those edges are unreachable.
-void populateQCExportPipeline(mlir::OpPassManager& pm);
-
-/// Lower bounded loops and quantum modifiers for flat OpenQASM 2 output.
-void populateOpenQASM2PreparationPipeline(mlir::OpPassManager& pm,
-                                          mlir::mqt::PayloadSpecAttr payload);
+/// Canonicalize QC and remove unused qubits and symbols.
+void populateQCStructuralCleanupPipeline(mlir::OpPassManager& pm);
 
 /// Populate a QCO-oriented cleanup pipeline on the given pass manager.
 ///
-/// Adds generic cleanup, unused-qubit removal, tensor shrinking, and
-/// dead-value removal. Set @p removeUnusedValues to false to retain unused
-/// tensor slots for potential ancillas and
-/// defer signature changes until after decomposition and placement.
+/// Simplifies classical values and removes unused qubits and symbols.
+/// Set @p shrinkQubitTensors to false to retain unused tensor slots as
+/// potential ancillas until after decomposition and placement.
 void populateQCOCleanupPipeline(mlir::OpPassManager& pm,
-                                bool removeUnusedValues = true);
+                                bool shrinkQubitTensors = true);
 
 /// Populate a QIR-oriented cleanup pipeline on the given pass manager.
 ///
-/// Promotes local memory to SSA values, simplifies QIR, and refreshes metadata.
-void populateQIRCleanupPipeline(mlir::OpPassManager& pm, bool useAdaptive);
+/// Promotes local memory to SSA values, simplifies QIR, checks Base Profile
+/// instructions, and refreshes metadata.
+void populateQIRCleanupPipeline(mlir::OpPassManager& pm,
+                                mlir::QIRProfile profile);
 
-/// Populate a `jeff`-oriented cleanup pipeline on the given pass manager.
-///
-/// Adds generic cleanup and dead-value removal after lowering to jeff.
+/// Canonicalize jeff IR and eliminate common subexpressions.
 void populateJeffCleanupPipeline(mlir::OpPassManager& pm);
 
 /// Run the QC-oriented cleanup pipeline on a module.
@@ -146,8 +141,8 @@ void populateJeffCleanupPipeline(mlir::OpPassManager& pm);
 runQCOCleanupPipeline(mlir::ModuleOp moduleOp);
 
 /// Run the QIR-oriented cleanup pipeline on a module.
-[[nodiscard]] mlir::LogicalResult runQIRCleanupPipeline(mlir::ModuleOp moduleOp,
-                                                        bool useAdaptive);
+[[nodiscard]] mlir::LogicalResult
+runQIRCleanupPipeline(mlir::ModuleOp moduleOp, mlir::QIRProfile profile);
 
 /// Run the `jeff`-oriented cleanup pipeline on a module.
 [[nodiscard]] mlir::LogicalResult
