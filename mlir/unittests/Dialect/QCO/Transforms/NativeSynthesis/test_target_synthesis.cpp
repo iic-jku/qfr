@@ -3126,19 +3126,17 @@ TEST_F(TargetSynthesisTest, PropagatesZFramesOnControlsOfCX) {
                                valid(OperationCapability::create("sx", 1, 0)),
                                valid(OperationCapability::create("cx", 2, 0)),
                            })));
-  const auto circuit = [](QCOProgramBuilder& builder) {
+  auto expected = build([](QCOProgramBuilder& builder) {
     auto control = builder.rz(0.7, builder.staticQubit(0));
     auto targetWire = builder.rz(0.37, builder.staticQubit(1));
     auto [c, t] = builder.cx(control, targetWire);
     builder.sink(builder.rz(-0.7, c));
     builder.sink(builder.rz(-0.37, t));
     return llvm::SmallVector<Value>{};
-  };
-  auto expected = build(circuit);
-  auto actual = build(circuit);
-  mlir::IRRewriter rewriter(context.get());
-  ASSERT_TRUE(mlir::succeeded(
-      mlir::qco::decomposition::propagateZFrames(rewriter, *actual, target)));
+  });
+  OwningOpRef<ModuleOp> actual = expected->clone();
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *actual, target, mlir::qco::createTargetNativeSynthesis())));
   EXPECT_EQ(countOps<RZOp>(*actual), 2U);
   expectEquivalent(expected, actual);
 }
