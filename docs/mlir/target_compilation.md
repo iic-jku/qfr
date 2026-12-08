@@ -239,10 +239,11 @@ reusable gate definitions because they can affect relative phase.
 
 ### Native single-qubit gates
 
-A Hadamard and a tunable `rz` or `p` gate form the `hz` basis. The compiler
-implements a general single-qubit operation with up to two Hadamards and three Z
-rotations. For a `p` target it also accounts for the global phase of each
-rotation. The same decomposition accepts runtime angles.
+The `hz` basis requires Hadamard and either `rz` or `p` with an unrestricted
+angle. MQT Core synthesizes a general single-qubit gate with at most two
+Hadamards and three Z rotations, including when its angles are known only at
+runtime. On a `p` target, the synthesis includes the phase correction for each Z
+rotation.
 
 The
 [GPi/GPi2 gate set](https://docs.ionq.com/features/getting-started-with-native-gates)

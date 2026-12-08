@@ -154,6 +154,16 @@ runPass(ModuleOp module, std::unique_ptr<mlir::Pass> pass) {
   return manager.run(module);
 }
 
+[[nodiscard]] static mlir::LogicalResult bindAngleAndFold(ModuleOp moduleOp,
+                                                          double angle) {
+  auto function = mainFunction(moduleOp);
+  auto builder = mlir::OpBuilder::atBlockBegin(&function.front());
+  auto constant = mlir::arith::ConstantOp::create(
+      builder, function.getLoc(), builder.getF64FloatAttr(angle));
+  function.getArgument(0).replaceAllUsesWith(constant);
+  return runPass(moduleOp, mlir::createCanonicalizerPass());
+}
+
 [[nodiscard]] static mlir::PayloadSpecification makePayloadSpecification() {
   mlir::PayloadFormat format;
   format.id = "mqt.test.payload";
@@ -372,13 +382,7 @@ TEST_F(TargetSynthesisTest, HadamardAndVariablePhasePreserveFullUnitary) {
       EXPECT_EQ(countOps<HOp>(*actual), 2U);
       EXPECT_EQ(countOps<RZOp>(*actual) + countOps<POp>(*actual), 3U);
       if (runtime) {
-        mlir::OpBuilder builder(context.get());
-        builder.setInsertionPointToStart(&function.getBody().front());
-        auto constant = mlir::arith::ConstantOp::create(
-            builder, function.getLoc(), builder.getF64FloatAttr(theta));
-        function.getArgument(0).replaceAllUsesWith(constant.getResult());
-        ASSERT_TRUE(
-            mlir::succeeded(runPass(*actual, mlir::createCanonicalizerPass())));
+        ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(*actual, theta)));
       }
       expectEquivalent(expected, actual);
     }
@@ -549,14 +553,8 @@ TEST_F(TargetSynthesisTest, ZSXXSynthesisPreservesFullUnitary) {
                 runPass(*actual, mlir::qco::createVerifyTargetConformance())));
             EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*actual)));
             if (parameterIndex) {
-              mlir::OpBuilder builder(context.get());
-              builder.setInsertionPointToStart(&function.getBody().front());
-              auto constant = mlir::arith::ConstantOp::create(
-                  builder, function.getLoc(),
-                  builder.getF64FloatAttr(*parameterIndex == 0 ? theta : .42));
-              function.getArgument(0).replaceAllUsesWith(constant.getResult());
-              ASSERT_TRUE(mlir::succeeded(
-                  runPass(*actual, mlir::createCanonicalizerPass())));
+              ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(
+                  *actual, *parameterIndex == 0 ? theta : .42)));
             }
             expectEquivalent(expected, actual);
           }
@@ -2885,14 +2883,7 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionComposesNativePhaseFactors) {
         OwningOpRef<ModuleOp> expected = original->clone();
         OwningOpRef<ModuleOp> boundActual = actual->clone();
         for (auto moduleOp : {expected.get(), boundActual.get()}) {
-          auto entry = mainFunction(moduleOp);
-          mlir::OpBuilder builder(context.get());
-          builder.setInsertionPointToStart(&entry.getBody().front());
-          auto constant = mlir::arith::ConstantOp::create(
-              builder, entry.getLoc(), builder.getF64FloatAttr(angle));
-          entry.getArgument(0).replaceAllUsesWith(constant.getResult());
-          ASSERT_TRUE(mlir::succeeded(
-              runPass(moduleOp, mlir::createCanonicalizerPass())));
+          ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, angle)));
         }
         expectEquivalent(expected, boundActual);
       }
@@ -3330,14 +3321,7 @@ TEST_F(TargetSynthesisTest, EquatorialFrameAbsorptionPreservesScalarDominance) {
       auto expected = OwningOpRef<ModuleOp>(original->clone());
       auto actual = OwningOpRef<ModuleOp>(synthesized->clone());
       for (auto moduleOp : {*expected, *actual}) {
-        auto function = mainFunction(moduleOp);
-        mlir::OpBuilder builder(context.get());
-        builder.setInsertionPointToStart(&function.getBody().front());
-        auto constant = mlir::arith::ConstantOp::create(
-            builder, function.getLoc(), builder.getF64FloatAttr(angle));
-        function.getArgument(0).replaceAllUsesWith(constant);
-        ASSERT_TRUE(mlir::succeeded(
-            runPass(moduleOp, mlir::createCanonicalizerPass())));
+        ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, angle)));
       }
       expectEquivalent(expected, actual);
     }
@@ -3403,14 +3387,7 @@ TEST_F(TargetSynthesisTest, MixedZFramesPreservePhaseAndBalancedExpressions) {
     auto expected = OwningOpRef<ModuleOp>(original->clone());
     auto actual = OwningOpRef<ModuleOp>(propagated->clone());
     for (auto moduleOp : {*expected, *actual}) {
-      auto main = mainFunction(moduleOp);
-      mlir::OpBuilder builder(context.get());
-      builder.setInsertionPointToStart(&main.getBody().front());
-      auto constant = mlir::arith::ConstantOp::create(
-          builder, main.getLoc(), builder.getF64FloatAttr(angle));
-      main.getArgument(0).replaceAllUsesWith(constant);
-      ASSERT_TRUE(
-          mlir::succeeded(runPass(moduleOp, mlir::createCanonicalizerPass())));
+      ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, angle)));
     }
     expectEquivalent(expected, actual);
   }
@@ -3620,14 +3597,7 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
         auto expected = OwningOpRef<ModuleOp>(original->clone());
         auto actual = OwningOpRef<ModuleOp>(synthesized->clone());
         for (auto moduleOp : {*expected, *actual}) {
-          auto function = mainFunction(moduleOp);
-          mlir::OpBuilder builder(context.get());
-          builder.setInsertionPointToStart(&function.getBody().front());
-          auto constant = mlir::arith::ConstantOp::create(
-              builder, function.getLoc(), builder.getF64FloatAttr(angle));
-          function.getArgument(0).replaceAllUsesWith(constant);
-          ASSERT_TRUE(mlir::succeeded(
-              runPass(moduleOp, mlir::createCanonicalizerPass())));
+          ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, angle)));
         }
         ::mqt::test::expectFullUnitaryEqual(
             *expected, *actual, 2,
