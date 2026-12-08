@@ -361,9 +361,8 @@ public:
 
   explicit PrepareTargetCompilationPass(
       TargetEnvironment environment, bool allToAllOnly = false,
-      const MappingOptions& mapping = {},
-      TargetSource source = TargetSource::Explicit)
-      : environment_(std::move(environment)), mapping_(mapping),
+      MappingOptions mapping = {}, TargetSource source = TargetSource::Explicit)
+      : environment_(std::move(environment)), mapping_(std::move(mapping)),
         allToAllOnly_(allToAllOnly), source_(source) {}
 
 protected:
