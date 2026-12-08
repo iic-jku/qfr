@@ -13,6 +13,7 @@ file(GLOB_RECURSE QUBIT_MANAGEMENT "${CMAKE_CURRENT_SOURCE_DIR}/QubitManagement/
 add_mlir_dialect_library(
   MLIRQCDialect
   QCOps.cpp
+  QuantumReleaseOrder.cpp
   ${MODIFIERS}
   ${OPERATIONS}
   ${QUBIT_MANAGEMENT}
@@ -24,12 +25,15 @@ add_mlir_dialect_library(
   LINK_LIBS
   PRIVATE
   MLIRCBitDialect
+  MLIRControlFlowInterfaces
   MLIRFuncDialect
+  MLIRMemRefDialect
   MLIRIR
   MLIRInferTypeOpInterface
   MLIRMQTUtils
   MLIRSideEffectInterfaces
-  MLIRTransformUtils)
+  MLIRTransformUtils
+  MLIRViewLikeInterface)
 
 mqt_mlir_target_use_project_options(MLIRQCDialect)
 

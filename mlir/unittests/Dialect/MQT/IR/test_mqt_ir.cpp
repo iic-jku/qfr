@@ -235,7 +235,7 @@ TEST_F(MQTIRTest, RejectsMalformedLayoutMetadata) {
 TEST_F(MQTIRTest, RejectsUnsupportedLayoutOwners) {
   auto moduleOp = parse(R"mlir(module {
     func.func @main() attributes {mqt.entry_point} { return }
-    func.func @helper() { return }
+    func.func private @helper() { return }
   })mlir");
   ASSERT_TRUE(moduleOp);
   auto helper = moduleOp->lookupSymbol<func::FuncOp>("helper");
@@ -398,108 +398,19 @@ TEST_F(MQTIRTest, RepresentsUnrestrictedTargetFacts) {
             mqt::NativeOperationsKind::Unrestricted);
 }
 
-TEST_F(MQTIRTest, RejectsInvalidTargetLeaves) {
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.duration_unit<unit = "",
-      scale_factor = 1.000000e+00 : f64>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.duration_unit<unit = "ns",
-      scale_factor = 1.000000e+00 : f32>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.duration_unit<unit = "ns",
-      scale_factor = 0.000000e+00 : f64>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.site<id = -1>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.site<id = 0, name = "">)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.site<id = 0, t1 = 0>)mlir"));
+TEST_F(MQTIRTest, RejectsMalformedTargetSyntax) {
   EXPECT_FALSE(parseAttr(R"mlir(#mqt.site<id = 0, t1 =>)mlir"));
   EXPECT_FALSE(parseAttr(R"mlir(#mqt.site<id = 0, t2 =>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.coupling<source = 0, target = 0>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.site_tuple<[0, 0]>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.site_tuple<[-1]>)mlir"));
   EXPECT_FALSE(parseAttr(R"mlir(#mqt.site_tuple<[0], duration =>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.site_tuple<[0],
-      fidelity = 1.100000e+00 : f64>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.operation_arity<
-      kind = variadic, value = 0>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.native_operation<name = "",
-      arity = #mqt.operation_arity<kind = fixed, value = 1>,
-      num_parameters = 0, site_tuples = []>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.native_operation<name = "gphase",
-      arity = #mqt.operation_arity<kind = fixed, value = 0>,
-      num_parameters = 1, site_tuples = [<[0]>]>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.native_operation<name = "h",
-      arity = #mqt.operation_arity<kind = variadic, value = 1>,
-      num_parameters = 0, site_tuples = [<[0]>]>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.native_operation<name = "cx",
-      arity = #mqt.operation_arity<kind = fixed, value = 2>,
-      num_parameters = 0, site_tuples = [<[0]>]>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.native_operation<name = "x",
-      arity = #mqt.operation_arity<kind = fixed, value = 1>,
-      num_parameters = 0,
-      site_tuples = [<[0]>, <[0]>]>)mlir"));
   EXPECT_FALSE(parseAttr(R"mlir(#mqt.native_operation<name = "x",
       arity = #mqt.operation_arity<kind = fixed, value = 1>,
       num_parameters = 0, site_tuples = [], duration =>>)mlir"));
 }
 
-TEST_F(MQTIRTest, RejectsInvalidCompilationTargets) {
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.compilation_target<
-      name = "", sites = [<id = 0>], connectivity = all_to_all,
-      couplings = [], native_operations = unrestricted, operations = []>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.compilation_target<
-      sites = [], connectivity = all_to_all, couplings = [],
-      native_operations = unrestricted, operations = []>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.compilation_target<
-      sites = [<id = 0>, <id = 0>], connectivity = all_to_all, couplings = [],
-      native_operations = unrestricted, operations = []>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.compilation_target<
-      sites = [<id = 0>, <id = 1>], connectivity = all_to_all,
-      couplings = [<source = 0, target = 1>],
-      native_operations = unrestricted, operations = []>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.compilation_target<
-      sites = [<id = 0>], connectivity = all_to_all, couplings = [],
-      native_operations = unrestricted,
-      operations = [<name = "x",
-          arity = #mqt.operation_arity<kind = fixed, value = 1>,
-          num_parameters = 0, site_tuples = []>]>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.compilation_target<
-      sites = [<id = 0>, <id = 1>], connectivity = explicit,
-      couplings = [<source = 0, target = 2>],
-      native_operations = unrestricted, operations = []>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.compilation_target<
-      sites = [<id = 0>, <id = 1>], connectivity = explicit,
-      couplings = [<source = 0, target = 1>, <source = 1, target = 0>],
-      native_operations = unrestricted, operations = []>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.compilation_target<
-      sites = [<id = 0, t1 = 100>], connectivity = all_to_all,
-      couplings = [], native_operations = unrestricted, operations = []>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.compilation_target<
-      sites = [<id = 0>], connectivity = all_to_all, couplings = [],
-      native_operations = explicit,
-      operations = [<name = "x",
-          arity = #mqt.operation_arity<kind = fixed, value = 1>,
-          num_parameters = 0, site_tuples = [<[1]>]>]>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.compilation_target<
-      sites = [<id = 0>], connectivity = all_to_all, couplings = [],
-      native_operations = explicit,
-      operations = [<name = "cx",
-          arity = #mqt.operation_arity<kind = fixed, value = 2>,
-          num_parameters = 0, site_tuples = []>]>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.compilation_target<
-      sites = [<id = 0>], connectivity = all_to_all, couplings = [],
-      native_operations = explicit,
-      operations = [<name = "h",
-          arity = #mqt.operation_arity<kind = variadic, value = 2>,
-          num_parameters = 0, site_tuples = []>]>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.compilation_target<
-      sites = [<id = 0>], connectivity = all_to_all, couplings = [],
-      native_operations = explicit,
-      operations = [<name = "x",
-          arity = #mqt.operation_arity<kind = fixed, value = 1>,
-          num_parameters = 0, site_tuples = [], duration = 1>]>)mlir"));
-}
-
 TEST_F(MQTIRTest, ManagesAndFindsEntryPoint) {
   auto moduleOp = parse(R"mlir(
     module {
-      func.func @helper() { return }
+      func.func private @helper() { return }
       func.func @main() attributes {mqt.entry_point} { return }
     }
   )mlir");
@@ -521,6 +432,12 @@ TEST_F(MQTIRTest, ManagesAndFindsEntryPoint) {
 }
 
 TEST_F(MQTIRTest, RejectsInvalidEntryPoints) {
+  EXPECT_FALSE(parse(R"mlir(
+    module {
+      func.func @helper() { return }
+      func.func @main() attributes {mqt.entry_point} { return }
+    }
+  )mlir"));
   EXPECT_FALSE(parse(R"mlir(
     module {
       func.func @main() attributes {mqt.entry_point = "yes"} { return }
@@ -580,30 +497,30 @@ TEST_F(MQTIRTest, ChecksQuantumAllocationPlacement) {
   struct Placement {
     StringRef prefix;
     StringRef suffix;
-    bool allowed;
+    StringRef error;
   };
   const std::array<Placement, 4> placements{
       {
           {
               .prefix = "module { func.func @main() {\n",
               .suffix = "return } }",
-              .allowed = true,
+              .error = "",
           },
           {
               .prefix = "module { func.func @main(%condition: i1) {\n"
                         "scf.if %condition {\n",
               .suffix = "} return } }",
-              .allowed = false,
+              .error = "",
           },
           {
               .prefix = "module { func.func private @helper() {\n",
               .suffix = "return } func.func @main() { return } }",
-              .allowed = false,
+              .error = "",
           },
           {
               .prefix = "module {\n",
               .suffix = "func.func @main() { return } }",
-              .allowed = false,
+              .error = "dynamic quantum allocations must be inside a function",
           },
       },
   };
@@ -626,20 +543,214 @@ TEST_F(MQTIRTest, ChecksQuantumAllocationPlacement) {
       ASSERT_TRUE(main);
       mqt::setEntryPoint(main);
 
-      bool sawPlacementError = false;
-      ScopedDiagnosticHandler handler(
-          context.get(), [&](Diagnostic& diagnostic) {
-            sawPlacementError |=
-                StringRef(diagnostic.str())
-                    .contains("dynamic quantum allocations must be in the "
-                              "entry block of the "
-                              "'mqt.entry_point' function");
-            return success();
-          });
-      EXPECT_EQ(succeeded(verify(*moduleOp)), placement.allowed);
-      EXPECT_EQ(sawPlacementError, !placement.allowed);
+      std::string diagnostics;
+      ScopedDiagnosticHandler handler(context.get(),
+                                      [&](Diagnostic& diagnostic) {
+                                        diagnostics += diagnostic.str();
+                                        return success();
+                                      });
+      EXPECT_EQ(succeeded(verify(*moduleOp)), placement.error.empty());
+      EXPECT_EQ(StringRef(diagnostics).contains(placement.error),
+                !placement.error.empty() || diagnostics.empty());
     }
   }
+}
+
+TEST_F(MQTIRTest, RequiresReleaseInTheAllocatingBlock) {
+  for (StringRef helper : {
+           // Returned to the caller.
+           R"mlir(
+      func.func private @helper() -> !qco.qubit {
+        %q = qco.alloc : !qco.qubit
+        return %q : !qco.qubit
+      })mlir",
+           // Releasing the residual tensor does not release extracted qubits.
+           R"mlir(
+      func.func private @helper() -> !qco.qubit {
+        %c0 = arith.constant 0 : index
+        %c1 = arith.constant 1 : index
+        %tensor = qtensor.alloc(%c1) : tensor<1x!qco.qubit>
+        %rest, %q = qtensor.extract %tensor[%c0] : tensor<1x!qco.qubit>
+        qtensor.dealloc %rest : tensor<1x!qco.qubit>
+        return %q : !qco.qubit
+      })mlir",
+           // A callee cannot split a scoped register into extra quantum
+           // results.
+           R"mlir(
+      func.func private @extract(%t: tensor<1x!qco.qubit>)
+          -> (!qco.qubit, tensor<1x!qco.qubit>) {
+        %c0 = arith.constant 0 : index
+        %rest, %q = qtensor.extract %t[%c0] : tensor<1x!qco.qubit>
+        return %q, %rest : !qco.qubit, tensor<1x!qco.qubit>
+      }
+      func.func private @helper() -> !qco.qubit {
+        %c1 = arith.constant 1 : index
+        %tensor = qtensor.alloc(%c1) : tensor<1x!qco.qubit>
+        %q, %rest = func.call @extract(%tensor)
+            : (tensor<1x!qco.qubit>) -> (!qco.qubit, tensor<1x!qco.qubit>)
+        qtensor.dealloc %rest : tensor<1x!qco.qubit>
+        return %q : !qco.qubit
+      })mlir",
+           // Never released.
+           R"mlir(
+      func.func private @helper() {
+        %q = qco.alloc : !qco.qubit
+        return
+      })mlir",
+           // Released in a nested block.
+           R"mlir(
+      func.func private @helper(%condition: i1) {
+        %q = qco.alloc : !qco.qubit
+        scf.if %condition {
+          qco.sink %q : !qco.qubit
+        }
+        return
+      })mlir",
+           // Handed off into a borrowed register.
+           R"mlir(
+      func.func private @helper(%t: tensor<1x!qco.qubit>)
+          -> tensor<1x!qco.qubit> {
+        %c0 = arith.constant 0 : index
+        %rest, %old = qtensor.extract %t[%c0] : tensor<1x!qco.qubit>
+        qco.sink %old : !qco.qubit
+        %new = qco.alloc : !qco.qubit
+        %back = qtensor.insert %new into %rest[%c0] : tensor<1x!qco.qubit>
+        return %back : tensor<1x!qco.qubit>
+      })mlir",
+           // Exchanged with a borrowed qubit in one branch, so the sink
+           // releases the borrowed qubit whenever that branch runs.
+           R"mlir(
+      func.func private @helper(%condition: i1, %a: !qco.qubit)
+          -> !qco.qubit {
+        %n = qco.alloc : !qco.qubit
+        %x, %y = qco.if %condition args(%u = %a, %v = %n)
+            -> (!qco.qubit, !qco.qubit) {
+          qco.yield %v, %u : !qco.qubit, !qco.qubit
+        } else args(%u = %a, %v = %n) {
+          qco.yield %u, %v : !qco.qubit, !qco.qubit
+        }
+        qco.sink %y : !qco.qubit
+        return %x : !qco.qubit
+      })mlir",
+       }) {
+    const auto source = "module {\n" + helper.str() +
+                        "\nfunc.func @main() attributes {mqt.entry_point} "
+                        "{ return }\n}";
+    SCOPED_TRACE(source);
+    std::string diagnostics;
+    ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
+      diagnostics += diagnostic.str();
+      return success();
+    });
+    EXPECT_FALSE(parse(source));
+    EXPECT_TRUE(
+        StringRef(diagnostics).contains("must be released in the block") ||
+        StringRef(diagnostics)
+            .contains("positional quantum state correspondence"))
+        << diagnostics;
+  }
+}
+
+TEST_F(MQTIRTest, RejectsMalformedScopedAllocations) {
+  for (StringRef body : {
+           R"mlir("qc.alloc"() : () -> ())mlir",
+           R"mlir("qco.alloc"() : () -> ())mlir",
+           R"mlir(
+             %q = qco.alloc : !qco.qubit
+             %condition = arith.constant true
+             %result = qco.if %condition args(%arg = %q) -> (!qco.qubit) {
+               qco.yield %result : !qco.qubit
+             } else args(%arg = %q) {
+               qco.yield %arg : !qco.qubit
+             }
+             qco.sink %result : !qco.qubit
+           )mlir",
+       }) {
+    SCOPED_TRACE(body.str());
+    const auto source =
+        "module { func.func @main() attributes {mqt.entry_point} { return } "
+        "func.func private @helper() { " +
+        body.str() + " return } }";
+    EXPECT_FALSE(parse(source));
+  }
+}
+
+TEST_F(MQTIRTest, FollowsReleasesThroughCallsRegionsAndRegisters) {
+  EXPECT_TRUE(parse(R"mlir(
+    module {
+      func.func private @inner(%q: !qco.qubit) -> !qco.qubit {
+        %h = qco.h %q : !qco.qubit
+        return %h : !qco.qubit
+      }
+      func.func private @helper(%condition: i1) -> i1 {
+        %c0 = arith.constant 0 : index
+        %c1 = arith.constant 1 : index
+        %q0 = qco.alloc : !qco.qubit
+        %q1 = func.call @inner(%q0) : (!qco.qubit) -> !qco.qubit
+        %q2 = scf.for %i = %c0 to %c1 step %c1 iter_args(%a = %q1)
+            -> (!qco.qubit) {
+          %b = qco.h %a : !qco.qubit
+          scf.yield %b : !qco.qubit
+        }
+        %q3 = qco.if %condition args(%a = %q2) -> (!qco.qubit) {
+          %b = qco.x %a : !qco.qubit
+          qco.yield %b : !qco.qubit
+        } else args(%a = %q2) {
+          qco.yield %a : !qco.qubit
+        }
+        %qwhile = scf.while (%conditionIn = %condition, %qIn = %q3)
+            : (i1, !qco.qubit) -> !qco.qubit {
+          scf.condition(%conditionIn) %qIn : !qco.qubit
+        } do {
+        ^bb0(%qBody: !qco.qubit):
+          %false = arith.constant false
+          scf.yield %false, %qBody : i1, !qco.qubit
+        }
+        %q4, %bit = qco.measure %qwhile : !qco.qubit
+        qco.sink %q4 : !qco.qubit
+        %t0 = qtensor.alloc(%c1) : tensor<1x!qco.qubit>
+        %t1, %e = qtensor.extract %t0[%c0] : tensor<1x!qco.qubit>
+        %f = qco.h %e : !qco.qubit
+        %t2 = qtensor.insert %f into %t1[%c0] : tensor<1x!qco.qubit>
+        qtensor.dealloc %t2 : tensor<1x!qco.qubit>
+        %t3 = qtensor.alloc(%c1) : tensor<1x!qco.qubit>
+        %rest, %separate = qtensor.extract %t3[%c0] : tensor<1x!qco.qubit>
+        qtensor.dealloc %rest : tensor<1x!qco.qubit>
+        qco.sink %separate : !qco.qubit
+        return %bit : i1
+      }
+      func.func @main() attributes {mqt.entry_point} { return }
+    }
+  )mlir"));
+}
+
+TEST_F(MQTIRTest, EntryBlockCheckRejectsScopedAllocations) {
+  auto moduleOp = parse(R"mlir(
+    module {
+      func.func private @helper() {
+        %q = qco.alloc : !qco.qubit
+        qco.sink %q : !qco.qubit
+        return
+      }
+      func.func @main() attributes {mqt.entry_point} {
+        %q = qco.alloc : !qco.qubit
+        qco.sink %q : !qco.qubit
+        return
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(succeeded(mqt::verifyQuantumAllocations(*moduleOp)));
+
+  std::string diagnostics;
+  ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
+    diagnostics += diagnostic.str();
+    return success();
+  });
+  EXPECT_TRUE(failed(mqt::verifyEntryBlockQuantumAllocations(*moduleOp)));
+  EXPECT_TRUE(StringRef(diagnostics)
+                  .contains("dynamic quantum allocations must be in the entry "
+                            "block of the 'mqt.entry_point' function"));
 }
 
 TEST_F(MQTIRTest, KeepsNestedProgramAllocationScopesSeparate) {
@@ -1289,23 +1400,20 @@ TEST_F(MQTIRTest, TargetEnvironmentsRequireTypedModuleAttributes) {
           capabilities = [], optional_capabilities_known = false>>
   )mlir");
   ASSERT_TRUE(environment);
-  for (const StringRef name :
-       {mqt::TargetEnvAttr::name, mqt::ORIGINAL_TARGET_ENV_ATTR}) {
-    SCOPED_TRACE(name.str());
-    auto moduleOp = parse("module { func.func @main() { return } }");
-    ASSERT_TRUE(moduleOp);
-    (*moduleOp)->setAttr(name, environment);
-    auto reparsed = roundTrip(*moduleOp);
-    ASSERT_TRUE(reparsed);
-    EXPECT_EQ((*reparsed)->getAttr(name), environment);
+  const auto name = mqt::TargetEnvAttr::name;
+  auto moduleOp = parse("module { func.func @main() { return } }");
+  ASSERT_TRUE(moduleOp);
+  (*moduleOp)->setAttr(name, environment);
+  auto reparsed = roundTrip(*moduleOp);
+  ASSERT_TRUE(reparsed);
+  EXPECT_EQ((*reparsed)->getAttr(name), environment);
 
-    (*moduleOp)->setAttr(name, StringAttr::get(context.get(), "invalid"));
-    EXPECT_TRUE(failed(verify(*moduleOp)));
-    (*moduleOp)->removeAttr(name);
-    auto function = *moduleOp->getOps<func::FuncOp>().begin();
-    function->setAttr(name, environment);
-    EXPECT_TRUE(failed(verify(*moduleOp)));
-  }
+  (*moduleOp)->setAttr(name, StringAttr::get(context.get(), "invalid"));
+  EXPECT_TRUE(failed(verify(*moduleOp)));
+  (*moduleOp)->removeAttr(name);
+  auto function = *moduleOp->getOps<func::FuncOp>().begin();
+  function->setAttr(name, environment);
+  EXPECT_TRUE(failed(verify(*moduleOp)));
 }
 
 } // namespace

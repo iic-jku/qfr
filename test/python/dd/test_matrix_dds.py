@@ -127,8 +127,28 @@ def test_from_matrix_dimensions() -> None:
     for shape in ((2, 3), (3, 3)):
         with pytest.raises(ValueError, match=r"square|power of two"):
             package.from_matrix(np.zeros(shape, dtype=np.complex128))
-    with pytest.raises(RuntimeError, match="capacity"):
+    with pytest.raises(ValueError, match="capacity"):
         package.from_matrix(np.zeros((4, 4), dtype=np.complex128))
+
+
+def test_tensor_and_trace_widths() -> None:
+    """Check that the native width errors reach Python as ValueError."""
+    package = DDPackage(2)
+    x = package.from_matrix(np.array([[0, 1], [1, 0]], dtype=np.complex128))
+    xx = package.matrix_kronecker(x, x, 1)
+    with pytest.raises(ValueError, match="capacity"):
+        package.matrix_kronecker(xx, x, 1)
+    with pytest.raises(ValueError, match="does not cover"):
+        package.matrix_kronecker(x, x, 0)
+    state = package.zero_state(2)
+    with pytest.raises(ValueError, match="capacity"):
+        package.vector_kronecker(state, state, 0)
+    with pytest.raises(ValueError, match="does not cover"):
+        package.trace(xx, 1)
+    with pytest.raises(ValueError, match="does not cover"):
+        package.partial_trace(xx, [True])
+    assert package.trace(xx, np.iinfo(np.uintp).max) == 0
+    np.testing.assert_array_equal(package.partial_trace(xx, [False, False, True]).get_matrix(2), xx.get_matrix(2))
 
 
 def test_invalid_identity_path() -> None:

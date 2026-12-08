@@ -15,6 +15,7 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/SourceMgr.h"
 
 #include <cstddef>
@@ -62,6 +63,14 @@ translateOpenQASMToQC(llvm::SourceMgr& sourceMgr, MLIRContext* context,
 [[nodiscard]] OwningOpRef<ModuleOp>
 translateOpenQASMToQC(StringRef source, MLIRContext* context,
                       const OpenQASMImportOptions& options = {});
+
+namespace detail {
+/// Supply catalog bodies for opaque gates supported by the OpenQASM 2 receiver.
+[[nodiscard]] LogicalResult defineNativeOpenQASM2OpaqueGates(
+    ModuleOp moduleOp,
+    llvm::function_ref<bool(StringRef name, size_t parameters, size_t qubits)>
+        supportsGate);
+} // namespace detail
 
 } // namespace qc
 

@@ -200,7 +200,7 @@ public:
         routing[sites[wire]] = sites[destination];
       }
     }
-    module_->setAttr("mqt.layout", layout_->toAttr(module_.getContext()));
+    module_->setAttr(mqt::kLayoutAttr, layout_->toAttr(module_.getContext()));
     return success();
   }
 
@@ -812,9 +812,11 @@ private:
               1, searchMemoryLimit /
                      (sizeof(Node) + 2 * nsites * sizeof(QubitIndex)))) {}
 
+    [[nodiscard]] bool full() const { return index == budget; }
+
     /// Return a node slot to initialize, or nullptr when the arena is full.
     Node* allocate() {
-      if (index >= budget) {
+      if (full()) {
         return nullptr;
       }
 
@@ -1048,21 +1050,27 @@ public:
                 *placed->expectedScore) &&
            "cold scoring and hot routing must agree");
 
-    if (auto attr = moduleOp->getAttrOfType<DictionaryAttr>("mqt.layout")) {
+    if (auto attr = moduleOp->getAttr(mqt::kLayoutAttr)) {
+      auto parsed = mqt::QubitLayout::fromAttr(
+          attr, [&] { return moduleOp.emitError(); });
+      if (failed(parsed)) {
+        return failure();
+      }
       const auto permutation = sitePermutation(placed->layout, state.layout);
-      auto previous = attr.getAs<DenseI64ArrayAttr>("routing");
-      if (previous && std::cmp_not_equal(previous.size(), permutation.size())) {
+      if (std::cmp_not_equal(parsed->initial.size(), permutation.size())) {
         moduleOp.emitError("routing layout width does not match the target");
         return failure();
       }
-      const auto routing =
-          map_to_vector(llvm::seq<size_t>(0, permutation.size()),
-                        [&](size_t site) -> int64_t {
-                          return permutation[previous ? previous[site] : site];
-                        });
-      NamedAttrList fields(attr);
-      fields.set("routing", rewriter.getDenseI64ArrayAttr(routing));
-      moduleOp->setAttr("mqt.layout", fields.getDictionary(&context_));
+      // Compose this routing after any routing an earlier pass recorded.
+      std::vector<int64_t> routing(permutation.size());
+      for (auto [site, output] : llvm::enumerate(routing)) {
+        output = static_cast<int64_t>(
+            permutation[parsed->routing
+                            ? static_cast<size_t>((*parsed->routing)[site])
+                            : site]);
+      }
+      parsed->routing = std::move(routing);
+      moduleOp->setAttr(mqt::kLayoutAttr, parsed->toAttr(&context_));
     }
     moduleOp->removeAttr(mqt::kPlacementOrderAttr);
     reorderTopologically(func.getFunctionBody().front(), rewriter);
@@ -1408,8 +1416,8 @@ private:
   /// Counted scalar loops contribute weighted interactions. Other regions use
   /// identity and random starts.
   [[nodiscard]] std::optional<std::pair<Layout<QubitIndex>, bool>>
-  generateGreedyLayout(const Wires& wires, const Environment& env) const {
-    const DistanceMatrix distances(env.target);
+  generateGreedyLayout(const Wires& wires, const Environment& env,
+                       std::optional<Layout<QubitIndex>>& alternative) const {
     DenseMap<QubitIndexPair, size_t> weights;
     // Bound both sums over neighbors and their distance-weighted costs.
     const size_t maximumWeight = std::numeric_limits<size_t>::max() /
@@ -1549,6 +1557,7 @@ private:
       return std::pair{Layout<QubitIndex>::fromMapping(mapping), true};
     }
 
+    const DistanceMatrix distances(env.target);
     SmallVector<size_t> centrality(nhardware, 0);
     SmallVector<size_t> hardwareDegree(nhardware, 0);
     for (size_t hw = 0; hw < nhardware; ++hw) {
@@ -1607,7 +1616,52 @@ private:
         mapping[prog++] = static_cast<QubitIndex>(hw);
       }
     }
-    return std::pair{Layout<QubitIndex>::fromMapping(mapping), false};
+    auto greedy = Layout<QubitIndex>::fromMapping(mapping);
+    if (options_.ntrials >= 3) {
+      // A sweep visits every pair containing a program qubit and scans each
+      // endpoint's neighbors once per possible partner, including unused sites.
+      const auto pairs = nprogram * (2ULL * nhardware - nprogram - 1) / 2;
+      const auto sweepWork = pairs + 2ULL * weights.size() * (nhardware - 1);
+      const auto gain = [&](size_t moving, size_t replacing) {
+        if (moving >= nprogram) {
+          return 0.0;
+        }
+        double result = 0.0;
+        for (const auto& [neighbor, weight] : neighbours[moving]) {
+          if (neighbor != replacing) {
+            const auto before = distances(mapping[moving], mapping[neighbor]);
+            const auto after = distances(mapping[replacing], mapping[neighbor]);
+            result +=
+                static_cast<double>(weight) *
+                (static_cast<double>(before) - static_cast<double>(after));
+          }
+        }
+        return result;
+      };
+      size_t exchanges = 0;
+      for (; exchanges < 4 && (exchanges + 1) * sweepWork <= 1'000'000;
+           ++exchanges) {
+        std::pair<size_t, size_t> best;
+        double bestGain = 0.0;
+        for (size_t wire = 0; wire < nprogram; ++wire) {
+          for (size_t other = wire + 1; other < nhardware; ++other) {
+            const auto improvement = gain(wire, other) + gain(other, wire);
+            if (improvement > bestGain) {
+              best = {wire, other};
+              bestGain = improvement;
+            }
+          }
+        }
+        if (bestGain == 0.0) {
+          break;
+        }
+        std::swap(mapping[best.first], mapping[best.second]);
+      }
+      if (exchanges != 0) {
+        alternative = Layout<QubitIndex>::fromMapping(mapping);
+      }
+    }
+    return std::pair{std::move(greedy), false};
   }
 
   /// Refine greedy, identity, and random starts with forward/backward routing.
@@ -1617,9 +1671,10 @@ private:
   std::pair<Layout<QubitIndex>, std::optional<Score>>
   generateLayout(ArrayRef<WireIterator> wires, func::FuncOp func,
                  Environment& env) {
-    const auto greedy = generateGreedyLayout(Wires(wires), env);
+    std::optional<Layout<QubitIndex>> alternative;
+    auto greedy = generateGreedyLayout(Wires(wires), env, alternative);
     if (greedy && greedy->second) {
-      return {greedy->first, std::nullopt};
+      return {std::move(greedy->first), std::nullopt};
     }
 
     env.prepareNativeCosts(func);
@@ -1636,21 +1691,40 @@ private:
     SmallVector<Trial, 0> trials;
     trials.reserve(options_.ntrials);
 
-    if (greedy) {
-      trials.emplace_back(greedy->first);
-    }
-
-    if (trials.size() < options_.ntrials) {
-      trials.emplace_back(Layout<QubitIndex>::identity(env.target.numSites()));
-
-      auto rng = makeMt19937(env.seed);
-      for (size_t i = trials.size(); i < options_.ntrials; ++i) {
-        trials.emplace_back(Layout<QubitIndex>::random(
-            env.target.numSites(), env.target.numSites(), rng()));
+    {
+      // The reserved trial slots keep these borrowed permutations stable.
+      DenseSet<ArrayRef<QubitIndex>> starts;
+      const auto addStart = [&](Layout<QubitIndex> layout) {
+        auto& trial = trials.emplace_back(std::move(layout));
+        if (!starts.insert(trial.layout.getProgramToHardware()).second) {
+          trials.pop_back();
+        }
+      };
+      if (greedy) {
+        addStart(std::move(greedy->first));
+      }
+      if (trials.size() < options_.ntrials) {
+        const size_t firstRandom = trials.size() + 1;
+        addStart(Layout<QubitIndex>::identity(env.target.numSites()));
+        const auto randomBegin = trials.size();
+        auto rng = makeMt19937(env.seed);
+        for (size_t i = firstRandom; i < options_.ntrials; ++i) {
+          addStart(Layout<QubitIndex>::random(env.target.numSites(),
+                                              env.target.numSites(), rng()));
+        }
+        if (alternative && trials.size() > randomBegin &&
+            !starts.contains(alternative->getProgramToHardware())) {
+          // Replace the last distinct random start, preserving the trial budget
+          // and the precedence of the other layouts on ties.
+          starts.clear();
+          trials.back().layout = std::move(*alternative);
+        }
       }
     }
 
-    assert(options_.ntrials == trials.size());
+    if (trials.size() == 1 && options_.niterations == 0) {
+      return {std::move(trials.front().layout), std::nullopt};
+    }
 
     Block& block = func.getFunctionBody().front();
     parallelForEach(&context_, trials, [&, this](Trial& t) {
@@ -1710,8 +1784,6 @@ private:
   search(ArrayRef<QubitIndexPair> window, RoutingState& state, Arena& arena,
          const Environment& env) const {
     const Parameters params{.alpha = options_.alpha, .lambda = options_.lambda};
-    const DistanceMatrix distances(env.target);
-
     arena.reset();
     Node* root = arena.allocate();
     assert(root != nullptr && "expected root allocation to succeed");
@@ -1721,6 +1793,7 @@ private:
       return SmallVector<QubitIndexPair>{};
     }
 
+    const DistanceMatrix distances(env.target);
     SearchFrontier frontier;
     frontier.push(root);
 
@@ -1733,42 +1806,38 @@ private:
       if (curr->isGoal(window.front(), env.target)) {
         return curr->swaps();
       }
+      if (arena.full()) {
+        continue;
+      }
 
-      // Given a layout, create child-nodes for each possible SWAP
-      // between two neighboring hardware qubits.
-
-      llvm::SmallDenseSet<QubitIndexPair, 8> seen;
+      // The nonadjacent front sites have disjoint sets of incident edges.
       for (const auto& [q0, q1] = window.front(); const auto prog : {q0, q1}) {
         const auto hw0 = curr->programToHardware[prog];
         env.target.forEachNeighbour(hw0, [&](const QubitIndex hw1) {
-          const QubitIndexPair indices(std::minmax(hw0, hw1));
-          if (seen.contains(indices)) {
+          Node* child = arena.allocate();
+          if (child == nullptr) {
             return;
           }
 
+          const QubitIndexPair indices(std::minmax(hw0, hw1));
           const auto standalone = env.nativeSwapCost.value_or(1L);
           const auto prefix =
               curr->isRoot() && state.costs && env.nativeSwapCost.has_value()
                   ? state.costs->swapCostAdjustment(indices.first,
                                                     indices.second, standalone)
                   : 0;
-
-          if (Node* child = arena.allocate()) {
-            const SwapCandidate candidate = {
-                .indices = indices,
-                .standalone = standalone,
-                .prefix = prefix,
-            };
-
-            child->initializeChild(curr, candidate);
-            seen.insert(indices);
-            if (!frontier.improves(child)) {
-              arena.discardLast();
-              return;
-            }
-            child->updatePriority(standalone, window, distances, params);
-            frontier.push(child);
+          const SwapCandidate candidate{
+              .indices = indices,
+              .standalone = standalone,
+              .prefix = prefix,
+          };
+          child->initializeChild(curr, candidate);
+          if (!frontier.improves(child)) {
+            arena.discardLast();
+            return;
           }
+          child->updatePriority(standalone, window, distances, params);
+          frontier.push(child);
         });
       }
     }
@@ -2114,7 +2183,7 @@ private:
                   }
                   return env.target.areAdjacent(indices[0], indices[1]);
                 })
-                .Case([](ResetOp) { return true; })
+                .template Case<ResetOp, DelayOp>([](auto) { return true; })
                 .Case([&](MeasureOp m) {
                   if (Direction == WireDirection::Backward) {
                     return true;
@@ -2450,7 +2519,7 @@ private:
 
 static FailureOr<func::FuncOp> validatePlacementInput(ModuleOp moduleOp) {
   if (failed(verifyLinearity(moduleOp)) ||
-      failed(mqt::verifyQuantumAllocations(moduleOp))) {
+      failed(mqt::verifyEntryBlockQuantumAllocations(moduleOp))) {
     return failure();
   }
   auto func = mqt::getEntryPoint(moduleOp);

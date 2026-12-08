@@ -21,34 +21,80 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/RegionKindInterface.h"
+#include "mlir/IR/SymbolTable.h"
+#include "mlir/IR/Verifier.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Support/WalkResult.h"
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 
 using namespace mlir;
 using namespace mlir::qco;
 
-bool mlir::qco::hasCompleteTensorLifetime(Value tensor, unsigned depth) {
+ArrayRef<Value> TensorLifetimeAnalysis::getContinuations(OpOperand& use) {
+  auto* op = use.getOwner();
+  const size_t stride = 1 + op->getNumRegions();
+  auto [it, inserted] = continuations_.try_emplace(op);
+  auto& next = it->second;
+  if (inserted) {
+    next.resize(stride * op->getNumOperands());
+    const auto isTensor = [](Value value) {
+      auto type = dyn_cast<RankedTensorType>(value.getType());
+      return type && isa<qco::QubitType>(type.getElementType());
+    };
+    if (auto call = dyn_cast<func::CallOp>(op)) {
+      auto arguments = getQuantumArgumentIndices(call.getOperandTypes());
+      if (call.getNumResults() >= arguments.size() &&
+          SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+              call, call.getCalleeAttr())) {
+        for (auto [index, result] : llvm::zip_equal(
+                 arguments, call.getResults().take_back(arguments.size()))) {
+          if (call.getOperand(index).getType() == result.getType()) {
+            next[index] = result;
+          }
+        }
+      }
+    } else {
+      const auto record = [&](size_t column, ValueRange values) {
+        auto inputs =
+            llvm::make_filter_range(op->getOpOperands(), [&](OpOperand& input) {
+              return isTensor(input.get());
+            });
+        for (auto [input, value] :
+             llvm::zip(inputs, llvm::make_filter_range(values, isTensor))) {
+          next[input.getOperandNumber() * stride + column] = value;
+        }
+      };
+      record(0, op->getResults());
+      for (auto [index, region] : llvm::enumerate(op->getRegions())) {
+        record(index + 1, region.getArguments());
+      }
+    }
+  }
+  // The row stays valid when the map grows: each operation owns its storage.
+  return ArrayRef(next).slice(use.getOperandNumber() * stride, stride);
+}
+
+bool TensorLifetimeAnalysis::isComplete(Value tensor, unsigned depth) {
   // Bound recursive stack use at nesting depth 64.
   if (depth >= 64) {
     return false;
   }
-  const auto isTensor = [](Value value) {
-    auto type = dyn_cast<RankedTensorType>(value.getType());
-    return type && isa<qco::QubitType>(type.getElementType());
-  };
   unsigned extracted = 0;
   while (tensor.hasOneUse()) {
-    auto* user = *tensor.user_begin();
+    auto& use = *tensor.use_begin();
+    auto* user = use.getOwner();
     if (auto extract = dyn_cast<qtensor::ExtractOp>(user)) {
       ++extracted;
       tensor = extract.getOutTensor();
@@ -58,46 +104,19 @@ bool mlir::qco::hasCompleteTensorLifetime(Value tensor, unsigned depth) {
       }
       --extracted;
       tensor = insert.getResult();
-    } else if (isa<scf::ForOp, scf::WhileOp, qco::IfOp, qco::IndexSwitchOp>(
-                   user)) {
+    } else if (isa<scf::ForOp, scf::WhileOp, qco::IfOp, qco::IndexSwitchOp,
+                   func::CallOp>(user)) {
       if (extracted != 0) {
         return false;
       }
-      const auto index =
-          llvm::count_if(user->getOperands().take_front(
-                             tensor.use_begin()->getOperandNumber()),
-                         isTensor);
-      for (Region& region : user->getRegions()) {
-        auto arguments =
-            llvm::filter_to_vector(region.getArguments(), isTensor);
-        if (index >= arguments.size() ||
-            !hasCompleteTensorLifetime(arguments[index], depth + 1)) {
-          return false;
-        }
-      }
-      auto results = llvm::filter_to_vector(user->getResults(), isTensor);
-      if (index >= results.size()) {
+      const auto next = getContinuations(use);
+      if (!next.front() ||
+          !llvm::all_of(next.drop_front(), [&](Value argument) {
+            return argument && isComplete(argument, depth + 1);
+          })) {
         return false;
       }
-      tensor = results[index];
-    } else if (auto call = dyn_cast<func::CallOp>(user)) {
-      if (extracted != 0) {
-        return false;
-      }
-      auto arguments = qco::getQuantumArgumentIndices(call.getOperandTypes());
-      auto* position =
-          llvm::find(arguments, tensor.use_begin()->getOperandNumber());
-      if (position == arguments.end() ||
-          call.getNumResults() < arguments.size()) {
-        return false;
-      }
-      const auto result = call.getNumResults() - arguments.size() +
-                          std::distance(arguments.begin(), position);
-      auto argument = qco::getCallArgumentForResult(call, result);
-      if (failed(argument)) {
-        return false;
-      }
-      tensor = call.getResult(result);
+      tensor = next.front();
     } else {
       return isa<qtensor::DeallocOp, qco::YieldOp, scf::YieldOp,
                  scf::ConditionOp, func::ReturnOp>(user) &&
@@ -107,8 +126,9 @@ bool mlir::qco::hasCompleteTensorLifetime(Value tensor, unsigned depth) {
   return false;
 }
 
-LogicalResult mlir::qco::collectWireOrigins(Operation* root,
-                                            DenseMap<Value, Value>& origins) {
+[[nodiscard]] static LogicalResult
+analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
+             DenseMap<Value, Value>* successors = nullptr) {
   struct ExtractedSlots {
     DenseSet<int64_t> constants;
     DenseSet<Value> dynamicValues;
@@ -117,6 +137,12 @@ LogicalResult mlir::qco::collectWireOrigins(Operation* root,
   const auto origin = [&](Value value) {
     auto known = origins.lookup(value);
     return known ? known : value;
+  };
+  const auto record = [&](Value input, Value output, bool continues = true) {
+    origins[output] = origin(input);
+    if (successors != nullptr && continues) {
+      (*successors)[input] = output;
+    }
   };
   const auto quantum = [](ValueRange values) {
     SmallVector<Value> result;
@@ -146,16 +172,36 @@ LogicalResult mlir::qco::collectWireOrigins(Operation* root,
     }
     for (auto [input, output] :
          llvm::zip_equal(quantumInputs, quantumOutputs)) {
-      origins[output] = origin(input);
+      record(input, output);
     }
   };
   const auto tieWires = [&](WireOpInterface wires) {
     for (auto [input, output] :
          llvm::zip_equal(wires.getInputQubits(), wires.getOutputQubits())) {
-      origins[output] = origin(input);
+      record(input, output);
     }
   };
   auto result = root->walk([&](Operation* op, const WalkStage& stage) {
+    // A register crosses a call or structured region boundary as a whole.
+    // Check before visiting the regions, while the caller's slot state is live.
+    if (stage.isBeforeAllRegions() && !extractedSlots.empty() &&
+        isa<func::CallOp, func::ReturnOp, qco::IfOp, qco::IndexSwitchOp,
+            qco::YieldOp, scf::ForOp, scf::WhileOp, scf::YieldOp,
+            scf::ConditionOp>(op)) {
+      for (Value operand : op->getOperands()) {
+        if (!isa<RankedTensorType>(operand.getType())) {
+          continue;
+        }
+        auto slots = extractedSlots.find(origin(operand));
+        if (slots != extractedSlots.end() &&
+            (!slots->second.constants.empty() ||
+             !slots->second.dynamicValues.empty())) {
+          op->emitOpError("must restore all extracted slots before passing "
+                          "a register across a function or region boundary");
+          return WalkResult::interrupt();
+        }
+      }
+    }
     if (auto wires = dyn_cast<WireOpInterface>(op);
         wires && (op->getNumRegions() == 0 || isa<UnitaryOpInterface>(op))) {
       tieWires(wires);
@@ -231,7 +277,7 @@ LogicalResult mlir::qco::collectWireOrigins(Operation* root,
           return WalkResult::interrupt();
         }
       }
-      origins[extract->getResult(0)] = tensor;
+      record(extract.getTensor(), extract.getOutTensor());
     } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
       auto extract =
           origin(insert.getScalar()).getDefiningOp<qtensor::ExtractOp>();
@@ -249,15 +295,19 @@ LogicalResult mlir::qco::collectWireOrigins(Operation* root,
           }
         }
       }
-      origins[insert.getResult()] = origin(insert.getDest());
+      record(insert.getDest(), insert.getResult());
     } else if (auto call = dyn_cast<func::CallOp>(op)) {
       auto arguments = getQuantumArgumentIndices(call.getOperandTypes());
+      const bool complete =
+          successors == nullptr ||
+          getQuantumArgumentIndices(call.getResultTypes()).size() ==
+              arguments.size();
       if (call.getNumResults() >= arguments.size()) {
         for (auto [argument, result] : llvm::zip_equal(
                  arguments, call.getResults().take_back(arguments.size()))) {
           auto input = call.getOperand(argument);
           if (result.getType() == input.getType()) {
-            origins[result] = origin(input);
+            record(input, result, complete);
           }
         }
       }
@@ -272,6 +322,91 @@ LogicalResult mlir::qco::collectWireOrigins(Operation* root,
   return success(!result.wasInterrupted());
 }
 
+LogicalResult mlir::qco::collectWireOrigins(Operation* root,
+                                            DenseMap<Value, Value>& origins) {
+  return analyzeWires(root, origins);
+}
+
+namespace {
+struct AllocationWires {
+  DenseMap<Value, Value> origins;
+  DenseMap<Value, Value> successors;
+};
+} // namespace
+
+/// Check a linear allocation's same-block path to its release.
+[[nodiscard]] static bool isReleasedInBlock(Value created,
+                                            const AllocationWires& wires,
+                                            Value owningTensor = {}) {
+  auto value = created;
+  while (value && value.hasOneUse()) {
+    auto* user = *value.user_begin();
+    if (user->getBlock() != created.getParentBlock()) {
+      return false;
+    }
+    if (isa<qco::SinkOp, qtensor::DeallocOp>(user)) {
+      return true;
+    }
+    if (auto insert = dyn_cast<qtensor::InsertOp>(user);
+        insert && value == insert.getScalar()) {
+      auto tensor = wires.origins.lookup(insert.getDest());
+      return owningTensor &&
+             (tensor ? tensor : insert.getDest()) == owningTensor;
+    }
+    // Extraction splits ownership. Its scalar must be released separately or
+    // restored to this tensor. Scalar paths cannot extract again.
+    if (auto extract = dyn_cast<qtensor::ExtractOp>(user);
+        extract && !isReleasedInBlock(extract.getResult(), wires, created)) {
+      return false;
+    }
+    value = wires.successors.lookup(value);
+  }
+  return false;
+}
+
+LogicalResult mlir::qco::verifyScopedAllocations(func::FuncOp function,
+                                                 Block* programEntry) {
+  SmallVector<Operation*> allocations;
+  function.walk<WalkOrder::PreOrder>([&](Operation* operation) {
+    if (isa<ModuleOp>(operation)) {
+      return WalkResult::skip();
+    }
+    if (isa<AllocOp, qtensor::AllocOp>(operation) &&
+        operation->getBlock() != programEntry) {
+      allocations.push_back(operation);
+    }
+    return WalkResult::advance();
+  });
+  if (allocations.empty()) {
+    return success();
+  }
+
+  const auto emitLifetimeError = [](Operation* allocation) {
+    return allocation->emitOpError(
+        "dynamic quantum allocations outside the entry block of the "
+        "'mqt.entry_point' function must be released in the block that "
+        "allocates them");
+  };
+  AllocationWires wires;
+  // Entry-point attributes are verified before sibling bodies. Verify
+  // operation structure before using the positional wire analysis.
+  for (auto& block : function.getBody()) {
+    for (auto& operation : block) {
+      if (failed(verify(&operation)) ||
+          failed(analyzeWires(&operation, wires.origins, &wires.successors))) {
+        return failure();
+      }
+    }
+  }
+
+  for (auto* allocation : allocations) {
+    if (!isReleasedInBlock(allocation->getResult(0), wires)) {
+      return emitLifetimeError(allocation);
+    }
+  }
+  return success();
+}
+
 [[nodiscard]] static LogicalResult verifyLinearValue(Value value) {
   if (!isLinearQubitType(value.getType()) || value.hasOneUse()) {
     return success();
@@ -282,6 +417,13 @@ LogicalResult mlir::qco::collectWireOrigins(Operation* root,
 }
 
 LogicalResult mlir::qco::verifyLinearity(Operation* root) {
+  DenseMap<Value, Value> origins;
+  return verifyLinearity(root, origins);
+}
+
+LogicalResult mlir::qco::verifyLinearity(Operation* root,
+                                         DenseMap<Value, Value>& origins) {
+  origins.clear();
   func::FuncOp entryPoint;
   if (auto moduleOp = dyn_cast<ModuleOp>(root)) {
     entryPoint = mqt::getEntryPoint(moduleOp);
@@ -341,6 +483,5 @@ LogicalResult mlir::qco::verifyLinearity(Operation* root) {
   if (!needsWireChecks) {
     return success();
   }
-  DenseMap<Value, Value> origins;
   return collectWireOrigins(root, origins);
 }

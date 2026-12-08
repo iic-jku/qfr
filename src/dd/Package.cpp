@@ -993,8 +993,9 @@ vCachedEdge Package::project(const vEdge& state, mNode* projector,
     return vCachedEdge::zero();
   }
   assert(!state.isTerminal());
+  const auto key = matrixVectorMultiplication.hash(projector, state.p);
   if (const auto* cached =
-          matrixVectorMultiplication.lookup(projector, state.p);
+          matrixVectorMultiplication.lookupAt(key, projector, state.p);
       cached != nullptr) {
     return {cached->p, cached->w * static_cast<ComplexValue>(state.w)};
   }
@@ -1010,7 +1011,7 @@ vCachedEdge Package::project(const vEdge& state, mNode* projector,
     };
   }
   auto result = makeDDNode(state.p->v, edges);
-  matrixVectorMultiplication.insert(projector, state.p, result);
+  matrixVectorMultiplication.insertAt(key, projector, state.p, result);
   result.w = result.w * static_cast<ComplexValue>(state.w);
   return result;
 }
@@ -1139,7 +1140,9 @@ ComplexValue Package::innerProduct(const vEdge& x, const vEdge& y,
     return rWeight;
   }
 
-  if (const auto* r = vectorInnerProduct.lookup(x.p, y.p); r != nullptr) {
+  const auto key = vectorInnerProduct.hash(x.p, y.p);
+  if (const auto* r = vectorInnerProduct.lookupAt(key, x.p, y.p);
+      r != nullptr) {
     return r->w * rWeight;
   }
 
@@ -1162,7 +1165,7 @@ ComplexValue Package::innerProduct(const vEdge& x, const vEdge& y,
     }
     sum += innerProduct(e1, e2, w);
   }
-  vectorInnerProduct.insert(x.p, y.p, vCachedEdge::terminal(sum));
+  vectorInnerProduct.insertAt(key, x.p, y.p, vCachedEdge::terminal(sum));
   return sum * rWeight;
 }
 fp Package::fidelityOfMeasurementOutcomesRecursive(
@@ -1177,7 +1180,7 @@ fp Package::fidelityOfMeasurementOutcomesRecursive(
       for (const auto& [physical, logical] : permutation) {
         filteredString[logical] = binaryString[physical];
       }
-      const auto parsed = std::from_chars(
+      [[maybe_unused]] const auto parsed = std::from_chars(
           filteredString.data(), std::to_address(filteredString.end()), idx, 2);
       assert(parsed.ec == std::errc{});
     }
@@ -1311,21 +1314,30 @@ Package::expectationValues(const vEdge& state,
   }
   return values;
 }
-mEdge Package::partialTrace(const mEdge& a,
-                            const std::vector<bool>& eliminate) {
-  std::vector<size_t> eliminatedBelow(eliminate.size() + 1);
-  for (size_t q = 0; q < eliminate.size(); ++q) {
+Expected<mEdge> Package::partialTrace(const mEdge& a,
+                                      const std::vector<bool>& eliminate) {
+  if (auto error = a.checkWidth(eliminate.size())) {
+    return error;
+  }
+  const auto width = a.minWidth();
+  std::vector<size_t> eliminatedBelow(width + 1);
+  for (size_t q = 0; q < width; ++q) {
     eliminatedBelow[q + 1] =
         eliminatedBelow[q] + static_cast<size_t>(eliminate[q]);
   }
   auto const r = trace(a, eliminatedBelow);
   return cn.lookup(r);
 }
-ComplexValue Package::trace(const mEdge& a, const std::size_t numQubits) {
-  if (dd::isIdentity(a)) {
+Expected<ComplexValue> Package::trace(const mEdge& a,
+                                      const std::size_t numQubits) {
+  if (a.isTerminal()) {
     return static_cast<ComplexValue>(a.w);
   }
-  std::vector<size_t> eliminatedBelow(numQubits + 1);
+  if (auto error = a.checkWidth(numQubits)) {
+    return error;
+  }
+  const auto width = a.minWidth();
+  std::vector<size_t> eliminatedBelow(width + 1);
   std::iota(eliminatedBelow.begin(), eliminatedBelow.end(), size_t{0});
   return trace(a, eliminatedBelow).w;
 }

@@ -30,6 +30,8 @@ def LowerQuantumModifiers : Pass<"lower-quantum-modifiers"> {
     Lowers nested controls, inverses and supported powers, preserving controlled
     relative phase and folding generated arithmetic. Fixed single-qubit QCO
     gates support runtime powers; other powers require constant parameters.
+    A fractional power can scale a constant rotation angle when its magnitude is
+    below 2π, or below π for phase gates (`p` and `gphase`).
     Unsupported powers remain for the consuming conversion to diagnose.
 
     Run after inlining and modifier unrolling to prepare gates for conversion.
@@ -105,6 +107,8 @@ def NormalizeGlobalPhases : Pass<"normalize-global-phases", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::arith::ArithDialect",
                            "mlir::math::MathDialect", "mlir::qc::QCDialect",
                            "mlir::qco::QCODialect"];
+  let options = [Option<"dropEntryPhase", "drop-entry-phase", "bool", "false",
+                        "Discard the global phase of the program entry point">];
   let summary = "Normalize scoped QC and QCO global phases";
   let description = [{
     Combines direct `qc.gphase` and `qco.gphase` operations into at most one
@@ -118,28 +122,12 @@ def NormalizeGlobalPhases : Pass<"normalize-global-phases", "mlir::ModuleOp"> {
     computations in verified modifier bodies move once, in source order, before
     the outermost enclosing `inv` or `ctrl`.
 
-    Constant angles are reduced modulo 2π. Symbolic sums are balanced and
-    reduced with `2 * atan(tan(angle / 2))` to keep runtime phases in range.
+    Constant sums retain their rounding residual until reduction modulo 2π.
+    The pass balances the symbolic terms and reduces their sum with
+    `2 * atan(tan(angle / 2))` before adding the constant offset.
     Function, CFG, structured-control-flow, and unknown region boundaries are
-    preserved. The pass does not scan an enclosing module from individual
-    rewrite patterns.
-  }];
-}
-
-def DropGlobalPhases : Pass<"drop-global-phases", "mlir::ModuleOp"> {
-  let summary = "Discard final-program QC and QCO global phases";
-  let description = [{
-    Erases direct global phases in the function marked `mqt.entry_point`,
-    including its classical execution paths. Phases in helper functions and
-    quantum modifier bodies are retained: they can become observable relative
-    phases under coherent control or non-integer powers. Modules without an
-    entry point are unchanged.
-
-    This pass preserves measurement probabilities, not exact statevectors or
-    unitaries. Run it only when the final program's global phase is irrelevant.
-    It does not remove angle producers; subsequent dead-code elimination may
-    remove unused pure computations. Normalize modifiers separately to expose
-    further disposable phases while retaining relative phases.
+    preserved. With `drop-entry-phase`, the phase of the marked entry point
+    is discarded.
   }];
 }
 

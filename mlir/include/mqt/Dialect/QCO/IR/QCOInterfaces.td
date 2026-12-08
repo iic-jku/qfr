@@ -17,7 +17,7 @@ include "mlir/IR/OpBase.td"
 
 def WireOpInterface : OpInterface<"WireOpInterface"> {
   let description = [{
-    Describes Core's correspondence between an operation's input and output
+    Describes MQT Core's correspondence between an operation's input and output
     wires, independently of whether the operation is unitary. The input and
     output ranges have matching
     types and correspond positionally. A value may be a scalar qubit or a
@@ -144,8 +144,8 @@ def UnitaryOpInterface : OpInterface<"UnitaryOpInterface", [WireOpInterface]> {
                       [{ return $_op.getNumQubits() == 2; }]>,
 
       // Identification
-      InterfaceMethod<"Returns the base symbol/mnemonic of the operation.",
-                      "StringRef", "getBaseSymbol", (ins)>,
+      InterfaceMethod<"Returns the base symbol of the operation.", "StringRef",
+                      "getBaseSymbol", (ins)>,
 
       // Unitary matrix helpers
       InterfaceMethod<"Returns true if the operation has a compile-time known "
@@ -189,6 +189,14 @@ def UnitaryOpInterface : OpInterface<"UnitaryOpInterface", [WireOpInterface]> {
             return out;
           }
           return std::nullopt;
+        }
+    }];
+
+  let extraTraitClassDeclaration = [{
+        /// Returns the mnemonic; operations with another base symbol override it.
+        static constexpr StringRef getBaseSymbol() {
+          constexpr std::string_view name = ConcreteOp::getOperationName();
+          return name.substr(name.find('.') + 1);
         }
     }];
 

@@ -17,6 +17,7 @@
 
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -26,7 +27,7 @@ namespace qdmi_test {
 
 struct SessionGuard {
   MQT_DDSIM_QDMI_Device_Session session{nullptr};
-  explicit SessionGuard(const char* qubits = nullptr);
+  explicit SessionGuard(size_t numQubits = 3);
   ~SessionGuard();
   SessionGuard(const SessionGuard&) = delete;
   SessionGuard& operator=(const SessionGuard&) = delete;
@@ -50,7 +51,7 @@ queryOperations(MQT_DDSIM_QDMI_Device_Session session);
 int setProgram(MQT_DDSIM_QDMI_Device_Job job, QDMI_Program_Format fmt,
                std::string_view program);
 int setShots(MQT_DDSIM_QDMI_Device_Job job, size_t shots);
-int setSeed(MQT_DDSIM_QDMI_Device_Job job, int seed);
+int setSeed(MQT_DDSIM_QDMI_Device_Job job, uint32_t seed);
 int submitAndWait(MQT_DDSIM_QDMI_Device_Job job, size_t timeoutSeconds);
 
 // Result helpers

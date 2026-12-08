@@ -29,13 +29,13 @@ def QCODialect : Dialect {
     ```
 
     Each quantum SSA value has exactly one use. It represents a qubit's state
-    at that point, but does not contain a simulated statevector. Allocation
-    operations for qubits and qubit tensors must appear in the entry block of the
-    `mqt.entry_point` function. Helper functions receive their qubits as
-    arguments; the entry-point verifier checks this allocation rule.
+    at that point, but does not contain a simulated statevector. Quantum
+    allocations outside the entry block of `mqt.entry_point` must be released
+    in their allocating block. See the [MQT dialect](MQT.md) for allocation
+    and lowering restrictions.
 
     The exactly-one-use rule does not determine which output continues which
-    input wire. Core's `WireOpInterface` specifies that correspondence
+    input wire. MQT Core's `WireOpInterface` specifies that correspondence
     positionally: the first quantum result continues the first quantum operand,
     and so on. A SWAP exchanges their states, not their wire identities.
     `qco::verifyLinearity` checks use counts as well as correspondence through

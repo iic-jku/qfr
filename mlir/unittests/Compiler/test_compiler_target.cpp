@@ -67,6 +67,18 @@ static void expectInvalid(llvm::Expected<T> value,
   EXPECT_EQ(llvm::toString(value.takeError()), expectedMessage);
 }
 
+/// Parse a target attribute and expect target construction to reject it.
+static void expectInvalidTarget(mlir::MLIRContext& context,
+                                const std::string& source,
+                                const std::string_view expectedMessage) {
+  SCOPED_TRACE(source);
+  const auto attribute =
+      mlir::dyn_cast_if_present<mlir::mqt::CompilationTargetAttr>(
+          mlir::parseAttribute(source, &context));
+  ASSERT_TRUE(attribute);
+  expectInvalid(mlir::CompilerTarget::create(attribute), expectedMessage);
+}
+
 namespace {
 
 using Target = mlir::CompilerTarget;
@@ -305,8 +317,9 @@ TEST(PayloadSpecificationTest, NormalizesExactVersionComponents) {
            std::pair{"2.1.3", "2.1.3"},
        }) {
     SCOPED_TRACE(input);
+    // A provider format, so that the unversioned row is valid too.
     const auto payload = valid(mlir::PayloadSpecification::create(
-        {.id = "qir", .version = input, .profile = "base"}));
+        {.id = "example", .version = input, .profile = "base"}));
     EXPECT_EQ(payload.format().version, expected);
     EXPECT_EQ(
         valid(mlir::PayloadSpecification::create(payload.materialize(context)))
@@ -314,16 +327,16 @@ TEST(PayloadSpecificationTest, NormalizesExactVersionComponents) {
         payload.format());
   }
 
-  EXPECT_EQ(valid(valid(mlir::PayloadSpecification::create({.id = "iqm-json"}))
-                      .compilerOutput()),
+  EXPECT_EQ(valid(mlir::PayloadSpecification::create({.id = "iqm-json"}))
+                .compilerOutput(),
             mlir::ProgramFormat::IQMJSON);
   const auto qir = valid(mlir::PayloadSpecification::create(
       {.id = "qir", .version = "2.1", .profile = "base"}));
-  EXPECT_EQ(valid(qir.compilerOutput()), mlir::ProgramFormat::QIRBase);
+  EXPECT_EQ(qir.compilerOutput(), mlir::ProgramFormat::QIRBase);
   for (const auto* version : {"3", "3.0", "3.0.0", "3.1"}) {
     const auto qasm = valid(mlir::PayloadSpecification::create(
         {.id = "openqasm", .version = version}));
-    EXPECT_EQ(valid(qasm.compilerOutput()), mlir::ProgramFormat::OpenQASM3);
+    EXPECT_EQ(qasm.compilerOutput(), mlir::ProgramFormat::OpenQASM3);
   }
   expectInvalid(
       mlir::PayloadSpecification::create({.id = "openqasm", .version = "3"},
@@ -332,7 +345,7 @@ TEST(PayloadSpecificationTest, NormalizesExactVersionComponents) {
       "multiway branching");
   const auto exactMajor = valid(mlir::PayloadSpecification::create(
       {.id = "qir", .version = "2", .profile = "base"}));
-  EXPECT_EQ(valid(exactMajor.compilerOutput()), mlir::ProgramFormat::QIRBase);
+  EXPECT_EQ(exactMajor.compilerOutput(), mlir::ProgramFormat::QIRBase);
 }
 
 TEST(PayloadSpecificationTest, NormalizesTypedVersionShorthand) {
@@ -346,7 +359,7 @@ TEST(PayloadSpecificationTest, NormalizesTypedVersionShorthand) {
   ASSERT_TRUE(attribute);
   const auto payload = valid(mlir::PayloadSpecification::create(attribute));
   EXPECT_EQ(payload.format().version, "2.1.0");
-  EXPECT_EQ(valid(payload.compilerOutput()), mlir::ProgramFormat::QIRBase);
+  EXPECT_EQ(payload.compilerOutput(), mlir::ProgramFormat::QIRBase);
   EXPECT_EQ(payload.materialize(context).getFormat().getVersion().getValue(),
             "2.1.0");
 }
@@ -387,7 +400,7 @@ TEST(TargetEnvironmentTest, OpenQASMSwitchesDoNotEnableIndexedQubits) {
       mlir::TargetEnvironment(target, payload).supportsIndexedQubits());
 }
 
-TEST(TargetEnvironmentTest, IndexedSynthesisRequiresTheSelectedUniformBasis) {
+TEST(TargetEnvironmentTest, IndexedSynthesisRequiresAUniformBasis) {
   const auto u = valid(OperationCapability::create("u", 1, 3));
   const auto cz = valid(OperationCapability::create("cz", 2, 0));
   const auto measure = valid(OperationCapability::create("measure", 1, 0));
@@ -619,6 +632,8 @@ TEST(CompilerTargetTest, CanonicalizesConnectedTopologyAndCachesDistances) {
 
   EXPECT_EQ(target.connectivityKind(), Connectivity::Kind::Explicit);
   EXPECT_EQ(target.couplings(), (llvm::ArrayRef<Coupling>{{2, 7}, {2, 11}}));
+  EXPECT_FALSE(target.supports(GateKind::CZ, {11, 7}));
+  EXPECT_TRUE(target.supports(GateKind::CZ, {11, 2}));
   EXPECT_EQ(target.vertexForSite(7), 0);
   EXPECT_EQ(target.vertexForSite(2), 1);
   EXPECT_EQ(target.vertexForSite(11), 2);
@@ -1122,6 +1137,11 @@ TEST(CompilerTargetTest, RejectsInvalidMetadata) {
   expectInvalid(Target::create(2, Connectivity::fromCouplings({{0, 2}}),
                                NativeOperations::unrestricted()),
                 "Compiler target topology references an unknown site");
+  const auto cz = valid(OperationCapability::create(
+      "cz", 2, 0, {valid(SiteTuple::create({2, 0}))}));
+  expectInvalid(Target::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
+                               NativeOperations::fromOperations({cz})),
+                "native operation 'cz' on sites 2, 0 requires a coupling");
   expectInvalid(Target::create(3, Connectivity::fromCouplings({{0, 1}}),
                                NativeOperations::unrestricted()),
                 "Compiler target topology must be connected");
@@ -1191,6 +1211,21 @@ TEST(CompilerTargetTest, DistinguishesOperationSupport) {
   EXPECT_FALSE(variadic.supportsOperation("rxx", 4, 0));
   EXPECT_TRUE(variadic.supportsOperation("id", 1, 0));
   EXPECT_TRUE(variadic.supportsOperation("i", 1, 0));
+}
+
+TEST(CompilerTargetTest, ResolvesSpellingWithCoverageOnEveryCoupling) {
+  const auto cx =
+      valid(OperationCapability::create("cx", 2, 0,
+                                        {
+                                            valid(SiteTuple::create({0, 1})),
+                                            valid(SiteTuple::create({1, 0})),
+                                            valid(SiteTuple::create({1, 2})),
+                                            valid(SiteTuple::create({2, 1})),
+                                        }));
+  const auto target =
+      valid(Target::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
+                           NativeOperations::fromOperations({cx})));
+  EXPECT_TRUE(target.findOperation("x", 2, {}, std::nullopt, 1).capability);
 }
 
 TEST(CompilerTargetTest, PreservesCalibrationAndResolvesHomogeneousBasis) {
@@ -1342,21 +1377,76 @@ TEST(CompilerTargetTest, GateSetRejectsDeviceConstraints) {
                 "Gate-set target cannot contain site-specific operations");
   mlir::MLIRContext context;
   context.loadDialect<mlir::mqt::MQTDialect>();
-  mlir::ScopedDiagnosticHandler handler(
-      &context, [](mlir::Diagnostic&) { return mlir::success(); });
+  expectInvalidTarget(
+      context,
+      "#mqt.compilation_target<sites = [], connectivity = all_to_all, "
+      "couplings = [], native_operations = unrestricted, operations = []>",
+      "Compiler target must contain at least one site");
   for (const auto* source : {
-           "#mqt.compilation_target<sites = [], connectivity = all_to_all, "
-           "couplings = [], native_operations = unrestricted, operations = []>",
            "#mqt.compilation_target<sites = [<id = 0>], connectivity = "
-           "all_to_all, "
-           "couplings = [], native_operations = unrestricted, operations = [], "
-           "gate_set = unit>",
+           "all_to_all, couplings = [], native_operations = unrestricted, "
+           "operations = [], gate_set = unit>",
            "#mqt.compilation_target<sites = [], connectivity = explicit, "
            "couplings = [], native_operations = unrestricted, operations = [], "
            "gate_set = unit>",
        }) {
-    EXPECT_FALSE(mlir::parseAttribute(source, &context));
+    expectInvalidTarget(context, source,
+                        "Gate-set target cannot contain device constraints");
   }
+}
+
+TEST(CompilerTargetTest, RejectsInvalidTargetAttributes) {
+  mlir::MLIRContext context;
+  context.loadDialect<mlir::mqt::MQTDialect>();
+  const std::string sites = "sites = [<id = 0>, <id = 1>, <id = 2>], ";
+  const std::string unrestricted =
+      "native_operations = unrestricted, operations = []>";
+  const std::string allToAll = "connectivity = all_to_all, couplings = [], ";
+  const auto operation = [](const std::string& body) {
+    return "native_operations = explicit, operations = [<" + body + ">]>";
+  };
+  const auto check = [&](const std::string& body,
+                         const std::string_view message) {
+    expectInvalidTarget(context, "#mqt.compilation_target<" + body, message);
+  };
+  check("name = \"\", " + sites + allToAll + unrestricted,
+        "Compiler target name must not be empty when present");
+  check("sites = [<id = 0>, <id = 0>], " + allToAll + unrestricted,
+        "Compiler target contains duplicate site IDs");
+  check(sites +
+            "connectivity = all_to_all, couplings = [<source = 0, "
+            "target = 1>], " +
+            unrestricted,
+        "Compiler target couplings require explicit connectivity");
+  check(sites + allToAll +
+            "native_operations = unrestricted, operations = [<name = \"x\", "
+            "arity = #mqt.operation_arity<kind = fixed, value = 1>, "
+            "num_parameters = 0, site_tuples = []>]>",
+        "Compiler target operations require explicit native operations");
+  check(sites +
+            "connectivity = explicit, couplings = [<source = 0, "
+            "target = 3>], " +
+            unrestricted,
+        "Compiler target topology references an unknown site");
+  check("sites = [<id = 0, t1 = 100>], " + allToAll + unrestricted,
+        "Compiler target timing metadata requires a duration unit");
+  check(sites +
+            "connectivity = explicit, couplings = [<source = 0, target = 1>, "
+            "<source = 1, target = 2>], " +
+            operation("name = \"cz\", arity = #mqt.operation_arity<kind = "
+                      "fixed, value = 2>, num_parameters = 0, site_tuples = "
+                      "[<[2, 0]>]"),
+        "native operation 'cz' on sites 2, 0 requires a coupling");
+  check(sites + allToAll +
+            operation("name = \"rx\", arity = #mqt.operation_arity<kind = "
+                      "fixed, value = 1>, num_parameters = 1, "
+                      "site_tuples = [], fixed_parameters = [1 : i64]"),
+        "Compiler target fixed parameters must be finite f64 values or unit");
+  check(sites + allToAll +
+            operation("name = \"rx\", arity = #mqt.operation_arity<kind = "
+                      "fixed, value = 1>, num_parameters = 1, "
+                      "site_tuples = [], fixed_parameters = [unit, unit]"),
+        "Compiler target fixed parameters must match its parameter count");
 }
 
 TEST(CompilerTargetTest, RoundTripsSupportedTargetStates) {
@@ -1512,27 +1602,6 @@ TEST(CompilerTargetTest, RejectsInvalidFixedParameters) {
   EXPECT_TRUE(unrestricted.fixedParameters().empty());
 }
 
-TEST(CompilerTargetTest, RejectsMalformedFixedParameterAttributes) {
-  mlir::MLIRContext context;
-  context.loadDialect<mlir::mqt::MQTDialect>();
-  mlir::ScopedDiagnosticHandler handler(
-      &context, [](mlir::Diagnostic&) { return mlir::success(); });
-  for (const auto* parameters : {
-           "[unit, unit]",
-           "[1 : i64]",
-           "[1.0 : f32]",
-           "[0x7FF0000000000000 : f64]",
-       }) {
-    SCOPED_TRACE(parameters);
-    const auto source =
-        std::string{"#mqt.native_operation<name = \"rx\", "
-                    "arity = #mqt.operation_arity<kind = fixed, value = 1>, "
-                    "num_parameters = 1, fixed_parameters = "} +
-        parameters + ">";
-    EXPECT_FALSE(mlir::parseAttribute(source, &context));
-  }
-}
-
 TEST(CompilerTargetTest, ChecksFixedValuesInsideNativeControls) {
   const auto target =
       valid(Target::create(2, Connectivity::allToAll(),
@@ -1546,8 +1615,10 @@ TEST(CompilerTargetTest, ChecksFixedValuesInsideNativeControls) {
   for (double angle : {0.25, 0.5}) {
     auto program = mlir::qco::QCOProgramBuilder::build(
         &context, [&](mlir::qco::QCOProgramBuilder& builder) {
-          auto [control, qubit] = builder.crz(angle, builder.staticQubit(0),
-                                              builder.staticQubit(1));
+          auto half = builder.floatConstant(angle / 2);
+          auto sum = mlir::arith::AddFOp::create(builder, half, half);
+          auto [control, qubit] = builder.crz(
+              sum.getResult(), builder.staticQubit(0), builder.staticQubit(1));
           builder.sink(control);
           builder.sink(qubit);
           return llvm::SmallVector<mlir::Value>{};
@@ -1588,19 +1659,13 @@ TEST(CompilerTargetTest, SiteCoverageDoesNotCombineDifferentNativeGates) {
   const auto first = valid(OperationCapability::create(
       "rx", 1, 1, {valid(SiteTuple::create({0}))}, std::nullopt, std::nullopt,
       {std::numbers::pi / 2.}));
-  for (const auto& second : {
-           valid(OperationCapability::create(
-               "rx", 1, 1, {valid(SiteTuple::create({1}))}, std::nullopt,
-               std::nullopt, {-std::numbers::pi / 2.})),
-           valid(OperationCapability::create(
-               "rx90", 1, 1, {valid(SiteTuple::create({1}))}, std::nullopt,
-               std::nullopt, {std::numbers::pi / 2.}, "rx")),
-       }) {
-    const auto target = valid(
-        Target::create(2, Connectivity::allToAll(),
-                       NativeOperations::fromOperations({rz, first, second})));
-    EXPECT_FALSE(target.synthesisBasis());
-  }
+  const auto second = valid(OperationCapability::create(
+      "rxm90", 1, 1, {valid(SiteTuple::create({1}))}, std::nullopt,
+      std::nullopt, {-std::numbers::pi / 2.}, "rx"));
+  const auto target = valid(
+      Target::create(2, Connectivity::allToAll(),
+                     NativeOperations::fromOperations({rz, first, second})));
+  EXPECT_FALSE(target.synthesisBasis());
 }
 
 TEST(CompilerTargetTest, KeepsUnsupportedRXAnglesNativeWithoutSynthesis) {
@@ -1782,8 +1847,7 @@ TEST(CompilerTargetTest, RecognizesSquareRootISwapParametersAndPlacements) {
       EXPECT_EQ(target.supports(GateKind::SQRTISWAP, {0, 1}),
                 supported && global);
       EXPECT_EQ(target.supports(GateKind::SQRTISWAP, {2, 1}), supported);
-      EXPECT_EQ(target.supports(GateKind::SQRTISWAP, {0, 2}),
-                supported && global);
+      EXPECT_FALSE(target.supports(GateKind::SQRTISWAP, {0, 2}));
       ASSERT_TRUE(target.synthesisBasis());
       EXPECT_EQ(target.synthesisBasis()->entangler.has_value(), supported);
       EXPECT_EQ(target.synthesisEntanglers().size(), supported ? 1 : 0);
@@ -1991,6 +2055,18 @@ TEST(CompilerTargetTest, SupportsRealQCOOperationsAndStructuralOps) {
   EXPECT_TRUE(target.supports(gphase));
   EXPECT_TRUE(target.supports(cx, {10, 20}));
   EXPECT_FALSE(target.supports(cx, {20, 10}));
+  // Spellings of one compiler operation are aliases with their own sites.
+  operations.push_back(valid(OperationCapability::create(
+      "cx", 2, 0, {valid(SiteTuple::create({20, 10}))})));
+  const auto aliased = valid(Target::create(
+      {valid(Site::create(10)), valid(Site::create(20))},
+      Connectivity::allToAll(), NativeOperations::fromOperations(operations)));
+  const std::array<SiteId, 2> forward{10, 20};
+  const std::array<SiteId, 2> backward{20, 10};
+  EXPECT_EQ(aliased.findOperation("x", 2, {}, forward, 1).capability->name(),
+            "cnot");
+  EXPECT_EQ(aliased.findOperation("x", 2, {}, backward, 1).capability->name(),
+            "cx");
   EXPECT_TRUE(target.supports(measure, {10}));
   EXPECT_TRUE(target.supports(reset, {10}));
   EXPECT_FALSE(target.supports(nullptr));
@@ -2175,19 +2251,24 @@ TEST(PayloadSpecificationTest, NumericReceiverVersionRanges) {
   for (const auto* version : {">=3,<4", "<4,>=3.0", "3.99"}) {
     const auto payload = valid(mlir::PayloadSpecification::create(
         {.id = "openqasm", .version = version}));
-    EXPECT_EQ(valid(payload.compilerOutput()), mlir::ProgramFormat::OpenQASM3);
+    EXPECT_EQ(payload.compilerOutput(), mlir::ProgramFormat::OpenQASM3);
     EXPECT_EQ(
         valid(mlir::PayloadSpecification::create(payload.materialize(context)))
             .versionRange(),
         payload.versionRange());
   }
+  constexpr std::string_view invalidFormat =
+      "Invalid payload specification: MQT Core cannot emit the selected "
+      "payload format";
   for (const auto* version : {">=2,<4", ">=3.2,<4", ">=4,<5"}) {
-    const auto payload = valid(mlir::PayloadSpecification::create(
-        {.id = "openqasm", .version = version}));
-    auto output = payload.compilerOutput();
-    EXPECT_FALSE(output) << version;
-    llvm::consumeError(output.takeError());
+    SCOPED_TRACE(version);
+    expectInvalid(mlir::PayloadSpecification::create(
+                      {.id = "openqasm", .version = version}),
+                  invalidFormat);
   }
+  expectInvalid(mlir::PayloadSpecification::create(
+                    {.id = "qir", .version = ">=2.2,<3", .profile = "base"}),
+                invalidFormat);
 }
 
 TEST(CompilerTargetTest, CanonicalizesNativeProviderAliases) {

@@ -6,7 +6,7 @@
 #
 # Licensed under the MIT License
 
-"""Exact Qiskit expectations using Core's decision-diagram engine."""
+"""Exact Qiskit expectations using MQT Core's decision-diagram engine."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from qiskit.primitives import BaseEstimatorV2, PrimitiveResult, PubResult
 from qiskit.primitives.containers import DataBin
 from qiskit.primitives.containers.estimator_pub import EstimatorPub
 from qiskit.primitives.primitive_job import PrimitiveJob
+from typing_extensions import override
 
 from mqt.core.mlir import QCProgram, expectation_values
 
@@ -75,6 +76,7 @@ class DDEstimator(BaseEstimatorV2):
         """Default requested precision; execution always remains exact."""
         return self._default_precision
 
+    @override
     def run(
         self, pubs: Iterable[EstimatorPubLike], *, precision: float | None = None
     ) -> PrimitiveJob[PrimitiveResult[PubResult]]:
@@ -100,7 +102,7 @@ class DDEstimator(BaseEstimatorV2):
             if not np.all(np.isfinite(pub.parameter_values.as_array())):
                 msg = "parameter values must be finite"
                 raise ValueError(msg)
-        job = PrimitiveJob(self._run, coerced_pubs)
+        job: PrimitiveJob[PrimitiveResult[PubResult]] = PrimitiveJob(self._run, coerced_pubs)
         job._submit()  # ruff: ignore[private-member-access] -- Qiskit's PrimitiveJob exposes submission only through this method.
         return job
 

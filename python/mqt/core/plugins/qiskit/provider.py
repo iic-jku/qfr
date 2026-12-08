@@ -24,6 +24,8 @@ __lazy_modules__ = {
 import warnings
 from typing import TYPE_CHECKING
 
+from typing_extensions import override
+
 from mqt.core.plugins.qiskit.backend import QDMIBackend
 from mqt.core.plugins.qiskit.exceptions import UnsupportedDeviceError
 from mqt.core.qdmi.builtin_driver import open_device, registered_device_ids
@@ -153,6 +155,7 @@ class QDMIProvider:
         msg = f"No backend found with name '{name}'"
         raise ValueError(msg)
 
+    @override
     def __repr__(self) -> str:
         """Return string representation of the provider."""
         return f"<QDMIProvider(devices={len(self.device_ids())})>"

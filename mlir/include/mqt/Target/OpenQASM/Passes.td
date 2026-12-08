@@ -1,0 +1,33 @@
+// Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+// Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+// All rights reserved.
+//
+// SPDX-License-Identifier: MIT
+//
+// Licensed under the MIT License
+
+#ifndef MQT_TARGET_OPENQASM_PASSES_TD
+#define MQT_TARGET_OPENQASM_PASSES_TD
+
+include "mlir/Pass/PassBase.td"
+
+def PrepareOpenQASMExport
+    : Pass<"mqt-prepare-openqasm-export", "mlir::ModuleOp"> {
+  let summary = "Inline helper functions and fold array views for OpenQASM";
+  let description = [{
+    Inlines every function called from the program entry point that cannot
+    become an OpenQASM gate definition, then rewrites array accesses through
+    views to their underlying allocations. OpenQASM 3 keeps reusable gate
+    definitions and promotes classical memory exposed by inlining; OpenQASM 2
+    inlines every defined function. Global phases are left unchanged.
+  }];
+  let dependentDialects = ["mlir::affine::AffineDialect",
+                           "mlir::arith::ArithDialect",
+                           "mlir::cbit::CBitDialect",
+                           "mlir::memref::MemRefDialect",
+                           "mlir::scf::SCFDialect"];
+  let options = [Option<"openqasm2", "openqasm2", "bool", "false",
+                        "Prepare for OpenQASM 2 instead of OpenQASM 3">];
+}
+
+#endif // MQT_TARGET_OPENQASM_PASSES_TD

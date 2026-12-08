@@ -11,7 +11,7 @@ set(MQT_MLIR_SOURCE_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/mlir/include")
 set(MQT_MLIR_BUILD_INCLUDE_DIR "${PROJECT_BINARY_DIR}/mlir/include")
 set(MQT_MLIR_MIN_VERSION "23.1" CACHE STRING "Required MLIR release series")
 option(MQT_CORE_AUTO_INSTALL_MLIR "Download LLVM/MLIR when no compatible SDK is found" ON)
-set(MQT_CORE_MLIR_VERSION "23.1.4" CACHE STRING "LLVM/MLIR version to download")
+set(MQT_CORE_MLIR_VERSION "23.1.7" CACHE STRING "LLVM/MLIR version to download")
 get_property(_mqt_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 string(TOUPPER "${CMAKE_BUILD_TYPE}" _mqt_build_type)
 set(_mqt_mlir_assertions_default OFF)
@@ -21,18 +21,27 @@ endif()
 option(MQT_CORE_MLIR_ASSERTIONS "Use assertions in the downloaded LLVM/MLIR SDK"
        ${_mqt_mlir_assertions_default})
 
-# Attempt to load MLIR_DIR from a local .env file for developer convenience.
-if(NOT DEFINED MLIR_DIR AND EXISTS "${PROJECT_SOURCE_DIR}/.env")
+# Prefer explicit SDK paths to the local .env and CMake's package search.
+foreach(package IN ITEMS MLIR LLVM)
+  if(NOT ${package}_DIR AND NOT "$ENV{${package}_DIR}" STREQUAL "")
+    set(${package}_DIR "$ENV{${package}_DIR}")
+  endif()
+endforeach()
+if(NOT MLIR_DIR AND NOT LLVM_DIR AND EXISTS "${PROJECT_SOURCE_DIR}/.env")
   file(STRINGS "${PROJECT_SOURCE_DIR}/.env" MQT_CORE_DOTENV_LINES)
   foreach(MQT_CORE_DOTENV_LINE IN LISTS MQT_CORE_DOTENV_LINES)
     if(MQT_CORE_DOTENV_LINE MATCHES
        "^[ \t]*(export[ \t]+)?MLIR_DIR[ \t]*=[ \t]*['\"]?([^'\"]+)['\"]?[ \t]*$")
-      file(TO_CMAKE_PATH "${CMAKE_MATCH_2}" MQT_CORE_DOTENV_MLIR_DIR)
-      set(MLIR_DIR "${MQT_CORE_DOTENV_MLIR_DIR}" CACHE PATH "Path to MLIRConfig.cmake" FORCE)
+      file(TO_CMAKE_PATH "${CMAKE_MATCH_2}" MLIR_DIR)
       message(STATUS "Using MLIR_DIR from ${PROJECT_SOURCE_DIR}/.env: ${MLIR_DIR}")
       break()
     endif()
   endforeach()
+endif()
+
+# LLVM and MLIR in a portable SDK must come from the same prefix.
+if(MLIR_DIR AND NOT LLVM_DIR AND EXISTS "${MLIR_DIR}/../llvm/LLVMConfig.cmake")
+  set(LLVM_DIR "${MLIR_DIR}/../llvm")
 endif()
 
 # Imported targets cannot be replaced by another SDK during configuration.
@@ -42,6 +51,16 @@ if(TARGET LLVMSupport OR TARGET MLIRSupport)
     message(FATAL_ERROR "The embedding project must provide a compatible LLVM/MLIR SDK.")
   endif()
   find_package(MLIR ${LLVM_PACKAGE_VERSION} EXACT CONFIG REQUIRED)
+elseif(DEPLOY)
+  # Deployment builds use the pinned SDK unless the caller supplies one explicitly.
+  set(MQT_CORE_MLIR_ASSERTIONS OFF)
+  if(MLIR_DIR OR LLVM_DIR)
+    find_package(
+      MLIR ${MQT_MLIR_MIN_VERSION}
+      CONFIG
+      REQUIRED
+      HINTS "${LLVM_DIR}/../mlir" NO_DEFAULT_PATH)
+  endif()
 else()
   find_package(MLIR ${MQT_MLIR_MIN_VERSION} CONFIG QUIET)
 endif()
@@ -69,12 +88,12 @@ if(NOT MLIR_FOUND)
         FATAL_ERROR "No compatible LLVM/MLIR SDK found and downloading is disabled. Set MLIR_DIR.")
     endif()
     include(FetchContent)
-    # Keep the installer and its version manifest at the same revision.
+    # Pin setup-mlir v1.6.1 together with its version manifest.
     fetchcontent_declare(
       setup_mlir
       URL
-        https://github.com/munich-quantum-software/setup-mlir/archive/246aa0c70414109aa55fa19a5370739519833512.tar.gz
-      URL_HASH SHA256=d780828010b060c85397cae120ffd7803066e45d83b212a5be51baa9d7a71fe6)
+        https://github.com/munich-quantum-software/setup-mlir/archive/6c60578ff24555576418be27ec685c2a2da4c995.tar.gz
+      URL_HASH SHA256=39083577e4c6604f2247db0410eabc094fc1062085bd7a72eab16f7c9c7007d3)
     fetchcontent_makeavailable(setup_mlir)
     if(WIN32)
       set(_mqt_mlir_command
@@ -128,7 +147,19 @@ list(APPEND CMAKE_MODULE_PATH "${LLVM_CMAKE_DIR}")
 include(TableGen)
 include(AddLLVM)
 include(AddMLIR)
+# HandleLLVMOptions sets this to 1 for SDKs built with ABI-breaking checks.
+set(LLVM_ENABLE_ABI_BREAKING_CHECKS 0)
 include(HandleLLVMOptions)
+
+if(
+  DEPLOY AND
+  (NOT MLIR_VERSION STREQUAL MQT_CORE_MLIR_VERSION OR LLVM_ENABLE_ASSERTIONS
+        OR LLVM_ENABLE_ABI_BREAKING_CHECKS OR NOT MLIR_INSTALL_PREFIX STREQUAL LLVM_INSTALL_PREFIX))
+  message(
+    FATAL_ERROR
+      "Deployment builds require a matching LLVM/MLIR ${MQT_CORE_MLIR_VERSION} SDK with assertions and ABI-breaking checks disabled. Check MLIR_DIR and LLVM_DIR."
+  )
+endif()
 
 # Keep direct LLVM consumers compatible with an RTTI-free LLVM installation. Ordinary MLIR targets
 # receive this policy through llvm_update_compile_flags.
@@ -145,7 +176,7 @@ endfunction()
 
 include_directories(SYSTEM ${LLVM_INCLUDE_DIRS} ${MLIR_INCLUDE_DIRS})
 include_directories(${MQT_MLIR_SOURCE_INCLUDE_DIR})
-include_directories(${MQT_MLIR_BUILD_INCLUDE_DIR})
+include_directories(SYSTEM ${MQT_MLIR_BUILD_INCLUDE_DIR})
 separate_arguments(MQT_LLVM_DEFINITIONS NATIVE_COMMAND "${LLVM_DEFINITIONS}")
 add_definitions(${MQT_LLVM_DEFINITIONS})
 

@@ -283,8 +283,13 @@ struct GateModifier {
   std::optional<ExpressionId> operand;
 };
 
+struct GateCatalogEntry;
+using GateId = uint32_t;
+/// A process-lifetime catalog entry or an index into TypedProgram::gates.
+using GateCallee = std::variant<const GateCatalogEntry*, GateId>;
+
 struct GateApplication {
-  std::string callee;
+  GateCallee callee;
   std::vector<ExpressionId> parameters;
   std::vector<QubitReference> qubits;
   std::vector<GateModifier> modifiers;
@@ -381,6 +386,12 @@ struct ResetStatement {
   std::vector<QubitReference> qubits;
 };
 
+struct DelayStatement {
+  QubitReference qubit;
+  std::variant<uint64_t, double> duration;
+  std::string unit;
+};
+
 struct BarrierStatement {
   std::vector<QubitReference> qubits;
 };
@@ -422,14 +433,13 @@ struct SwitchStatement {
   std::vector<StatementId> defaultStatements;
 };
 
-using StatementData =
-    std::variant<DeclarationStatement, ScalarDeclarationStatement,
-                 ArrayDeclarationStatement, ArrayAssignmentStatement,
-                 ArrayCopyStatement, ScalarAssignmentStatement,
-                 BitAssignmentStatement, BitVectorAssignmentStatement,
-                 GateApplication, MeasurementStatement, ResetStatement,
-                 BarrierStatement, IfStatement, ForStatement, WhileStatement,
-                 SwitchStatement, BreakStatement, ContinueStatement>;
+using StatementData = std::variant<
+    DeclarationStatement, ScalarDeclarationStatement, ArrayDeclarationStatement,
+    ArrayAssignmentStatement, ArrayCopyStatement, ScalarAssignmentStatement,
+    BitAssignmentStatement, BitVectorAssignmentStatement, GateApplication,
+    MeasurementStatement, ResetStatement, DelayStatement, BarrierStatement,
+    IfStatement, ForStatement, WhileStatement, SwitchStatement, BreakStatement,
+    ContinueStatement>;
 
 struct Statement {
   StatementData data;

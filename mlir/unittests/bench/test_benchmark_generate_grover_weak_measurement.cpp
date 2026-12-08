@@ -45,27 +45,13 @@ TEST(GenerateProgramTest, EmitsWeakMeasurementAfterEachGroverIteration) {
 
   SmallVector<qc::CtrlOp> controls;
   loop.walk([&](qc::CtrlOp control) { controls.push_back(control); });
-  ASSERT_EQ(controls.size(), 6U);
-  for (auto control : controls) {
-    ASSERT_EQ(control.getNumTargets(), 1U);
-    ASSERT_EQ(control.getNumBodyUnitaries(), 1U);
-  }
-  EXPECT_EQ(controls[0].getNumControls(), 1U); // Grover oracle
-  EXPECT_EQ(controls[1].getNumControls(), 1U); // Grover diffusion
-  EXPECT_EQ(controls[2].getNumControls(), 2U); // Compute chi
-  EXPECT_EQ(controls[5].getNumControls(), 2U); // Uncompute chi
-  for (const auto index : {0U, 1U, 2U, 3U, 5U}) {
-    EXPECT_TRUE(isa<qc::ZOp>(controls[index].getBodyUnitary(0).getOperation()));
-  }
-  auto rotation =
-      dyn_cast<qc::RYOp>(controls[4].getBodyUnitary(0).getOperation());
+  ASSERT_EQ(controls.size(), 3U);
+  auto detector = controls.back();
+  EXPECT_EQ(detector.getNumControls(), 2U);
+  ASSERT_EQ(detector.getNumTargets(), 1U);
+  ASSERT_EQ(detector.getNumBodyUnitaries(), 1U);
+  auto rotation = dyn_cast<qc::RYOp>(detector.getBodyUnitary(0).getOperation());
   ASSERT_TRUE(rotation);
-
-  auto work = controls[2].getTarget(0);
-  EXPECT_EQ(controls[3].getControl(0), work);
-  EXPECT_EQ(controls[4].getControl(0), work);
-  EXPECT_EQ(controls[5].getTarget(0), work);
-  EXPECT_EQ(controls[3]->getNextNode(), controls[4].getOperation());
 
   SmallVector<qc::MeasureOp> loopMeasurements;
   loop.walk([&](qc::MeasureOp measurement) {
@@ -73,8 +59,8 @@ TEST(GenerateProgramTest, EmitsWeakMeasurementAfterEachGroverIteration) {
   });
   ASSERT_EQ(loopMeasurements.size(), 1U);
   auto detection = loopMeasurements.front();
-  EXPECT_EQ(controls[3].getTarget(0), detection.getQubit());
-  EXPECT_TRUE(controls[5]->isBeforeInBlock(detection.getOperation()));
+  EXPECT_EQ(detector.getTarget(0), detection.getQubit());
+  EXPECT_TRUE(detector->isBeforeInBlock(detection.getOperation()));
   auto keepSearching =
       loop.getConditionOp().getCondition().getDefiningOp<arith::XOrIOp>();
   ASSERT_TRUE(keepSearching);

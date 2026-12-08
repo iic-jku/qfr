@@ -10,19 +10,9 @@
 
 #pragma once
 
-#include "qdmi/Parameters.hpp"
-
-#include "QDMIContext.h"
-
 #include "nanobind/nanobind.h"
 
-#include <optional>
-
 namespace mqt::bindings {
-
-/// Copy Python parameters retained beyond a submission call.
-[[nodiscard]] std::optional<runtime::JobParameter>
-ownJobParameter(const std::optional<PythonCustomJobParameter>& parameter);
 
 /// Register the shared native execution context.
 void registerQDMIRuntime(nanobind::module_& module);

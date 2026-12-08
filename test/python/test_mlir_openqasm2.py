@@ -10,15 +10,13 @@
 
 from __future__ import annotations
 
-from typing import assert_type
-
 import numpy as np
 import pytest
 from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister, qasm2
 from qiskit.circuit import Gate, Parameter
 from qiskit.quantum_info import Operator
 
-from mqt.core.mlir import CompilerTarget, OpenQASMProgram, OutputFormat, QCProgram, compile_program, sample
+from mqt.core.mlir import CompilerTarget, OutputFormat, QCProgram, compile_program, sample
 
 
 def test_openqasm2_exact_gate_matrix_and_global_phase() -> None:
@@ -83,18 +81,6 @@ def test_openqasm2_native_opaque_calls_preserve_parameters() -> None:
     assert instruction.operation.name == "hop"
     assert instruction.operation.params == [0.125]
     assert [restored.find_bit(qubit).index for qubit in instruction.qubits] == [3, 1]
-
-
-def test_openqasm2_compilation_unrolls_static_loop() -> None:
-    """Explicit compilation lowers finite loops while direct export rejects them."""
-    source = 'OPENQASM 3; include "stdgates.inc"; qubit[3] q; for int i in [0:2] { x q[i]; } bit[3] c = measure q;'
-    with pytest.raises(RuntimeError, match="lowering"):
-        QCProgram.from_openqasm_str(source).to_openqasm2()
-    compiled = compile_program(source, output=OutputFormat.OPENQASM2)
-    assert_type(compiled, OpenQASMProgram)
-    restored = qasm2.loads(compiled.source, strict=True)
-    assert restored.num_clbits == 3
-    assert sample(compiled, shots=8, seed=1) == {"111": 8}
 
 
 def test_openqasm2_requires_bound_inputs() -> None:

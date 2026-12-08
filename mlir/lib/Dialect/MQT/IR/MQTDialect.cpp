@@ -36,7 +36,6 @@
 #include "mlir/IR/DialectImplementation.h" // IWYU pragma: keep
 #include "mlir/IR/OpImplementation.h"
 #include "mlir/IR/Operation.h"
-#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/IR/Verifier.h"
@@ -50,6 +49,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/TypeSwitch.h" // IWYU pragma: keep
@@ -74,11 +74,19 @@ void MQTDialect::initialize() {
 #define GET_ATTRDEF_CLASSES
 #include "mqt/Dialect/MQT/IR/MQTAttributes.cpp.inc"
 
-LogicalResult mlir::mqt::verifyQuantumAllocations(ModuleOp moduleOp) {
+/// Check dynamic quantum allocation placement and allocation modes.
+///
+/// An allocation in the entry block of the entry point may live until the
+/// program ends. With @p requireEntryBlock, no other allocation is accepted;
+/// otherwise, any other allocation must be released in its own block.
+/// A module needs an entry point to contain dynamic allocations.
+[[nodiscard]] static LogicalResult
+verifyAllocationPlacement(ModuleOp moduleOp, bool requireEntryBlock) {
   auto entryPoint = getEntryPoint(moduleOp);
   Block* entryBlock = entryPoint && !entryPoint.isExternal()
                           ? &entryPoint.getBody().front()
                           : nullptr;
+  llvm::SmallSetVector<func::FuncOp, 4> scopedQCOFunctions;
   bool hasStatic = false;
   bool hasDynamic = false;
   const auto result =
@@ -100,16 +108,50 @@ LogicalResult mlir::mqt::verifyQuantumAllocations(ModuleOp moduleOp) {
               "cannot mix static and dynamic qubit allocation modes");
           return WalkResult::interrupt();
         }
-        if (allocatesQubits &&
-            (!entryBlock || operation->getBlock() != entryBlock)) {
+        if (!allocatesQubits ||
+            (entryBlock != nullptr && operation->getBlock() == entryBlock)) {
+          return WalkResult::advance();
+        }
+        if (requireEntryBlock || entryBlock == nullptr) {
           operation->emitOpError(
               "dynamic quantum allocations must be in the entry "
               "block of the 'mqt.entry_point' function");
           return WalkResult::interrupt();
         }
+        auto function = operation->getParentOfType<func::FuncOp>();
+        if (!function) {
+          operation->emitOpError(
+              "dynamic quantum allocations must be inside a function");
+          return WalkResult::interrupt();
+        }
+        if (isa<qco::AllocOp, qtensor::AllocOp>(operation)) {
+          scopedQCOFunctions.insert(function);
+        } else if (!qc::hasLocalRelease(operation)) {
+          operation->emitOpError(
+              "dynamic quantum allocations outside the entry block of the "
+              "'mqt.entry_point' function must be released in the block that "
+              "allocates them");
+          return WalkResult::interrupt();
+        }
         return WalkResult::advance();
       });
-  return success(!result.wasInterrupted());
+  if (result.wasInterrupted()) {
+    return failure();
+  }
+  for (auto function : scopedQCOFunctions) {
+    if (failed(qco::verifyScopedAllocations(function, entryBlock))) {
+      return failure();
+    }
+  }
+  return success();
+}
+
+LogicalResult mlir::mqt::verifyQuantumAllocations(ModuleOp moduleOp) {
+  return verifyAllocationPlacement(moduleOp, /*requireEntryBlock=*/false);
+}
+
+LogicalResult mlir::mqt::verifyEntryBlockQuantumAllocations(ModuleOp moduleOp) {
+  return verifyAllocationPlacement(moduleOp, /*requireEntryBlock=*/true);
 }
 
 LogicalResult mlir::mqt::verifyEntryPointResults(func::FuncOp function) {
@@ -143,46 +185,20 @@ verifyEntryPoint(Operation* operation, const NamedAttribute attribute) {
   }
 
   for (Operation& candidate : moduleOp.getBody()->getOperations()) {
-    if (&candidate != operation && isEntryPoint(&candidate)) {
+    if (&candidate == operation) {
+      continue;
+    }
+    if (isEntryPoint(&candidate)) {
       return operation->emitError()
              << "module must contain at most one program entry point";
     }
+    if (auto other = dyn_cast<func::FuncOp>(candidate);
+        other && !other.isPrivate()) {
+      return other.emitError()
+             << "functions other than the program entry point must be private";
+    }
   }
   return verifyQuantumAllocations(moduleOp);
-}
-
-template <typename CallOp>
-[[nodiscard]] static LogicalResult
-verifyNoUnitaryRecursion(func::FuncOp function) {
-  // A cycle of unitary calls passes local body checks without any control flow.
-  DenseSet<Operation*> visited;
-  SmallVector<func::FuncOp> worklist{function};
-  while (!worklist.empty()) {
-    auto current = worklist.pop_back_val();
-    if (!visited.insert(current).second) {
-      continue;
-    }
-    WalkResult result = current.walk([&](CallOp call) {
-      if (failed(verify(call))) {
-        return WalkResult::interrupt();
-      }
-      auto callee = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
-          call, call.getCalleeAttr());
-      if (!callee) {
-        return WalkResult::advance();
-      }
-      if (callee == function) {
-        function.emitError("unitary function must not be recursive");
-        return WalkResult::interrupt();
-      }
-      worklist.emplace_back(callee);
-      return WalkResult::advance();
-    });
-    if (result.wasInterrupted()) {
-      return failure();
-    }
-  }
-  return success();
 }
 
 [[nodiscard]] static LogicalResult verifyQCUnitaryBody(func::FuncOp function) {
@@ -213,7 +229,7 @@ verifyNoUnitaryRecursion(func::FuncOp function) {
            << "unitary QC function body contains an unsupported operation";
   }
 
-  return verifyNoUnitaryRecursion<qc::CallOp>(function);
+  return success();
 }
 
 [[nodiscard]] static LogicalResult verifyQCOUnitaryBody(func::FuncOp function) {
@@ -242,10 +258,7 @@ verifyNoUnitaryRecursion(func::FuncOp function) {
   }
 
   DenseMap<Value, Value> origins;
-  if (failed(qco::collectWireOrigins(function, origins))) {
-    return failure();
-  }
-  return verifyNoUnitaryRecursion<qco::CallOp>(function);
+  return qco::collectWireOrigins(function, origins);
 }
 
 [[nodiscard]] static LogicalResult
@@ -258,7 +271,7 @@ verifyUnitaryFunction(Operation* operation, const NamedAttribute attribute) {
 
   auto function = dyn_cast<func::FuncOp>(operation);
   if (!function || function.isExternal() || !function.isPrivate() ||
-      isEntryPoint(operation) || !function.getBody().hasOneBlock()) {
+      !function.getBody().hasOneBlock()) {
     return operation->emitError()
            << "attribute '" << attribute.getName().getValue()
            << "' requires a private, defined, single-block non-entry function";
@@ -437,21 +450,26 @@ verifyRegisterName(Operation* operation, const NamedAttribute attribute) {
            << "' requires an allocation in a function entry block";
   }
 
-  const auto name = cast<StringAttr>(attribute.getValue());
-  for (unsigned index = 0; index < function.getNumArguments(); ++index) {
-    if (function.getArgAttrOfType<StringAttr>(
-            index, MQTDialect::InputNameAttrHelper::getNameStr()) == name) {
-      return operation->emitError()
-             << "duplicate program name '" << name.getValue() << "'";
+  // Only the first named register checks uniqueness across the entry block.
+  const auto registerName = attribute.getName();
+  for (auto* prev = operation->getPrevNode(); prev != nullptr;
+       prev = prev->getPrevNode()) {
+    if (prev->hasAttr(registerName)) {
+      return success();
     }
   }
-  for (Operation& candidate : function.getFunctionBody().front()) {
-    if (&candidate == operation) {
-      continue;
+  DenseSet<StringAttr> names;
+  for (unsigned index = 0; index < function.getNumArguments(); ++index) {
+    if (auto input = function.getArgAttrOfType<StringAttr>(
+            index, MQTDialect::InputNameAttrHelper::getNameStr())) {
+      names.insert(input);
     }
-    if (candidate.getAttrOfType<StringAttr>(
-            MQTDialect::RegisterNameAttrHelper::getNameStr()) == name) {
-      return operation->emitError()
+  }
+  for (auto* candidate = operation; candidate != nullptr;
+       candidate = candidate->getNextNode()) {
+    if (auto name = candidate->getAttrOfType<StringAttr>(registerName);
+        name && !names.insert(name).second) {
+      return candidate->emitError()
              << "duplicate program name '" << name.getValue() << "'";
     }
   }
@@ -522,15 +540,14 @@ MQTDialect::verifyOperationAttribute(Operation* operation,
     }
     return success();
   }
-  if (attribute.getName() == "mqt.layout") {
+  if (attribute.getName() == kLayoutAttr) {
     if (!isa<ModuleOp>(operation)) {
       return operation->emitError("qubit layout belongs on a program module");
     }
     return success(succeeded(QubitLayout::fromAttr(
         attribute.getValue(), [&] { return operation->emitError(); })));
   }
-  if (attribute.getName() == TargetEnvAttr::name ||
-      attribute.getName() == ORIGINAL_TARGET_ENV_ATTR) {
+  if (attribute.getName() == TargetEnvAttr::name) {
     if (!isa<ModuleOp>(operation)) {
       return operation->emitError()
              << "attribute '" << attribute.getName().getValue()
@@ -618,8 +635,8 @@ LogicalResult MQTDialect::verifyRegionArgAttribute(
 
   // The first named input owns cross-argument checks. Register-name
   // verification owns collisions between inputs and registers.
-  for (unsigned index = 0; index < argIndex; ++index) {
-    if (function.getArgAttr(index, attributeName)) {
+  for (unsigned index = argIndex; index > 0; --index) {
+    if (function.getArgAttr(index - 1, attributeName)) {
       return success();
     }
   }

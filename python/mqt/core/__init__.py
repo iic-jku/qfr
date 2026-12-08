@@ -10,20 +10,8 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"mqt.core._version", "mqt.core._warnings"}
+__lazy_modules__ = {"mqt.core._warnings"}
 
-import os
-import sys
-
-# Register bundled libraries before importing native extensions on Windows.
-if sys.platform == "win32":  # ruff:ignore[non-empty-init-module] Native imports need the DLL search path.
-    from importlib.metadata import distribution
-
-    os.add_dll_directory(str(distribution("mqt-core").locate_file("mqt/core/bin")))
-
-
-from mqt.core._version import version as __version__
-from mqt.core._version import version_tuple as version_info
 from mqt.core._warnings import UntestedVersionWarning
 
-__all__ = ["UntestedVersionWarning", "__version__", "version_info"]
+__all__ = ["UntestedVersionWarning"]

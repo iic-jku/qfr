@@ -11,6 +11,8 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 
+#include "RemoveUnusedClassicalResults.h"
+
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Block.h"
@@ -26,7 +28,6 @@
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
-#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -245,51 +246,13 @@ struct ForwardClassicalResults : public OpRewritePattern<IfOp> {
   }
 };
 
-/// Remove unused classical results and their branch yield operands.
-///
-/// Update the result segments while preserving the linear result suffix.
-struct RemoveUnusedClassicalResults : public OpRewritePattern<IfOp> {
-  using OpRewritePattern<IfOp>::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(IfOp op,
-                                PatternRewriter& rewriter) const override {
-    llvm::BitVector resultsToErase(op.getNumResults());
-    for (OpResult result : op.getClassicalResults()) {
-      if (result.use_empty()) {
-        resultsToErase.set(result.getResultNumber());
-      }
-    }
-    if (resultsToErase.none()) {
-      return failure();
-    }
-
-    const auto numLinearResults = op.getLinearResults().size();
-    const auto numClassicalResults =
-        op.getClassicalResults().size() - resultsToErase.count();
-
-    rewriter.modifyOpInPlace(
-        op.thenYield(), [&] { op.thenYield()->eraseOperands(resultsToErase); });
-    rewriter.modifyOpInPlace(
-        op.elseYield(), [&] { op.elseYield()->eraseOperands(resultsToErase); });
-
-    auto replacement = cast<IfOp>(rewriter.eraseOpResults(op, resultsToErase));
-    rewriter.modifyOpInPlace(replacement, [&] {
-      replacement.getProperties().setResultSegmentSizes(ArrayRef<int32_t>({
-          static_cast<int32_t>(numClassicalResults),
-          static_cast<int32_t>(numLinearResults),
-      }));
-    });
-    return success();
-  }
-};
-
 } // namespace
 
 void IfOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                        MLIRContext* context) {
   populateFoldStaticIfPatterns(results);
-  results.add<RemoveIdentityBranches, ForwardClassicalResults,
-              RemoveUnusedClassicalResults>(context);
+  results.add<RemoveIdentityBranches, ForwardClassicalResults>(context);
+  results.add(removeUnusedClassicalResults<IfOp>);
 }
 
 void mlir::qco::populateFoldStaticIfPatterns(RewritePatternSet& patterns) {

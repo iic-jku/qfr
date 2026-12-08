@@ -81,9 +81,17 @@ def UnitaryOpInterface : OpInterface<"UnitaryOpInterface"> {
                       [{ return $_op.getNumQubits() == 2; }]>,
 
       // Identification
-      InterfaceMethod<"Returns the base symbol/mnemonic of the operation.",
-                      "StringRef", "getBaseSymbol", (ins)>,
+      InterfaceMethod<"Returns the base symbol of the operation.", "StringRef",
+                      "getBaseSymbol", (ins)>,
   ];
+
+  let extraTraitClassDeclaration = [{
+        /// Returns the mnemonic; operations with another base symbol override it.
+        static constexpr StringRef getBaseSymbol() {
+          constexpr std::string_view name = ConcreteOp::getOperationName();
+          return name.substr(name.find('.') + 1);
+        }
+    }];
 
   let verify = [{
     return ::mlir::qc::verifyUnitaryOpInterface($_op);

@@ -54,11 +54,10 @@ static StringAttr parameterName(func::FuncOp entry, unsigned index) {
 
 static std::vector<std::string> parameterNames(ModuleOp moduleOp) {
   std::vector<std::string> names;
-  if (auto entry = mqt::getEntryPoint(moduleOp)) {
-    for (unsigned index = 0; index < entry.getNumArguments(); ++index) {
-      if (auto name = parameterName(entry, index)) {
-        names.push_back(name.str());
-      }
+  auto entry = mqt::getEntryPoint(moduleOp);
+  for (unsigned index = 0; index < entry.getNumArguments(); ++index) {
+    if (auto name = parameterName(entry, index)) {
+      names.push_back(name.str());
     }
   }
   return names;
@@ -70,10 +69,6 @@ static LogicalResult bind(ModuleOp moduleOp,
     return success();
   }
   auto entry = mqt::getEntryPoint(moduleOp);
-  if (!entry) {
-    moduleOp.emitError("parameter binding requires an entry point");
-    return failure();
-  }
   if (!SymbolTable::symbolKnownUseEmpty(entry, moduleOp)) {
     entry.emitError("cannot bind parameters of a referenced entry point");
     return failure();

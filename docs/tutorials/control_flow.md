@@ -170,8 +170,8 @@ plot_distribution(ghz_counts, title=f"{width}-qubit GHZ outputs")
 
 The keys describe the returned classical register, with its highest-index bit on
 the left. The sampler reports measured outputs; it does not display a
-statevector. A fixed nonzero seed makes this experiment reproducible, but
-statistical checks should not depend on a particular histogram.
+statevector. A fixed seed makes this experiment reproducible, but statistical
+checks should not depend on a particular histogram.
 
 :::{dropdown} Experiment: change the register width
 Try `width = 2` and `width = 4` in the parameter cell and rerun the GHZ section.

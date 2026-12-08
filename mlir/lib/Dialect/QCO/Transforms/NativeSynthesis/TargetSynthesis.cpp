@@ -11,9 +11,10 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
-#include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -32,34 +33,37 @@
 #include "mqt/Support/RandomSeed.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h" // IWYU pragma: keep (Passes.h.inc)
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
-#include "mlir/IR/IRMapping.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/IR/Iterators.h"
+#include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
-#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Visitors.h"
-#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Support/TypeID.h"
 #include "mlir/Support/WalkResult.h"
+#include "mlir/Transforms/CSE.h"
 #include "mlir/Transforms/FoldUtils.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallVector.h"
@@ -77,6 +81,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <span>
@@ -129,16 +134,14 @@ static bool assignTwoQubitOpMatrix(UnitaryOpInterface op, Matrix4x4& matrix) {
          op.getUnitaryMatrix4x4(matrix);
 }
 
-template <typename Gate>
-static Gate singleControlledGate(Operation* operation) {
+static Operation* singleControlledGate(Operation* operation) {
   auto controlled = dyn_cast<CtrlOp>(operation);
   if (!controlled || controlled.getNumControls() != 1 ||
       controlled.getNumTargets() != 1) {
-    return {};
+    return nullptr;
   }
-  auto body =
-      mqt::getSoleBodyUnitary<UnitaryOpInterface>(*controlled.getBody());
-  return body ? dyn_cast<Gate>(body.getOperation()) : Gate{};
+  return mqt::getSoleBodyUnitary<UnitaryOpInterface>(*controlled.getBody())
+      .getOperation();
 }
 
 /// Return the constant matrix when `unitary` is a single-qubit run member.
@@ -167,78 +170,39 @@ twoQubitRunMemberMatrix(UnitaryOpInterface unitary) {
 
 // --- Wire navigation ------------------------------------------------------ //
 
-/// The sole walkable one- or two-qubit consumer of `wire`, or a null interface.
-/// `wire` is single-use by qubit linearity.
+/// Qubit linearity gives each run tail a single consumer.
 static UnitaryOpInterface uniqueUnitaryUser(Value wire) {
-  assert(wire.hasOneUse() &&
-         "qubit values are single-use, so a run tail has exactly one user");
-  auto unitary = dyn_cast<UnitaryOpInterface>(*wire.user_begin());
-  if (!unitary || !isWalkableUnitaryShell(unitary.getOperation()) ||
-      (!unitary.isSingleQubit() && !unitary.isTwoQubit())) {
-    return {};
-  }
-  return unitary;
+  return dyn_cast<UnitaryOpInterface>(*wire.user_begin());
 }
 
-/// Traces `wire` upstream through single-qubit gates to the two-qubit run
-/// member terminating the chain, or `nullptr` if the chain is broken.
-static Operation* twoQubitGateAtEndOfOneQChain(Value wire) {
-  Value cur = wire;
-  while (Operation* def = cur.getDefiningOp()) {
-    auto unitary = dyn_cast<UnitaryOpInterface>(def);
-    if (!unitary) {
-      return nullptr;
-    }
-    if (unitary.isTwoQubit()) {
-      return twoQubitRunMemberMatrix(unitary) ? def : nullptr;
-    }
-    if (!oneQubitRunMemberMatrix(unitary)) {
-      return nullptr;
-    }
-    cur = unitary.getInputQubit(0);
+/// Follow numeric one-qubit gates back to the operation that starts the wire.
+static UnitaryOpInterface previousRunBoundary(Value wire) {
+  auto gate = wire.getDefiningOp<UnitaryOpInterface>();
+  while (oneQubitRunMemberMatrix(gate)) {
+    gate = gate.getInputQubit(0).getDefiningOp<UnitaryOpInterface>();
   }
-  return nullptr;
+  return gate;
 }
 
-/// Whether both input wires of `op` come from one earlier two-qubit run, making
-/// `op` a continuation of that run rather than a fresh run start.
 static bool feedsFromSameTwoQubitRun(UnitaryOpInterface op) {
-  Value in0 = op.getInputQubit(0);
-  Value in1 = op.getInputQubit(1);
-  assert(in0.hasOneUse() && in1.hasOneUse() &&
-         "qubit values are single-use, so a run member consumes each input "
-         "exactly once");
-  Operation* gate0 = twoQubitGateAtEndOfOneQChain(in0);
-  Operation* gate1 = twoQubitGateAtEndOfOneQChain(in1);
-  return gate0 != nullptr && gate0 == gate1;
+  auto gate = previousRunBoundary(op.getInputQubit(0));
+  return gate && gate.isTwoQubit() &&
+         gate == previousRunBoundary(op.getInputQubit(1)) &&
+         twoQubitRunMemberMatrix(gate).has_value();
 }
 
 // --- Run scanning --------------------------------------------------------- //
 
 /// Appends a two-qubit gate to `run`, composing its matrix.
 ///
-/// No-op unless both of `op`'s inputs are the run's current tail wires (in
-/// either order), keeping the run confined to a single pair of wires.
+/// The same gate consumes both run tails, in either operand order.
 static void absorbTwoQubitIntoRun(FusableTwoQubitRun& run,
                                   UnitaryOpInterface op,
                                   const Matrix4x4& opMatrix) {
-  Value in0 = op.getInputQubit(0);
-  Value in1 = op.getInputQubit(1);
-  size_t id0 = 0;
-  size_t id1 = 1;
-  if (in0 == run.tailA && in1 == run.tailB) {
-    run.tailA = op.getOutputQubit(0);
-    run.tailB = op.getOutputQubit(1);
-  } else if (in0 == run.tailB && in1 == run.tailA) {
-    id0 = 1;
-    id1 = 0;
-    run.tailA = op.getOutputQubit(1);
-    run.tailB = op.getOutputQubit(0);
-  } else {
-    llvm_unreachable(
-        "a unique user of both tail wires connects to both of them");
-  }
-  run.composed.premultiplyBy(opMatrix.reorderForQubits(id0, id1));
+  const size_t first = op.getInputQubit(0) == run.tailA ? 0 : 1;
+  run.tailA = op.getOutputQubit(first);
+  run.tailB = op.getOutputQubit(1 - first);
+  run.composed.premultiplyBy(opMatrix.reorderForQubits(first, 1 - first));
   run.ops.push_back(op.getOperation());
   ++run.numTwoQ;
 }
@@ -267,50 +231,27 @@ static FusableTwoQubitRun scanFusableTwoQubitRun(UnitaryOpInterface head,
   run.ops.push_back(head.getOperation());
   run.numTwoQ = 1;
 
-  UnitaryOpInterface cachedOpA;
-  UnitaryOpInterface cachedOpB;
-  std::optional<Matrix2x2> matrixA;
-  std::optional<Matrix2x2> matrixB;
   while (true) {
-    UnitaryOpInterface nextOnA = uniqueUnitaryUser(run.tailA);
-    UnitaryOpInterface nextOnB = uniqueUnitaryUser(run.tailB);
-    const bool sameOp =
-        nextOnA && nextOnB && nextOnA.getOperation() == nextOnB.getOperation();
-
-    if (sameOp && nextOnA.isTwoQubit()) {
-      const auto matrix = twoQubitRunMemberMatrix(nextOnA);
+    auto nextA = uniqueUnitaryUser(run.tailA);
+    auto nextB = uniqueUnitaryUser(run.tailB);
+    if (nextA && nextA == nextB) {
+      auto matrix = twoQubitRunMemberMatrix(nextA);
       if (!matrix) {
         break;
       }
-      absorbTwoQubitIntoRun(run, nextOnA, *matrix);
-      continue;
-    }
-
-    // Only the consumed wire advances; retain the other pending matrix.
-    if (!sameOp && nextOnA.getOperation() != cachedOpA.getOperation()) {
-      cachedOpA = nextOnA;
-      matrixA = oneQubitRunMemberMatrix(nextOnA);
-    }
-    if (!sameOp && nextOnB.getOperation() != cachedOpB.getOperation()) {
-      cachedOpB = nextOnB;
-      matrixB = oneQubitRunMemberMatrix(nextOnB);
-    }
-    const bool aSingle = !sameOp && matrixA.has_value();
-    const bool bSingle = !sameOp && matrixB.has_value();
-    if (aSingle && bSingle && nextOnA->getBlock() != nextOnB->getBlock()) {
+      absorbTwoQubitIntoRun(run, nextA, *matrix);
+    } else if (auto matrixA = oneQubitRunMemberMatrix(nextA)) {
+      // Gates on distinct wires in the same block commute.
+      if (nextB && nextA->getBlock() != nextB->getBlock() &&
+          oneQubitRunMemberMatrix(nextB)) {
+        break;
+      }
+      absorbOneQubitIntoRun(run, nextA, *matrixA, 0);
+    } else if (auto matrixB = oneQubitRunMemberMatrix(nextB)) {
+      absorbOneQubitIntoRun(run, nextB, *matrixB, 1);
+    } else {
       break;
     }
-    // Gates on distinct wires commute. Comparing their order would rescan the
-    // whole block after each preceding fusion invalidates its order cache.
-    if (aSingle) {
-      absorbOneQubitIntoRun(run, nextOnA, *matrixA, /*wireIndex=*/0);
-      continue;
-    }
-    if (bSingle) {
-      absorbOneQubitIntoRun(run, nextOnB, *matrixB, /*wireIndex=*/1);
-      continue;
-    }
-    break;
   }
   return run;
 }
@@ -326,9 +267,9 @@ static void eraseFusableRun(RewriterBase& rewriter,
 namespace {
 
 using SiteId = CompilerTarget::SiteId;
-/// A missing site denotes a placed operand whose address is selected at
-/// runtime.
-using SiteMap = DenseMap<Value, std::optional<SiteId>>;
+/// A runtime-selected wire has no statically known site.
+inline constexpr SiteId DYNAMIC_SITE = -1;
+using SiteMap = DenseMap<Value, SiteId>;
 
 } // namespace
 
@@ -342,15 +283,35 @@ static SmallVector<Value> getQubitValues(ValueRange values,
   });
 }
 
+/// Resolve input sites, leaving runtime selections marked as dynamic.
+static SmallVector<SiteId, 2> getOperationSites(OperandRange wires,
+                                                const SiteMap* sites) {
+  SmallVector<SiteId, 2> result;
+  if (sites != nullptr) {
+    for (Value wire : wires) {
+      auto found = sites->find(wire);
+      if (found == sites->end()) {
+        return {};
+      }
+      result.push_back(found->second);
+    }
+  }
+  return result;
+}
+
+static std::optional<ArrayRef<SiteId>> knownSites(ArrayRef<SiteId> sites) {
+  return sites.empty() || llvm::is_contained(sites, DYNAMIC_SITE)
+             ? std::nullopt
+             : std::optional{sites};
+}
+
 /// Propagate exact sites, rejecting unknown inputs or inconsistent joins.
 static LogicalResult propagateSites(ValueRange inputs, ValueRange outputs,
-                                    SiteMap& sites, bool indexed) {
-  auto inputQubits = getQubitValues(inputs, indexed);
-  auto outputQubits = getQubitValues(outputs, indexed);
-  if (inputQubits.size() != outputQubits.size()) {
+                                    SiteMap& sites) {
+  if (inputs.size() != outputs.size()) {
     return failure();
   }
-  for (auto [input, output] : llvm::zip_equal(inputQubits, outputQubits)) {
+  for (auto [input, output] : llvm::zip_equal(inputs, outputs)) {
     auto found = sites.find(input);
     if (found == sites.end()) {
       return failure();
@@ -364,21 +325,68 @@ static LogicalResult propagateSites(ValueRange inputs, ValueRange outputs,
   return success();
 }
 
-/// Visit each region once.
-///
-/// Branches must agree and loop backedges must retain the entry sites; neither
-/// rule is implied by all-to-all placement.
-static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed) {
+static void reorderTwoQubitOperation(IRRewriter& rewriter,
+                                     UnitaryOpInterface unitary) {
+  auto* operation = unitary.getOperation();
+  auto inputs = unitary.getInputQubits();
+  auto& firstUse = *unitary.getOutputQubit(0).use_begin();
+  auto& secondUse = *unitary.getOutputQubit(1).use_begin();
+  rewriter.modifyOpInPlace(operation, [&] {
+    auto first = inputs[0];
+    operation->setOperand(inputs.getBeginOperandIndex(), inputs[1]);
+    operation->setOperand(inputs.getBeginOperandIndex() + 1, first);
+  });
+  rewriter.modifyOpInPlace(firstUse.getOwner(),
+                           [&] { firstUse.set(unitary.getOutputQubit(1)); });
+  rewriter.modifyOpInPlace(secondUse.getOwner(),
+                           [&] { secondUse.set(unitary.getOutputQubit(0)); });
+}
+
+static LogicalResult verifyTopology(Operation* operation,
+                                    ArrayRef<SiteId> sites,
+                                    const CompilerTarget& target) {
+  if (sites.size() != 2 || isa<BarrierOp>(operation)) {
+    return success();
+  }
+  const auto first = target.vertexForSite(sites[0]);
+  const auto second = target.vertexForSite(sites[1]);
+  if (first && second && target.areAdjacent(*first, *second)) {
+    return success();
+  }
+  return operation->emitError(
+      "two-qubit operation does not fit target topology");
+}
+
+/// The check may reorder the operation and its corresponding sites.
+using PlacementCheck =
+    function_ref<LogicalResult(Operation*, MutableArrayRef<SiteId>)>;
+
+/// Propagate sites through wires and check agreement at regional joins.
+static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed,
+                                             PlacementCheck check) {
   SiteMap sites;
   auto result = root->walk([&](Operation* operation, const WalkStage& stage) {
-    const auto propagate = [&](ValueRange inputs, ValueRange outputs) {
-      if (succeeded(propagateSites(inputs, outputs, sites, indexed))) {
-        return WalkResult::advance();
-      }
+    const auto badSites = [&] {
       operation->emitError("target compilation requires known, consistent "
                            "static sites across branches and loop backedges");
       return WalkResult::interrupt();
     };
+    if (auto wire = dyn_cast<WireOpInterface>(operation);
+        wire && !isa<IfOp, IndexSwitchOp>(operation)) {
+      auto inputs = wire.getInputQubits();
+      auto placement = getOperationSites(inputs, &sites);
+      if (placement.size() != inputs.size()) {
+        return badSites();
+      }
+      if (failed(check(operation, placement))) {
+        return WalkResult::interrupt();
+      }
+      for (auto [output, site] :
+           llvm::zip_equal(wire.getOutputQubits(), placement)) {
+        sites.try_emplace(output, site);
+      }
+      return WalkResult::skip();
+    }
     if (auto function = dyn_cast<FunctionOpInterface>(operation);
         function &&
         llvm::any_of(function.getArgumentTypes(), [](const auto type) {
@@ -401,8 +409,12 @@ static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed) {
     }
     if (auto staticOp = dyn_cast<StaticOp>(operation)) {
       sites.try_emplace(staticOp.getQubit(), staticOp.getIndex());
-    } else if (indexed && isa<qtensor::FromElementsOp, qtensor::ExtractOp,
-                              qtensor::InsertOp>(operation)) {
+      return failed(check(operation, {})) ? WalkResult::interrupt()
+                                          : WalkResult::advance();
+    }
+    if (indexed &&
+        isa<qtensor::FromElementsOp, qtensor::ExtractOp, qtensor::InsertOp>(
+            operation)) {
       for (auto input : getQubitValues(operation->getOperands(), true)) {
         if (!sites.contains(input)) {
           operation->emitError("indexed tensor operands must originate from "
@@ -411,26 +423,27 @@ static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed) {
         }
       }
       for (auto output : operation->getResults()) {
-        sites.try_emplace(output, std::nullopt);
+        sites.try_emplace(output, DYNAMIC_SITE);
       }
-    } else if (isa<UnitaryOpInterface, ResetOp, MeasureOp>(operation)) {
-      if (propagate(operation->getOperands(), operation->getResults())
-              .wasInterrupted()) {
-        return WalkResult::interrupt();
-      }
-      return WalkResult::skip();
     } else if (isa<IfOp, IndexSwitchOp, scf::ForOp, scf::WhileOp>(operation)) {
+      const auto propagateQubits = [&](ValueRange inputs, ValueRange outputs) {
+        return succeeded(propagateSites(getQubitValues(inputs, indexed),
+                                        getQubitValues(outputs, indexed),
+                                        sites))
+                   ? WalkResult::advance()
+                   : badSites();
+      };
       if (!stage.isBeforeAllRegions()) {
         auto& region = operation->getRegion(stage.getNextRegion() - 1);
         auto yielded = region.front().getTerminator()->getOperands();
         if (isa<scf::ForOp>(operation) &&
-            propagate(yielded, region.getArguments()).wasInterrupted()) {
+            propagateQubits(yielded, region.getArguments()).wasInterrupted()) {
           return WalkResult::interrupt();
         }
         auto outputs = isa<scf::WhileOp>(operation) && stage.isAfterRegion(1)
                            ? ValueRange(operation->getRegion(0).getArguments())
                            : ValueRange(operation->getResults());
-        if (propagate(yielded, outputs).wasInterrupted()) {
+        if (propagateQubits(yielded, outputs).wasInterrupted()) {
           return WalkResult::interrupt();
         }
       }
@@ -445,77 +458,25 @@ static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed) {
             isa<scf::WhileOp>(operation) && stage.isBeforeRegion(1)
                 ? operation->getRegion(0).front().getTerminator()->getOperands()
                 : operation->getOperands();
-        return propagate(inputs, region.getArguments());
+        return propagateQubits(inputs, region.getArguments());
       }
     }
     return WalkResult::advance();
   });
-  if (result.wasInterrupted()) {
-    return failure();
-  }
-  return sites;
-}
-
-/// Return all ordered sites, or an empty vector for runtime-selected addresses.
-///
-/// Keep the common one- and two-qubit cases inline.
-static SmallVector<SiteId, 2> getOperationSites(Operation* operation,
-                                                const SiteMap& sites) {
-  SmallVector<SiteId, 2> result;
-  for (Value qubit : getQubitValues(operation->getOperands())) {
-    const auto found = sites.find(qubit);
-    if (found == sites.end() || !found->second) {
-      return {};
-    }
-    result.push_back(*found->second);
-  }
-  return result;
-}
-
-// Borrow the caller's site storage; an empty placement denotes unknown sites.
-static std::optional<ArrayRef<SiteId>> knownSites(ArrayRef<SiteId> sites) {
-  return sites.empty() ? std::nullopt : std::optional{sites};
-}
-
-static LogicalResult verifyTopology(Operation* root,
-                                    const CompilerTarget& target,
-                                    const SiteMap& sites) {
-  if (target.connectivityKind() !=
-      CompilerTarget::Connectivity::Kind::Explicit) {
-    return success();
-  }
-  auto result = root->walk([&](Operation* operation) {
-    auto unitary = dyn_cast<UnitaryOpInterface>(operation);
-    if (!unitary || isExcludedFromTopLevelUnitaryWalk(operation) ||
-        unitary.getNumQubits() != 2 || isa<BarrierOp>(operation)) {
-      return WalkResult::advance();
-    }
-    auto siteIds = getOperationSites(operation, sites);
-    auto first = target.vertexForSite(siteIds[0]);
-    auto second = target.vertexForSite(siteIds[1]);
-    if (first && second && target.areAdjacent(*first, *second)) {
-      return WalkResult::advance();
-    }
-    operation->emitError("two-qubit operation does not fit target topology");
-    return WalkResult::interrupt();
-  });
-  return success(!result.wasInterrupted());
+  return result.wasInterrupted() ? FailureOr<SiteMap>{failure()}
+                                 : std::move(sites);
 }
 
 /// Normalize relative phase effects and discard only the unobservable global
 /// phase of an entry point when the target cannot represent it.
 static LogicalResult prepareGlobalPhases(ModuleOp moduleOp,
-                                         const CompilerTarget& target,
+                                         const bool dropEntryPhase,
                                          RewriterBase* rewriter = nullptr) {
   IRRewriter defaultRewriter(moduleOp.getContext());
   auto& activeRewriter = rewriter != nullptr ? *rewriter : defaultRewriter;
-  if (failed(mqt::normalizeGlobalPhases(moduleOp, activeRewriter))) {
-    return failure();
-  }
-  if (!target.supportsOperation("gphase", 0, 1)) {
-    mqt::dropGlobalPhases(moduleOp, activeRewriter);
-  }
-  return success();
+  return dropEntryPhase
+             ? mqt::normalizeAndDropEntryPhase(moduleOp, activeRewriter)
+             : mqt::normalizeGlobalPhases(moduleOp, activeRewriter);
 }
 
 static bool isOperandSwapInvariant(UnitaryOpInterface unitary) {
@@ -526,20 +487,9 @@ static bool isOperandSwapInvariant(UnitaryOpInterface unitary) {
   if (isa<XXPlusYYOp>(operation)) {
     return mqt::valueToConstantDouble(unitary.getParameter(1)) == 0.;
   }
-  return static_cast<bool>(singleControlledGate<ZOp>(operation));
-}
-
-static void reorderTwoQubitOperation(IRRewriter& rewriter,
-                                     UnitaryOpInterface unitary) {
-  IRMapping mapping;
-  mapping.map(unitary.getInputQubit(0), unitary.getInputQubit(1));
-  mapping.map(unitary.getInputQubit(1), unitary.getInputQubit(0));
-  rewriter.setInsertionPoint(unitary);
-  auto reordered = cast<UnitaryOpInterface>(
-      rewriter.clone(*unitary.getOperation(), mapping));
-  rewriter.replaceOp(
-      unitary.getOperation(),
-      ValueRange{reordered.getOutputQubit(1), reordered.getOutputQubit(0)});
+  // A controlled phase shift only changes the |11> amplitude.
+  return isa_and_present<POp, ZOp, SOp, SdgOp, TOp, TdgOp>(
+      singleControlledGate(operation));
 }
 
 std::optional<bool> NativeCostAnalysis::nativeOrientation(
@@ -626,14 +576,15 @@ NativeCostTable::precompute(Operation* root, uint64_t seed) {
   };
   const auto swap = SWAPOp::getUnitaryMatrix();
   const auto addOrientations = [&](const Matrix4x4& matrix) {
-    const auto swapped = swap * matrix;
-    // SWAP conjugation preserves Weyl coordinates, including for SWAP * M.
-    for (const bool reverse : {false, true}) {
-      const auto ordered = reverse ? matrix.reorderForQubits(1, 0) : matrix;
-      add(ordered, matrix);
-      add(swap * ordered, swapped);
-      add(ordered * swap, swapped);
+    if (result->lookup(matrix, matrixHash(matrix))) {
+      return;
     }
+    // The four input/output wire orders form two SWAP-conjugate pairs.
+    const auto swapped = swap * matrix;
+    add(matrix, matrix);
+    add(matrix.reorderForQubits(1, 0), matrix);
+    add(swapped, swapped);
+    add(matrix * swap, swapped);
   };
   add(Matrix4x4::identity(), Matrix4x4::identity());
   add(swap, swap);
@@ -849,13 +800,33 @@ NativeCostAnalysis::decompose(const Matrix4x4& matrix,
   return std::nullopt;
 }
 
+/// Canonicalization can shorten native controlled U(pi/2, phi, lambda) to U2.
+static U2Op nativeControlledU2(Operation* operation,
+                               const CompilerTarget& target,
+                               NativeCostAnalysis::Sites sites) {
+  auto u2 = dyn_cast_if_present<U2Op>(singleControlledGate(operation));
+  if (!u2) {
+    return {};
+  }
+  const auto match = target.findOperation(
+      "u", 2, 3,
+      [&](size_t index) {
+        return index == 0
+                   ? std::numbers::pi / 2.
+                   : mqt::valueToConstantDouble(u2.getParameter(index - 1));
+      },
+      sites, 1);
+  return match.capability != nullptr ? u2 : U2Op{};
+}
+
 std::optional<size_t>
 NativeCostAnalysis::operationCost(UnitaryOpInterface operation,
                                   const CompilerTarget& target, Sites sites) {
   if (!operation.isSingleQubit() && !operation.isTwoQubit()) {
     return std::nullopt;
   }
-  if (nativeOrientation(operation, target, sites)) {
+  if (nativeOrientation(operation, target, sites) ||
+      nativeControlledU2(operation, target, sites)) {
     return operation.isTwoQubit() ? 1 : 0;
   }
   if (!target.synthesisBasis()) {
@@ -1024,7 +995,7 @@ void NativeCostTracker::append(Operation* operation,
     for (size_t vertex : vertices) {
       depths_[vertex] = depth;
     }
-    if (isa<MeasureOp, ResetOp>(operation) &&
+    if (isa<MeasureOp, ResetOp, DelayOp>(operation) &&
         !target_.supports(operation, sites)) {
       available_ = false;
     }
@@ -1156,12 +1127,18 @@ static LogicalResult synthesizeTargetOperation(
     IRRewriter& rewriter, UnitaryOpInterface op, const CompilerTarget& target,
     std::optional<CompilerTarget::SynthesisBasis> basis,
     std::optional<ArrayRef<SiteId>> sites, NativeCostAnalysis& analysis,
-    bool canEmitRuntimeBranches) {
+    bool canEmitRuntimeBranches, decomposition::SynthesisPhases& phases) {
   Operation* const operation = op.getOperation();
   if (const auto reverse = analysis.nativeOrientation(op, target, sites)) {
     if (*reverse) {
       reorderTwoQubitOperation(rewriter, op);
     }
+    return success();
+  }
+  if (auto u2 = nativeControlledU2(operation, target, sites)) {
+    rewriter.setInsertionPoint(u2);
+    rewriter.replaceOpWithNewOp<UOp>(u2, u2.getQubitIn(), std::numbers::pi / 2.,
+                                     u2.getPhi(), u2.getLambda());
     return success();
   }
   const auto unsupported = [&](StringRef reason) -> LogicalResult {
@@ -1171,17 +1148,6 @@ static LogicalResult synthesizeTargetOperation(
   };
   if (!basis) {
     return unsupported("the target has no usable synthesis basis");
-  }
-  if (auto u2 = singleControlledGate<U2Op>(operation);
-      u2 && basis->singleQubit == CompilerTarget::SingleQubitBasis::U) {
-    // Canonicalization may shorten a native controlled U(pi/2, phi, lambda)
-    // to U2. Restore its native form before attempting matrix synthesis.
-    decomposition::synthesizeParameterizedUnitary1Q(rewriter, u2.getOperation(),
-                                                    *basis);
-    if (sites ? target.supports(operation, *sites)
-              : target.supports(operation)) {
-      return success();
-    }
   }
   rewriter.setInsertionPoint(operation);
   if (op.isSingleQubit()) {
@@ -1203,7 +1169,7 @@ static LogicalResult synthesizeTargetOperation(
           "target single-qubit basis failed to synthesize a unitary matrix");
     }
     decomposition::emitGPhaseIfNeeded(rewriter, operation->getLoc(),
-                                      synthesized->globalPhase);
+                                      synthesized->globalPhase, &phases);
     rewriter.replaceOp(operation, synthesized->qubit);
     return success();
   }
@@ -1242,7 +1208,7 @@ static LogicalResult synthesizeTargetOperation(
   const auto synthesized = emitUnitary2QWeyl(
       rewriter, operation->getLoc(), input0, input1, *selected->native, *basis);
   decomposition::emitGPhaseIfNeeded(rewriter, operation->getLoc(),
-                                    synthesized.globalPhase);
+                                    synthesized.globalPhase, &phases);
   if (reverseEntangler) {
     rewriter.replaceOp(operation,
                        ValueRange{synthesized.qubit1, synthesized.qubit0});
@@ -1264,8 +1230,7 @@ static bool reducesNativeCost(const FusableTwoQubitRun& run, size_t fusedCost,
     if (!unitary.isTwoQubit()) {
       continue;
     }
-    auto siteValues = sites != nullptr ? getOperationSites(operation, *sites)
-                                       : SmallVector<SiteId, 2>{};
+    auto siteValues = getOperationSites(unitary.getInputQubits(), sites);
     const auto operationSites = knownSites(siteValues);
     const auto individual =
         analysis.operationCost(unitary, target, operationSites);
@@ -1310,8 +1275,7 @@ static bool fuseTwoQubitGateRun(IRRewriter& rewriter, UnitaryOpInterface head,
   bool reverseEntangler = false;
   const decomposition::TwoQubitNativeDecomposition* native = nullptr;
   if (target != nullptr) {
-    const auto placement = sites != nullptr ? getOperationSites(head, *sites)
-                                            : SmallVector<SiteId, 2>{};
+    const auto placement = getOperationSites(head.getInputQubits(), sites);
     const auto selected = analysis.decompose(run.composed, *target,
                                              knownSites(placement), improves);
     if (!selected) {
@@ -1347,6 +1311,31 @@ static bool fuseTwoQubitGateRun(IRRewriter& rewriter, UnitaryOpInterface head,
   return true;
 }
 
+/// Compose native runs from their candidate operations.
+static LogicalResult
+composeNativeSingleQubitRuns(ModuleOp moduleOp,
+                             const FrozenRewritePatternSet& patterns,
+                             GreedyRewriteConfig config) {
+  SmallVector<Operation*> worklist;
+  const auto collect = [&](Operation* op) {
+    auto gate = dyn_cast<UnitaryOpInterface>(op);
+    if (gate && gate.isSingleQubit()) {
+      auto next =
+          dyn_cast<UnitaryOpInterface>(*gate.getOutputQubit(0).user_begin());
+      if (next && next.isSingleQubit()) {
+        worklist.push_back(op);
+      }
+    } else if (isOpTriviallyDead(op)) {
+      // Seed dead operations with no gate rewrite to put them on the worklist.
+      worklist.push_back(op);
+    }
+  };
+  auto& region = moduleOp.getBodyRegion();
+  // Visit each block in reverse so the LIFO worklist starts at run heads.
+  region.walk<WalkOrder::PostOrder, ReverseIterator>(collect);
+  return applyOpPatternsGreedily(worklist, patterns, config.setScope(&region));
+}
+
 /// Returns whether two-qubit fusion changed the IR.
 static FailureOr<bool>
 fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
@@ -1380,6 +1369,43 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
     return failure();
   }
   return twoQubitChanged;
+}
+
+/// With only wire operations left, angle literals are the sole CSE candidates.
+/// Delegate classical expressions and control flow to MLIR.
+static bool cleanupWireLiterals(Operation& topLevel, IRRewriter& rewriter) {
+  auto function = dyn_cast<func::FuncOp>(topLevel);
+  if (!function || !function.getBody().hasOneBlock()) {
+    return false;
+  }
+  auto* block = &function.front();
+  DenseMap<Attribute, arith::ConstantOp> literals;
+  const auto result = block->walk([&](Operation* op) {
+    if (auto literal = dyn_cast<arith::ConstantOp>(op)) {
+      if (literal->getBlock() != block ||
+          !literal->getDiscardableAttrs().empty()) {
+        return WalkResult::interrupt();
+      }
+      if (literal->use_empty()) {
+        rewriter.eraseOp(literal);
+      } else {
+        const auto [it, inserted] =
+            literals.try_emplace(literal.getValue(), literal);
+        if (!inserted) {
+          auto previous = it->second;
+          if (isa<UnknownLoc>(previous.getLoc())) {
+            previous->setLoc(literal.getLoc());
+          }
+          rewriter.replaceOp(literal, previous.getResult());
+        }
+      }
+    } else if (!isa<UnitaryOpInterface, StaticOp, AllocOp, SinkOp, MeasureOp,
+                    ResetOp, DelayOp, YieldOp, func::ReturnOp>(op)) {
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  return !result.wasInterrupted();
 }
 
 namespace {
@@ -1431,61 +1457,59 @@ private:
   std::optional<CompilerTarget> target_;
 };
 
-/// Track generated wire sites and defer folding until builders finish.
+/// Track generated wire sites during fusion. Standalone synthesis interns its
+/// newly emitted constants while preserving untouched input operations.
 class SynthesisListener final : public RewriterBase::Listener {
 public:
-  SynthesisListener(MLIRContext* context, SiteMap& sites)
-      : folder_(context), sites_(sites) {}
+  SynthesisListener(SiteMap& sites, bool standalone)
+      : sites_(sites), standalone_(standalone) {}
 
   void notifyOperationInserted(Operation* operation,
                                OpBuilder::InsertPoint previous) override {
-    if (!previous.isSet()) {
-      if (isa<UnitaryOpInterface>(operation)) {
+    if (previous.isSet()) {
+      return;
+    }
+    if (!sites_.empty()) {
+      if (auto gate = dyn_cast<UnitaryOpInterface>(operation)) {
         for (auto [input, output] :
-             llvm::zip_equal(getQubitValues(operation->getOperands()),
-                             getQubitValues(operation->getResults()))) {
-          // Modifier builders also insert detached bodies with unplaced args.
+             llvm::zip_equal(gate.getInputQubits(), gate.getOutputQubits())) {
           if (auto found = sites_.find(input); found != sites_.end()) {
             const auto site = found->second;
             sites_.insert_or_assign(output, site);
           }
         }
       }
-      if (auto constant = dyn_cast<arith::ConstantOp>(operation)) {
-        if (pendingPositions_.try_emplace(constant, pending_.size()).second) {
-          pending_.push_back(constant);
-        }
-      }
     }
-  }
-
-  void foldPending() {
-    pendingPositions_.clear();
-    for (auto constant : pending_) {
-      if (constant) {
-        folder_.insertKnownConstant(constant, constant.getValue());
-      }
+    if (standalone_ && isa<arith::ConstantOp>(operation)) {
+      generated_.insert(operation);
     }
-    pending_.clear();
   }
 
   void notifyOperationErased(Operation* operation) override {
-    if (auto constant = dyn_cast<arith::ConstantOp>(operation)) {
-      folder_.notifyRemoval(constant);
-      if (auto found = pendingPositions_.find(constant);
-          found != pendingPositions_.end()) {
-        // Preserve folding order without rescanning the queue for each erase.
-        pending_[found->second] = {};
-        pendingPositions_.erase(found);
-      }
+    if (standalone_) {
+      generated_.erase(operation);
     }
   }
 
+  void foldLiterals(ModuleOp moduleOp) const {
+    if (standalone_ && generated_.empty()) {
+      return;
+    }
+    OperationFolder folder(moduleOp.getContext());
+    moduleOp.walk([&](arith::ConstantOp literal) {
+      // Share branch-local angles in their enclosing materialization scope.
+      if (standalone_ ? generated_.contains(literal)
+                      : !isa<func::FuncOp>(literal->getParentOp()) &&
+                            literal->getDiscardableAttrs().empty()) {
+        folder.insertKnownConstant(literal, literal.getValue());
+      }
+    });
+  }
+
 private:
-  OperationFolder folder_;
   SiteMap& sites_;
-  SmallVector<arith::ConstantOp> pending_;
-  DenseMap<arith::ConstantOp, size_t> pendingPositions_;
+  bool standalone_;
+  DenseSet<Operation*> generated_;
 };
 
 struct ComposePauliRotations final
@@ -1507,8 +1531,7 @@ struct ComposePauliRotations final
     if (!op.isTwoQubit() || !isWalkableUnitaryShell(op.getOperation())) {
       return failure();
     }
-    auto placement = sites != nullptr ? getOperationSites(op, *sites)
-                                      : SmallVector<SiteId, 2>{};
+    auto placement = getOperationSites(op.getInputQubits(), sites);
     const auto operationSites = knownSites(placement);
     return decomposition::fusePauliRotationRun(rewriter, op, basis, target,
                                                operationSites, analysis);
@@ -1518,6 +1541,8 @@ struct ComposePauliRotations final
 struct TargetNativeSynthesisPass final
     : impl::TargetNativeSynthesisBase<TargetNativeSynthesisPass> {
   using TargetNativeSynthesisBase::TargetNativeSynthesisBase;
+
+  explicit TargetNativeSynthesisPass(bool cleanup) : cleanup_(cleanup) {}
 
 protected:
   void runOnOperation() override {
@@ -1531,6 +1556,7 @@ protected:
       return;
     }
     const CompilerTarget& target = environment.environment().target();
+    const bool dropGlobalPhases = environment.environment().dropsGlobalPhases();
     const auto& targetBasis = target.synthesisBasis();
     auto emissionBasis = targetBasis;
     const bool equatorial =
@@ -1549,16 +1575,17 @@ protected:
             .setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled)
             .enableFolding(false)
             .enableConstantCSE(false);
-    if (failed(prepareGlobalPhases(moduleOp, target))) {
+    if (failed(prepareGlobalPhases(moduleOp, dropGlobalPhases))) {
       signalPassFailure();
       return;
     }
     const bool indexed = environment.environment().supportsIndexedQubits();
     const auto& payload = environment.environment().payloadSpecification();
+    const auto& format = payload.format();
     const bool supportsFloatBranches =
-        (payload.format().id == "qir" &&
-         payload.format().profile == "adaptive") ||
-        (payload.format().id == "openqasm" && payload.versionRange() &&
+        (format.id == mqt::QIR_FORMAT_ID &&
+         format.profile == mqt::QIR_ADAPTIVE_PROFILE) ||
+        (format.id == mqt::OPENQASM_FORMAT_ID && payload.versionRange() &&
          payload.versionRange()->withinMajor(3));
     const bool canEmitRuntimeBranches =
         supportsFloatBranches &&
@@ -1566,19 +1593,21 @@ protected:
           return capability.id == ProgramCapability::FORWARD_BRANCHING &&
                  capability.value == 0 && capability.constraints.empty();
         });
+    const bool checkTopology =
+        !indexed && target.connectivityKind() ==
+                        CompilerTarget::Connectivity::Kind::Explicit;
+    const auto topology = [&](Operation* op, ArrayRef<SiteId> placement) {
+      return checkTopology ? verifyTopology(op, placement, target) : success();
+    };
     auto sites = target.hasDeviceConstraints()
-                     ? collectStaticSites(moduleOp, indexed)
+                     ? collectStaticSites(moduleOp, indexed, topology)
                      : FailureOr<SiteMap>(SiteMap{});
     if (failed(sites)) {
       signalPassFailure();
       return;
     }
-    if (!indexed && failed(verifyTopology(moduleOp, target, *sites))) {
-      signalPassFailure();
-      return;
-    }
 
-    SynthesisListener listener(&getContext(), *sites);
+    SynthesisListener listener(*sites, !cleanup_);
     IRRewriter rewriter(&getContext(), &listener);
     NativeCostAnalysis analysis(compilationSeed(moduleOp, seed));
     if (targetBasis) {
@@ -1594,9 +1623,6 @@ protected:
         signalPassFailure();
         return;
       }
-      listener.foldPending();
-    }
-    if (targetBasis) {
       decomposition::SingleQubitRunFusion fusion(
           *targetBasis, &target, GreedyRewriteConfig{}.setListener(&listener));
       if (failed(fuseGateRuns(rewriter, moduleOp, *emissionBasis, analysis,
@@ -1606,31 +1632,35 @@ protected:
         return;
       }
     }
-    listener.foldPending();
     if (targetBasis &&
-        failed(prepareGlobalPhases(moduleOp, target, &rewriter))) {
+        failed(prepareGlobalPhases(moduleOp, dropGlobalPhases, &rewriter))) {
       signalPassFailure();
       return;
     }
+    decomposition::SynthesisPhases phases(
+        dropGlobalPhases ? mqt::getEntryPoint(moduleOp) : nullptr);
+    auto* emissionListener = cleanup_ ? nullptr : &listener;
+    rewriter.setListener(emissionListener);
     // Rewrite users before producers so each unvisited operation retains its
-    // original operands and their collected sites.
-    const auto result = moduleOp->walk<WalkOrder::PostOrder, ReverseIterator>(
-        [&](Operation* operation) {
-          auto unitary = dyn_cast<UnitaryOpInterface>(operation);
-          if (!unitary || !isWalkableUnitaryShell(operation) ||
+    // original operands and their collected sites. Orientation rebuilds
+    // placement after emission, including new block arguments.
+    const auto result = moduleOp->walk<WalkOrder::PreOrder, ReverseIterator>(
+        [&, inputSites =
+                std::exchange(*sites, SiteMap{})](UnitaryOpInterface unitary) {
+          if (isa<BarrierOp, GPhaseOp>(unitary.getOperation()) ||
               (!unitary.isSingleQubit() && !unitary.isTwoQubit()) ||
               (equatorial && unitary.isSingleQubit())) {
-            return WalkResult::advance();
+            return WalkResult::skip();
           }
-          auto operationSites = getOperationSites(operation, *sites);
+          auto operationSites =
+              getOperationSites(unitary.getInputQubits(), &inputSites);
           const auto synthesized = synthesizeTargetOperation(
               rewriter, unitary, target, emissionBasis,
-              knownSites(operationSites), analysis, canEmitRuntimeBranches);
+              knownSites(operationSites), analysis, canEmitRuntimeBranches,
+              phases);
           return failed(synthesized) ? WalkResult::interrupt()
-                                     : WalkResult::advance();
+                                     : WalkResult::skip();
         });
-    // Fold after traversal so constant hoisting cannot skip unvisited gates.
-    listener.foldPending();
     if (result.wasInterrupted()) {
       signalPassFailure();
       return;
@@ -1640,47 +1670,46 @@ protected:
             return tuple.sites().size() == 2;
           });
         })) {
-      // Synthesis can introduce branches with new placed block arguments.
-      sites = collectStaticSites(moduleOp, indexed);
-      if (failed(sites)) {
-        signalPassFailure();
-        return;
-      }
-      const auto oriented = moduleOp.walk([&](UnitaryOpInterface gate) {
-        if (!gate.isTwoQubit() ||
-            !isWalkableUnitaryShell(gate.getOperation())) {
-          return WalkResult::advance();
+      const auto orient =
+          [&](Operation* operation,
+              MutableArrayRef<SiteId> placement) -> LogicalResult {
+        if (placement.size() != 2 || isa<BarrierOp>(operation)) {
+          return success();
         }
-        const auto placement = getOperationSites(gate, *sites);
+        auto gate = cast<UnitaryOpInterface>(operation);
         const auto reverse = NativeCostAnalysis::nativeOrientation(
             gate, target, knownSites(placement));
         if (!reverse) {
-          gate.emitError("generated operation has no supported native locus");
-          return WalkResult::interrupt();
+          return gate.emitError(
+              "generated operation has no supported native locus");
         }
         if (*reverse) {
           reorderTwoQubitOperation(rewriter, gate);
+          std::swap(placement[0], placement[1]);
         }
-        return WalkResult::advance();
-      });
-      if (oriented.wasInterrupted()) {
+        return success();
+      };
+      // Synthesis can introduce branches with new placed block arguments.
+      if (failed(collectStaticSites(moduleOp, indexed, orient))) {
         signalPassFailure();
         return;
       }
     }
+    // Local composition and frame propagation use the selected basis directly.
     if (targetBasis && !equatorial) {
       RewritePatternSet patterns(&getContext());
       decomposition::populateRotationCompositionPatterns(patterns, &target);
       decomposition::populateFuseSingleQubitUnitaryRunsPatterns(
-          patterns, *targetBasis, &target);
+          patterns, *targetBasis, &target, &phases);
       auto config = compositionConfig;
-      if (failed(applyPatternsGreedily(moduleOp, std::move(patterns),
-                                       config.setListener(&listener)))) {
+      if (failed(composeNativeSingleQubitRuns(
+              moduleOp, std::move(patterns),
+              config.setListener(emissionListener)))) {
         signalPassFailure();
         return;
       }
-      listener.foldPending();
     }
+    phases.flush(rewriter);
     // Propagate frames after local fusion: resynthesizing the shifted runs
     // can trade virtual Z gates for additional physical rotations.
     if (targetBasis) {
@@ -1688,12 +1717,25 @@ protected:
         signalPassFailure();
         return;
       }
-      listener.foldPending();
-      if (failed(prepareGlobalPhases(moduleOp, target))) {
+      if (failed(prepareGlobalPhases(moduleOp, dropGlobalPhases, &rewriter))) {
         signalPassFailure();
+        return;
       }
     }
+    if (cleanup_ && llvm::all_of(moduleOp.getOps(), [&](Operation& op) {
+          return cleanupWireLiterals(op, rewriter);
+        })) {
+      return;
+    }
+    listener.foldLiterals(moduleOp);
+    if (cleanup_) {
+      DominanceInfo dominance;
+      eliminateCommonSubExpressions(rewriter, dominance, moduleOp);
+    }
   }
+
+private:
+  bool cleanup_ = false;
 };
 
 struct VerifyTargetConformancePass final
@@ -1712,102 +1754,51 @@ protected:
     }
     const CompilerTarget& target = environment.environment().target();
     const bool indexed = environment.environment().supportsIndexedQubits();
-    auto sites = target.hasDeviceConstraints()
-                     ? collectStaticSites(moduleOp, indexed)
-                     : FailureOr<SiteMap>(SiteMap{});
-    if (failed(sites)) {
-      signalPassFailure();
-      return;
-    }
-    if (!indexed && failed(verifyTopology(moduleOp, target, *sites))) {
-      signalPassFailure();
-      return;
-    }
-    WalkResult result = moduleOp->walk([&](Operation* operation) {
+    const bool checkTopology =
+        !indexed && target.connectivityKind() ==
+                        CompilerTarget::Connectivity::Kind::Explicit;
+    const auto verify = [&](Operation* operation,
+                            ArrayRef<SiteId> placement) -> LogicalResult {
       if (auto staticOp = dyn_cast<StaticOp>(operation)) {
-        const auto site =
-            static_cast<CompilerTarget::SiteId>(staticOp.getIndex());
-        if (target.vertexForSite(site)) {
-          return WalkResult::advance();
-        }
-        staticOp.emitError() << "target does not contain static site " << site;
-        return WalkResult::interrupt();
+        const auto site = static_cast<SiteId>(staticOp.getIndex());
+        return target.vertexForSite(site)
+                   ? success()
+                   : staticOp.emitError()
+                         << "target does not contain static site " << site;
       }
-
-      size_t arity = 1;
-      size_t parameterCount = 0;
-      if (auto unitary = dyn_cast<UnitaryOpInterface>(operation)) {
-        if (isExcludedFromTopLevelUnitaryWalk(operation)) {
-          return WalkResult::advance();
-        }
-        arity = unitary.getNumQubits();
-        parameterCount = unitary.getNumParams();
-      } else if (!isa<MeasureOp, ResetOp>(operation)) {
-        return WalkResult::advance();
+      auto gate = dyn_cast<UnitaryOpInterface>(operation);
+      if (!gate && !isa<DelayOp, MeasureOp, ResetOp>(operation)) {
+        return success();
       }
-
-      auto operationSites = getOperationSites(operation, *sites);
-      if (operationSites.size() == arity
-              ? target.supports(operation, operationSites)
-              : target.supports(operation)) {
-        return WalkResult::advance();
+      if (const auto sites = knownSites(placement);
+          sites ? target.supports(operation, *sites)
+                : target.supports(operation)) {
+        return success();
       }
-
-      auto diagnostic = operation->emitError()
-                        << "target does not support operation '"
-                        << operation->getName() << "' with arity " << arity
-                        << " and " << parameterCount << " parameter(s)";
-      return WalkResult::interrupt();
-    });
-    if (result.wasInterrupted()) {
-      signalPassFailure();
-    }
-  }
-};
-
-/// After canonicalization and CSE, skip liveness for flat, call-free
-/// public functions.
-class TargetDeadValueCleanupPass final
-    : public PassWrapper<TargetDeadValueCleanupPass, OperationPass<ModuleOp>> {
-public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(TargetDeadValueCleanupPass)
-
-  void getDependentDialects(DialectRegistry& registry) const override {
-    createRemoveDeadValuesPass()->getDependentDialects(registry);
-  }
-
-protected:
-  void runOnOperation() override {
-    auto moduleOp = getOperation();
-    const auto needsLiveness =
-        moduleOp->walk<WalkOrder::PreOrder>([&](Operation* operation) {
-          if (operation == moduleOp.getOperation()) {
-            return WalkResult::advance();
-          }
-          if (auto function = dyn_cast<FunctionOpInterface>(operation)) {
-            return function.isPublic() &&
-                           function.getFunctionBody().hasOneBlock()
-                       ? WalkResult::advance()
-                       : WalkResult::interrupt();
-          }
-          // Modifier bodies contain only unitaries and regionless classical
-          // operations; they cannot introduce dead loop-carried values.
-          if (isa<CtrlOp, InvOp, PowOp>(operation)) {
-            return WalkResult::skip();
-          }
-          return operation->getNumRegions() != 0 ||
-                         operation->getNumSuccessors() != 0 ||
-                         isa<CallOpInterface>(operation)
-                     ? WalkResult::interrupt()
-                     : WalkResult::advance();
-        });
-    if (!needsLiveness.wasInterrupted()) {
-      markAllAnalysesPreserved();
-      return;
-    }
-    OpPassManager cleanup(ModuleOp::getOperationName());
-    cleanup.addPass(createRemoveDeadValuesPass());
-    if (failed(runPipeline(cleanup, moduleOp))) {
+      if (checkTopology &&
+          failed(verifyTopology(operation, placement, target))) {
+        return failure();
+      }
+      const auto arity = gate ? gate.getNumQubits() : 1;
+      const auto parameterCount =
+          gate ? gate.getNumParams() : size_t{isa<DelayOp>(operation)};
+      return operation->emitError()
+             << "target does not support operation '" << operation->getName()
+             << "' with arity " << arity << " and " << parameterCount
+             << " parameter(s)";
+    };
+    if (target.hasDeviceConstraints()
+            ? failed(collectStaticSites(moduleOp, indexed, verify))
+            : moduleOp
+                  .walk<WalkOrder::PreOrder>([&](Operation* operation) {
+                    if (failed(verify(operation, {}))) {
+                      return WalkResult::interrupt();
+                    }
+                    return isa<UnitaryOpInterface>(operation)
+                               ? WalkResult::skip()
+                               : WalkResult::advance();
+                  })
+                  .wasInterrupted()) {
       signalPassFailure();
     }
   }
@@ -1871,7 +1862,7 @@ static LogicalResult rankNativeCZPlacements(ModuleOp moduleOp,
                                             size_t maxLayouts,
                                             size_t maxCandidates,
                                             bool usePatterns) {
-  const auto attribute = moduleOp->getAttr("mqt.layout");
+  const auto attribute = moduleOp->getAttr(mqt::kLayoutAttr);
   if (!attribute || maxLayouts == 0 || maxCandidates == 0 ||
       !target.hasDeviceConstraints()) {
     return success();
@@ -1912,7 +1903,7 @@ static LogicalResult rankNativeCZPlacements(ModuleOp moduleOp,
         return success();
       }
       if (!isa<BarrierOp>(operation) &&
-          !singleControlledGate<ZOp>(&operation) &&
+          !isa_and_nonnull<ZOp>(singleControlledGate(&operation)) &&
           (unitary.getNumQubits() > 1 || !target.supports(&operation))) {
         return success();
       }
@@ -1933,14 +1924,18 @@ static LogicalResult rankNativeCZPlacements(ModuleOp moduleOp,
       return success();
     }
   }
-  auto sites = collectStaticSites(entry, false);
+  auto sites =
+      collectStaticSites(entry, false, [](Operation*, MutableArrayRef<SiteId>) {
+        return success();
+      });
   if (failed(sites)) {
     return failure();
   }
   std::map<std::pair<size_t, size_t>, size_t> interactions;
   std::set<size_t> active;
   for (auto* gate : gates) {
-    const auto operands = getOperationSites(gate, *sites);
+    const auto operands = getOperationSites(
+        cast<WireOpInterface>(gate).getInputQubits(), &*sites);
     if (!target.supports(gate, operands)) {
       return success();
     }
@@ -1956,7 +1951,7 @@ static LogicalResult rankNativeCZPlacements(ModuleOp moduleOp,
       vertices.push_back(*vertex);
       active.insert(*vertex);
     }
-    if (singleControlledGate<ZOp>(gate)) {
+    if (isa_and_nonnull<ZOp>(singleControlledGate(gate))) {
       ++interactions[{vertices[0], vertices[1]}];
     }
   }
@@ -2028,7 +2023,8 @@ static LogicalResult rankNativeCZPlacements(ModuleOp moduleOp,
     }
   }
   for (auto* gate : gates) {
-    auto operands = getOperationSites(gate, *sites);
+    auto operands = getOperationSites(
+        cast<WireOpInterface>(gate).getInputQubits(), &*sites);
     for (auto& site : operands) {
       site = target.siteForVertex(permutation[*target.vertexForSite(site)]);
     }
@@ -2052,7 +2048,7 @@ static LogicalResult rankNativeCZPlacements(ModuleOp moduleOp,
     root.setIndex(target.siteForVertex(permutation[*target.vertexForSite(
         static_cast<SiteId>(root.getIndex()))]));
   }
-  moduleOp->setAttr("mqt.layout", layout->toAttr(moduleOp.getContext()));
+  moduleOp->setAttr(mqt::kLayoutAttr, layout->toAttr(moduleOp.getContext()));
   return success();
 }
 
@@ -2107,9 +2103,7 @@ void populateTargetNativeSynthesisPipeline(
   pm.addPass(createCanonicalizerPass());
   // Reuse unchanged classical reads before native synthesis splits their uses.
   pm.addPass(createCSEPass());
-  pm.addPass(std::make_unique<TargetDeadValueCleanupPass>());
-  pm.addPass(createTargetNativeSynthesis());
-  pm.addPass(createCSEPass());
+  pm.addPass(std::make_unique<TargetNativeSynthesisPass>(true));
   if (placementRanking != "none") {
     RankPlacementsOptions options;
     options.usePatterns = placementRanking == "patterns";

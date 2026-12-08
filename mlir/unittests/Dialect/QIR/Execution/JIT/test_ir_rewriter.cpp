@@ -396,8 +396,10 @@ define i64 @main() {
     auto module = llvm::parseAssemblyString(ir, error, context);
     ASSERT_NE(module, nullptr);
     ASSERT_FALSE(llvm::verifyModule(*module));
-    EXPECT_EQ(qir::canSampleBranches(*module->getFunction("main")),
-              llvm::StringRef(body).starts_with("store i64 1, ptr %slot"));
+    EXPECT_EQ(qir::classifyBranchSampling(*module->getFunction("main")),
+              llvm::StringRef(body).starts_with("store i64 1, ptr %slot")
+                  ? qir::BranchSampling::TerminalTrial
+                  : qir::BranchSampling::PerShot);
   }
 }
 

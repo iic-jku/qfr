@@ -24,6 +24,12 @@ template <typename T> class Expected;
 
 namespace mlir {
 
+/// Display order of the decoded logical bits. Raw bits arrive MSB-first.
+enum class Endianness : uint8_t {
+  MSB,
+  LSB,
+};
+
 /// Reconstruct logical output bits from a compiled program's binary samples.
 ///
 /// This maps program output bits to raw sample bits, independently of qubit
@@ -37,9 +43,10 @@ struct ResultLayout {
   /// Whether raw samples already have the logical width and order.
   [[nodiscard]] bool isIdentity() const noexcept;
 
-  /// Validate and reconstruct one MSB-first binary sample.
+  /// Validate an MSB-first raw sample and reconstruct its logical bits.
   [[nodiscard]] llvm::Expected<std::string>
-  decodeBits(llvm::StringRef raw) const;
+  decodeBits(llvm::StringRef raw,
+             Endianness endianness = Endianness::MSB) const;
 };
 
 /// Validate and decode a histogram, merging equal logical outcomes.

@@ -183,17 +183,14 @@ def test_parameterized_controlled_body_folds_without_quantum_optimization() -> N
     """Inlining resolves formal arithmetic while retaining gates and relative phase."""
     program = QCProgram.from_openqasm_str(
         'OPENQASM 3; include "stdgates.inc"; '
-        "gate custom(a,b,c) q,r { cu3(a,b,c) q,r; } "
+        "gate custom(a,b,c) q,r { cu(a,b,c,-(b+c)/2) q,r; } "
         "h $0; h $0; custom(-0.7,0.2,0.3) $1,$0;"
     ).to_qco()
     program.run_pass_pipeline("canonicalize")
     assert "arith.addf" in program.ir
-    with pytest.raises(ValueError, match="compile-time constant matrix"):
-        build_functionality(program)
     program.run_pass_pipeline("inline,canonicalize")
     assert program.ir.count("qco.h") == 2
     assert "arith.addf" not in program.ir
-    assert "arith.mulf" not in program.ir
     theta, phi, lam = -0.7, 0.2, 0.3
     c, s = np.cos(theta / 2), np.sin(theta / 2)
     expected = np.eye(4, dtype=complex)

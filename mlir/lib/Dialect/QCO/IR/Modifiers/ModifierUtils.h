@@ -10,6 +10,9 @@
 
 #pragma once
 
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
@@ -17,6 +20,8 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include <cstddef>
+#include <tuple>
+#include <variant>
 
 namespace mlir {
 
@@ -70,6 +75,75 @@ inlineNarrowedBody(Block& body, ValueRange qubits, ArrayRef<size_t> used,
 [[nodiscard]] SmallVector<Value>
 restoreUnusedQubits(ValueRange inputs, ArrayRef<size_t> used,
                     ValueRange narrowedResults);
+
+/// The QCO operations and accessors that the shared modifier patterns use.
+struct PatternOps {
+  using PowOp = qco::PowOp;
+  using InvOp = qco::InvOp;
+  using UnitaryOpInterface = qco::UnitaryOpInterface;
+  using GPhaseOp = qco::GPhaseOp;
+  using IdOp = qco::IdOp;
+  using BarrierOp = qco::BarrierOp;
+  using XOp = qco::XOp;
+  using YOp = qco::YOp;
+  using ZOp = qco::ZOp;
+  using HOp = qco::HOp;
+  using SOp = qco::SOp;
+  using SdgOp = qco::SdgOp;
+  using TOp = qco::TOp;
+  using TdgOp = qco::TdgOp;
+  using SXOp = qco::SXOp;
+  using SXdgOp = qco::SXdgOp;
+  using RXOp = qco::RXOp;
+  using RYOp = qco::RYOp;
+  using RZOp = qco::RZOp;
+  using POp = qco::POp;
+  using ROp = qco::ROp;
+  using UOp = qco::UOp;
+  using U2Op = qco::U2Op;
+  using ECROp = qco::ECROp;
+  using RCCXOp = qco::RCCXOp;
+  using SWAPOp = qco::SWAPOp;
+  using iSWAPOp = qco::iSWAPOp;
+  using RXXOp = qco::RXXOp;
+  using RYYOp = qco::RYYOp;
+  using RZXOp = qco::RZXOp;
+  using RZZOp = qco::RZZOp;
+  using XXPlusYYOp = qco::XXPlusYYOp;
+  using XXMinusYYOp = qco::XXMinusYYOp;
+
+  /// Return the i-th target qubit operand of @p gate.
+  static Value getTarget(UnitaryOpInterface gate, const size_t i) {
+    return gate.getInputTarget(i);
+  }
+
+  /// Return the qubit operands of the modifier @p op.
+  static OperandRange getQubits(UnitaryOpInterface op) {
+    return op.getInputQubits();
+  }
+
+  /// Create a power modifier with the body that @p bodyBuilder builds.
+  static PowOp
+  createPow(OpBuilder& builder, Location loc, ValueRange qubits,
+            const std::variant<double, Value>& exponent,
+            function_ref<SmallVector<Value>(ValueRange)> bodyBuilder) {
+    return PowOp::create(builder, loc, qubits, exponent, bodyBuilder);
+  }
+
+  /// Create an inverse modifier with the body that @p bodyBuilder builds.
+  static InvOp
+  createInv(OpBuilder& builder, Location loc, ValueRange qubits,
+            function_ref<SmallVector<Value>(ValueRange)> bodyBuilder) {
+    return InvOp::create(builder, loc, qubits, bodyBuilder);
+  }
+
+  /// Replace @p op by a modifier on a permutation of its qubits.
+  static void replacePermuted(UnitaryOpInterface op,
+                              UnitaryOpInterface replacement,
+                              RewriterBase& rewriter) {
+    replacePermutedModifier(op, replacement, rewriter);
+  }
+};
 
 } // namespace qco::detail
 
