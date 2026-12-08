@@ -26,6 +26,8 @@ from mqt.core.mlir import (
     compile_program,
     submit_program,
 )
+from mqt.core.mlir._pennylane import Context as PennyLaneContext  # ruff: ignore[import-private-name]
+from mqt.core.mlir._qdmi import Context as QDMIContext  # ruff: ignore[import-private-name]
 from mqt.core.qdmi import (
     CustomJobParameter,
     CustomProperty,
@@ -50,11 +52,14 @@ def test_device_ids() -> None:
     assert device_ids() == Session().device_ids
 
 
-def test_custom_session_parameters() -> None:
+def test_custom_session_parameters(capfd: pytest.CaptureFixture[str]) -> None:
     """Apply typed session slots through each session entry point."""
     device_id = "mqt.ddsim.default"
     parameters = MappingProxyType({CustomSessionParameter.CUSTOM1: "2"})
-    assert Session(custom_parameters=parameters).device_ids == Session(custom1="2").device_ids
+    assert device_id in Session(custom1="2").device_ids
+    legacy_diagnostic = next(line for line in capfd.readouterr().err.splitlines() if "Session parameter" in line)
+    assert device_id in Session(custom_parameters=parameters).device_ids
+    assert legacy_diagnostic in capfd.readouterr().err
     assert open_device(device_id, custom_parameters=parameters).id == device_id
     assert builtin_driver.open_device(device_id, custom_parameters=parameters).qubits_num() == 2
     with pytest.raises(ValueError, match="custom1"):
@@ -70,9 +75,27 @@ def test_custom_job_parameters(ddsim_device: Device) -> None:
     parameters = MappingProxyType({CustomJobParameter.CUSTOM3: struct.pack("@i", 1)})
     for submit in (ddsim_device.submit_job, ddsim_device.try_submit_job):
         assert submit(source, ProgramFormat.QASM3, 1, custom_parameters=parameters) is not None
+        with pytest.raises(ValueError, match="bytes must not be empty"):
+            submit(source, ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM3: b""})
         with pytest.raises(ValueError, match="custom3"):
             submit(source, ProgramFormat.QASM3, 1, custom3=1, custom_parameters=parameters)
     assert submit_program(source, target=ddsim_device, num_shots=1, custom_parameters=parameters).wait()
+    with pytest.raises(ValueError, match="bytes must not be empty"):
+        submit_program(source, target=ddsim_device, num_shots=1, custom_parameters={CustomJobParameter.CUSTOM3: b""})
+    with pytest.raises(ValueError, match="custom3"):
+        submit_program(source, target=ddsim_device, num_shots=1, custom3=1, custom_parameters=parameters)
+
+
+def test_runtime_contexts_validate_typed_job_slots(ddsim_device: Device) -> None:
+    """Apply the same duplicate check to the compiler and Catalyst job contexts."""
+    parameters = {CustomJobParameter.CUSTOM3: 1}
+    context = QDMIContext(ddsim_device)
+    with pytest.raises(ValueError, match="custom3"):
+        context.supports(ProgramFormat.QASM3, 1, 1, custom3=1, custom_parameters=parameters)
+    with pytest.raises(ValueError, match="custom3"):
+        context.try_submit([], 1, custom3=1, custom_parameters=parameters)
+    with pytest.raises(ValueError, match="custom3"):
+        PennyLaneContext(ddsim_device, custom3=1, custom_parameters=parameters)
 
 
 @pytest.mark.parametrize("parameter", [2**31, -(2**31) - 1])

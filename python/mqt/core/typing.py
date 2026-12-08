@@ -8,15 +8,14 @@
 
 """Shared public typing helpers for MQT Core."""
 
-from __future__ import annotations
-
 import os  # ruff: ignore[typing-only-standard-library-import]
-from typing import TYPE_CHECKING, Any, TypedDict
+from collections.abc import Mapping  # ruff: ignore[typing-only-standard-library-import] Runtime type hints.
+from typing import Any, TypedDict
 
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-
-    from mqt.core.qdmi import CustomJobParameter, CustomSessionParameter
+from mqt.core.qdmi import (  # Runtime type hints need the slot classes.
+    CustomJobParameter,  # ruff: ignore[typing-only-first-party-import]
+    CustomSessionParameter,  # ruff: ignore[typing-only-first-party-import]
+)
 
 __all__ = ["QDMIJobParameters", "QDMISessionParameters", "QiskitEstimatorOptions", "QiskitSamplerOptions"]
 

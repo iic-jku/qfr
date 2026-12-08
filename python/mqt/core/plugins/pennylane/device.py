@@ -192,8 +192,6 @@ class QDMIDevice(Device):
         self.last_job: PennyLaneJob | None = None
         session_parameters = session_parameters or {}
         job_parameters = job_parameters.copy() if job_parameters is not None else {}
-        if (custom_parameters := job_parameters.get("custom_parameters")) is not None:
-            job_parameters["custom_parameters"] = dict(custom_parameters)
         _validate_parameter_names(session_parameters, QDMISessionParameters.__optional_keys__, "session")
         _validate_parameter_names(job_parameters, QDMIJobParameters.__optional_keys__, "job")
 
@@ -229,6 +227,8 @@ class QDMIDevice(Device):
 
         super().__init__(wires=resolved_wires)
         try:
+            if (custom_parameters := job_parameters.get("custom_parameters")) is not None:
+                job_parameters["custom_parameters"] = dict(custom_parameters)
             self._context = Context(
                 self._qdmi_device,
                 program_format=program_format,

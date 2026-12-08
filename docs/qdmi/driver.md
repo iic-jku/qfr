@@ -117,7 +117,8 @@ device = builtin_driver.open_device(
 ```
 
 The `custom1` through `custom5` keywords are also accepted. Provide each slot
-through one form.
+through one form. A provider can give a slot a descriptive name by using the
+slot as the value of its own enum and passing that member's `.value` as the key.
 
 Manifest registration, listing configured IDs without opening devices, and
 opening a single configured device use MQT Core driver extensions. Use the
