@@ -990,9 +990,10 @@ TEST_F(CompilerPipelineTest, QIRChecksLoopBoundsBeforeLowering) {
                      "array[int, 4] b = a[0:2:6]; rx(b[3]) q;",
                      0},
            std::pair{"for int i in [0:1] { for int j in [0:2] { h q; } }", 0},
+           // A measurement-dependent range lowers to a conditional loop.
            std::pair{"bit b = measure q; int n = 2; if (b) { n = 3; } "
                      "for int i in [0:n] { h q; }",
-                     0},
+                     -2},
        }) {
     SCOPED_TRACE(body);
     auto input = QCProgram::fromOpenQASMString(
