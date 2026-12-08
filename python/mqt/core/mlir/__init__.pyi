@@ -2105,7 +2105,9 @@ def submit_program(
 
     ``target`` accepts a registered device ID or an open device. For source input,
     ``program_format`` selects the exact QDMI execution format, including text or
-    binary QIR; omitting it selects a supported native format.
+    binary QIR; omitting it selects a supported native format. Pass provider
+    settings in ``custom_parameters`` with ``CustomJobParameter`` keys. Supply each
+    slot through either the mapping or its corresponding keyword.
 
     A compiled program reuses its serialized data after checking compatibility with
     the destination. Job results use the device's measurement order. When

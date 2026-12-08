@@ -10,7 +10,7 @@
 
 import enum
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Annotated, overload
 
 import numpy as np
@@ -18,6 +18,32 @@ from numpy.typing import NDArray
 from typing_extensions import override
 
 from mqt.core.qdmi import builtin_driver as builtin_driver
+
+class CustomSessionParameter(enum.Enum):
+    """Provider-defined session parameter slots."""
+
+    CUSTOM1 = 1
+
+    CUSTOM2 = 2
+
+    CUSTOM3 = 3
+
+    CUSTOM4 = 4
+
+    CUSTOM5 = 5
+
+class CustomJobParameter(enum.Enum):
+    """Provider-defined job parameter slots."""
+
+    CUSTOM1 = 1
+
+    CUSTOM2 = 2
+
+    CUSTOM3 = 3
+
+    CUSTOM4 = 4
+
+    CUSTOM5 = 5
 
 class Session:
     """One initialized QDMI driver session."""
@@ -403,6 +429,7 @@ class Device:
         custom3: str | bool | float | bytes | None = None,
         custom4: str | bool | float | bytes | None = None,
         custom5: str | bool | float | bytes | None = None,
+        custom_parameters: Mapping[CustomJobParameter, str | bool | int | float | bytes | None] | None = None,
     ) -> Job:
         """Submit one program or an ordered list with common parameters."""
 
@@ -418,6 +445,7 @@ class Device:
         custom3: str | bool | float | bytes | None = None,
         custom4: str | bool | float | bytes | None = None,
         custom5: str | bool | float | bytes | None = None,
+        custom_parameters: Mapping[CustomJobParameter, str | bool | int | float | bytes | None] | None = None,
     ) -> Job | None:
         """Return no job only when the device rejects the program before submission."""
 

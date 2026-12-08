@@ -8,7 +8,7 @@
 
 """Shared native QDMI execution support."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Annotated, overload
 
 import numpy as np
@@ -74,6 +74,8 @@ class Context:
         custom3: str | bool | float | bytes | None = None,
         custom4: str | bool | float | bytes | None = None,
         custom5: str | bool | float | bytes | None = None,
+        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes | None]
+        | None = None,
         destination: mqt.core.mlir.TargetEnvironment | None = None,
     ) -> mqt.core.qdmi.Job | None:
         """Submit a compatible group, returning None if the provider declines it.
@@ -87,6 +89,7 @@ class Context:
             custom3: Third provider-specific job parameter.
             custom4: Fourth provider-specific job parameter.
             custom5: Fifth provider-specific job parameter.
+            custom_parameters: Provider-specific parameters keyed by slot.
             destination: Validated destination from prepare, or this context's snapshot.
         """
 
@@ -102,6 +105,8 @@ class Context:
         custom3: str | bool | float | bytes | None = None,
         custom4: str | bool | float | bytes | None = None,
         custom5: str | bool | float | bytes | None = None,
+        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes | None]
+        | None = None,
     ) -> bool:
         """Check whether the device accepts a job of this size without submitting it.
 
@@ -115,6 +120,7 @@ class Context:
             custom3: Third provider-specific job parameter.
             custom4: Fourth provider-specific job parameter.
             custom5: Fifth provider-specific job parameter.
+            custom_parameters: Provider-specific parameters keyed by slot.
 
         Returns:
             False if the device declines this format and count with these parameters.
