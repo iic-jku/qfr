@@ -28,8 +28,6 @@ class OpPassManager;
 
 namespace mlir::qco {
 
-class CtrlOp;
-
 #define GEN_PASS_DECL
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc" // IWYU pragma: export
 
@@ -62,10 +60,6 @@ createFuseTwoQubitGates(const CompilerTarget& target);
 [[nodiscard]] std::unique_ptr<Pass>
 createDecomposeMultiControlled(const CompilerTarget& target,
                                uint64_t minQubits = 3);
-
-/// Decompose control modifiers selected by the caller at the given width.
-[[nodiscard]] std::unique_ptr<Pass>
-createDecomposeMultiControlled(uint64_t minQubits, bool (*select)(CtrlOp));
 
 /// Normalize placed QCO, synthesize native gates, and verify target support.
 ///

@@ -91,20 +91,7 @@ using namespace qco;
 #define GEN_PASS_DEF_QCOTOJEFF
 #include "mqt/Conversion/QCOToJeff/QCOToJeff.h.inc"
 
-constexpr size_t MAX_JEFF_ARITY = std::numeric_limits<uint8_t>::max();
-
-/// The wire format stores the control count in a byte. The pinned reader
-/// also uses a byte-sized loop index that starts after the targets of a
-/// well-known gate. Custom and Pauli-product gates use wider indices.
-static LogicalResult checkJeffControls(Operation* op, size_t controls,
-                                       size_t targetOffset = 0) {
-  if (controls > MAX_JEFF_ARITY - targetOffset) {
-    return op->emitOpError()
-           << "control count exceeds the binary jeff gate limit of "
-           << MAX_JEFF_ARITY - targetOffset;
-  }
-  return success();
-}
+constexpr size_t MAX_JEFF_CONTROLS = std::numeric_limits<uint8_t>::max();
 
 /// Fixed contiguous storage can be flattened into jeff's one-dimensional
 /// arrays.
@@ -442,16 +429,12 @@ static void updateTargetsIn(ValueRange qubitsIn, LoweringState& state) {
 /// @tparam ParamIndices QCO parameter indices to forward
 template <typename QCOOpType, typename JeffOpType, bool ExtraAdjoint = false,
           std::size_t... TargetIndices, std::size_t... ParamIndices>
-static LogicalResult
+static void
 convertJeffGate(QCOOpType op, typename QCOOpType::Adaptor adaptor,
                 ConversionPatternRewriter& rewriter, LoweringState& state,
                 std::index_sequence<TargetIndices...> /*targetIndices*/,
                 std::index_sequence<ParamIndices...> /*paramIndices*/) {
   constexpr std::size_t numParams = sizeof...(ParamIndices);
-  constexpr std::size_t numTargets = sizeof...(TargetIndices);
-  if (failed(checkJeffControls(op, state.controlsIn.size(), numTargets))) {
-    return failure();
-  }
   auto targets = getEffectiveTargetOperands<numParams>(adaptor, state);
   assert(targets.size() >= sizeof...(TargetIndices) &&
          "Not enough operands available for conversion");
@@ -466,10 +449,10 @@ convertJeffGate(QCOOpType op, typename QCOOpType::Adaptor adaptor,
 
   // jeff well-known gates: leading results are transformed targets, then ctrl
   // outs (same ordering as `getOutQubit` / `getOutCtrlQubits` accessors).
+  constexpr std::size_t numTargets = sizeof...(TargetIndices);
   auto results = jeffOp->getResults();
   handleResult(op, rewriter, state, results.take_front(numTargets),
                results.drop_front(numTargets));
-  return success();
 }
 
 /// Converts an arbitrary QCO operation to a jeff.custom operation
@@ -1437,9 +1420,10 @@ struct ConvertQCOWellKnownGateToJeff final
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = this->getState();
 
-    return convertJeffGate<QCOOpType, JeffOpType, JeffBaseAdjoint>(
+    convertJeffGate<QCOOpType, JeffOpType, JeffBaseAdjoint>(
         op, adaptor, rewriter, state, std::make_index_sequence<NumTargets>{},
         std::make_index_sequence<NumParams>{});
+    return success();
   }
 };
 
@@ -1543,9 +1527,6 @@ struct ConvertQCOU2OpToJeff final : StatefulOpConversionPattern<U2Op> {
   matchAndRewrite(U2Op op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = getState();
-    if (failed(checkJeffControls(op, state.controlsIn.size(), 1))) {
-      return failure();
-    }
 
     auto targets = getEffectiveTargetOperands<2>(adaptor, state);
     assert(!targets.empty() && "Not enough operands available for conversion");
@@ -1615,8 +1596,10 @@ struct ConvertQCOCtrlOpToJeff final : StatefulOpConversionPattern<CtrlOp> {
   LogicalResult
   matchAndRewrite(CtrlOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    if (failed(checkJeffControls(op, op.getNumControls()))) {
-      return failure();
+    if (op.getNumControls() > MAX_JEFF_CONTROLS) {
+      return op.emitOpError()
+             << "control count exceeds the binary jeff gate limit of "
+             << MAX_JEFF_CONTROLS;
     }
     if (!llvm::hasSingleElement(op.getBody()->getOps<UnitaryOpInterface>())) {
       return rewriter.notifyMatchFailure(
@@ -2248,10 +2231,9 @@ static void addQCOToJeffGatePattern(RewritePatternSet& patterns,
   }
 }
 
-/// Select wide modifiers that may exceed the binary gate arity. Direct custom
-/// and Pauli-product gates can retain a full byte of controls.
+/// Nested controls combine into one binary gate during lowering.
 static bool needsControlDecomposition(CtrlOp op) {
-  if (op.getNumQubits() <= MAX_JEFF_ARITY) {
+  if (op.getNumQubits() <= MAX_JEFF_CONTROLS) {
     return false;
   }
   auto controls = op.getNumControls();
@@ -2261,15 +2243,7 @@ static bool needsControlDecomposition(CtrlOp op) {
     unitary = mqt::getSoleBodyUnitary<UnitaryOpInterface>(
         unitary->getRegion(0).front());
   }
-  if (controls > MAX_JEFF_ARITY || !unitary) {
-    return true;
-  }
-  auto* gate = unitary.getOperation();
-  // These are the only one-target gates emitted as jeff.custom.
-  const bool oneTargetWellKnown =
-      unitary.getNumTargets() == 1 && !isa<SXOp, SXdgOp, ROp>(gate);
-  return controls + unitary.getNumTargets() > MAX_JEFF_ARITY &&
-         (oneTargetWellKnown || isa<SWAPOp>(gate));
+  return controls > MAX_JEFF_CONTROLS;
 }
 
 namespace {
@@ -2316,8 +2290,9 @@ protected:
     }
     if (mayNeedControlDecomposition) {
       OpPassManager decomposition(ModuleOp::getOperationName());
-      decomposition.addPass(qco::createDecomposeMultiControlled(
-          MAX_JEFF_ARITY + 1, needsControlDecomposition));
+      qco::DecomposeMultiControlledOptions options;
+      options.minControls = MAX_JEFF_CONTROLS + 1;
+      decomposition.addPass(qco::createDecomposeMultiControlled(options));
       if (moduleOp->hasAttr(mqt::TargetEnvAttr::name)) {
         decomposition.addPass(qco::createVerifyTargetConformance());
       }

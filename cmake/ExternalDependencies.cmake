@@ -31,11 +31,11 @@ if(BUILD_MQT_CORE_BINDINGS)
   find_package(nanobind CONFIG REQUIRED)
 endif()
 
-# Fetch jeff-mlir
+# Use the reader fix until https://github.com/unitaryfoundation/jeff-mlir/pull/128 is merged.
 fetchcontent_declare(
   jeff-mlir
   GIT_REPOSITORY https://github.com/unitaryfoundation/jeff-mlir.git
-  GIT_TAG 4b8bdf6018414b451e8a1db3d6c7fb21b9b2eff7
+  GIT_TAG fb75d251254cfd13f647e0a9fb0f370d1e92e3fe
   EXCLUDE_FROM_ALL)
 block()
   # Cap'n Proto defines a global `check` target when BUILD_TESTING is enabled.

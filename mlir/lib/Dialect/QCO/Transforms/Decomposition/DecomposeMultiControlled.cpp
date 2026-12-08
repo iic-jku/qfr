@@ -1626,10 +1626,10 @@ namespace {
 
 struct ControlSelection {
   uint64_t minQubits;
-  bool (*select)(CtrlOp);
+  uint64_t minControls;
 
   [[nodiscard]] bool includes(CtrlOp op) const {
-    return op.getNumQubits() >= minQubits && (select == nullptr || select(op));
+    return op.getNumQubits() >= minQubits && op.getNumControls() >= minControls;
   }
 };
 
@@ -1799,17 +1799,14 @@ private:
 };
 
 struct DecomposeRCCXPattern final : OpRewritePattern<RCCXOp> {
-  explicit DecomposeRCCXPattern(MLIRContext* context, uint64_t minQubits,
+  explicit DecomposeRCCXPattern(MLIRContext* context,
                                 const CompilerTarget* target,
                                 StaticSites* staticSites)
-      : OpRewritePattern<RCCXOp>(context), minQubits_(minQubits),
-        target_(target), staticSites_(staticSites) {}
+      : OpRewritePattern<RCCXOp>(context), target_(target),
+        staticSites_(staticSites) {}
 
   LogicalResult matchAndRewrite(RCCXOp op,
                                 PatternRewriter& rewriter) const override {
-    if (RCCXOp::getNumQubits() < minQubits_) {
-      return failure();
-    }
     if (isWithinTargetNativeUnitary(op, target_, staticSites_)) {
       return failure();
     }
@@ -1821,7 +1818,6 @@ struct DecomposeRCCXPattern final : OpRewritePattern<RCCXOp> {
   }
 
 private:
-  uint64_t minQubits_;
   const CompilerTarget* target_;
   StaticSites* staticSites_;
 };
@@ -1835,11 +1831,6 @@ struct DecomposeMultiControlled final
     minQubits = minQubitsIn;
   }
 
-  DecomposeMultiControlled(uint64_t minQubitsIn, bool (*select)(CtrlOp))
-      : select_(select) {
-    minQubits = minQubitsIn;
-  }
-
 protected:
   void runOnOperation() override {
     if (minQubits < 3) {
@@ -1849,7 +1840,10 @@ protected:
       return;
     }
 
-    const ControlSelection selection{.minQubits = minQubits, .select = select_};
+    const ControlSelection selection{
+        .minQubits = minQubits,
+        .minControls = minControls,
+    };
     const auto* target = target_ ? &*target_ : nullptr;
     if (useTarget) {
       const auto& environment = getAnalysis<TargetEnvironmentAnalysis>();
@@ -1926,8 +1920,9 @@ protected:
         .add<DecomposeControlledGatePattern, UnrollControlledModifier<InvOp>,
              UnrollControlledModifier<PowOp>>(&getContext(), selection,
                                               nativeTarget, sites);
-    patterns.add<DecomposeRCCXPattern>(&getContext(), minQubits, nativeTarget,
-                                       sites);
+    if (minQubits <= RCCXOp::getNumQubits() && minControls <= 2) {
+      patterns.add<DecomposeRCCXPattern>(&getContext(), nativeTarget, sites);
+    }
     CtrlOp::getLoweringPatterns(patterns, &getContext());
     InvOp::getLoweringPatterns(patterns, &getContext());
     PowOp::getLoweringPatterns(patterns, &getContext());
@@ -1946,7 +1941,6 @@ protected:
 
 private:
   std::optional<CompilerTarget> target_;
-  bool (*select_)(CtrlOp) = nullptr;
 };
 
 } // namespace
@@ -1955,11 +1949,6 @@ std::unique_ptr<Pass>
 createDecomposeMultiControlled(const CompilerTarget& target,
                                uint64_t minQubits) {
   return std::make_unique<DecomposeMultiControlled>(target, minQubits);
-}
-
-std::unique_ptr<Pass> createDecomposeMultiControlled(uint64_t minQubits,
-                                                     bool (*select)(CtrlOp)) {
-  return std::make_unique<DecomposeMultiControlled>(minQubits, select);
 }
 
 } // namespace mlir::qco

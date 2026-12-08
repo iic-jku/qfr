@@ -666,8 +666,8 @@ TEST_F(JeffRoundTripTest, RejectsNonNormalizedModifiersBeforeMutation) {
   }
 }
 
-TEST_F(JeffRoundTripTest, RoundTripsSwapAtReaderControlBoundary) {
-  for (size_t controls : {253U, 254U}) {
+TEST_F(JeffRoundTripTest, RoundTripsSwapAtBinaryControlLimit) {
+  for (size_t controls : {255U, 256U}) {
     SCOPED_TRACE(controls);
     auto program = qco::QCOProgramBuilder::build(
         context.get(), [&](qco::QCOProgramBuilder& builder) {
@@ -692,7 +692,7 @@ TEST_F(JeffRoundTripTest, RoundTripsSwapAtReaderControlBoundary) {
     ASSERT_TRUE(succeeded(pm.run(*program)));
     ASSERT_EQ(llvm::range_size(program->lookupSymbol<func::FuncOp>("main")
                                    .getOps<mlir::jeff::SwapOp>()),
-              controls == 253U ? 1U : 0U);
+              controls == 255U ? 1U : 0U);
     program = deserialize(context.get(), serialize(*program));
     ASSERT_TRUE(program);
     ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
@@ -733,9 +733,11 @@ TEST_F(JeffRoundTripTest, KeepsWideCustomAndPauliProductGatesCompact) {
                     return SmallVector{a, b};
                   }));
             });
+        SmallVector<Value> wideControls(lastControls);
+        wideControls.push_back(builder.allocQubit());
         builder.allocQubit();
-        auto [unused, swapped] = builder.ctrl(
-            lastControls.drop_back(), output, [&](ValueRange args) {
+        auto [unused, swapped] =
+            builder.ctrl(wideControls, output, [&](ValueRange args) {
               auto [a, b] = builder.swap(args[0], args[1]);
               return SmallVector{a, b};
             });
@@ -762,10 +764,9 @@ TEST_F(JeffRoundTripTest, RejectsOversizedNestedControlOnUnsupportedGate) {
   auto program = qco::QCOProgramBuilder::build(
       context.get(), [](qco::QCOProgramBuilder& builder) {
         SmallVector<Value> inputs;
-        for (size_t i = 0; i < 255; ++i) {
+        for (size_t i = 0; i < 257; ++i) {
           inputs.push_back(builder.allocQubit());
         }
-        inputs.push_back(builder.allocQubit());
         ValueRange wires(inputs);
         auto [unused, targets] = builder.ctrl(
             wires.take_front(1), wires.drop_front(1), [&](ValueRange args) {

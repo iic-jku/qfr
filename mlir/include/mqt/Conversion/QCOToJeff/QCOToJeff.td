@@ -22,7 +22,7 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     in order. Canonicalize or unroll modifiers outside this normal form before
     conversion.
 
-    The pass decomposes controlled gates that exceed the binary gate arity.
+    The pass decomposes gates with more than 255 controls for binary export.
     It reports an error if an oversized control count remains or the
     decomposition is incompatible with the attached target.
 
