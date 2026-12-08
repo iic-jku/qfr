@@ -1792,9 +1792,12 @@ private:
       // Keep the projected winner on ties and on tradeoffs between native
       // entanglers, such as a reduction in CZ that would add CX gates.
       auto moduleOp = func->getParentOfType<ModuleOp>();
-      const auto incumbent =
-          emittedEntanglers(moduleOp, projectedBest->layout, env);
-      const auto challenger = emittedEntanglers(moduleOp, best->layout, env);
+      const std::array finalists{projectedBest, best};
+      std::array<std::optional<EntanglerCounts>, 2> counts;
+      parallelFor(&getContext(), 0, finalists.size(), [&](size_t i) {
+        counts[i] = emittedEntanglers(moduleOp, finalists[i]->layout, env);
+      });
+      const auto& [incumbent, challenger] = counts;
       if (!challenger || (incumbent && !challenger->improves(*incumbent))) {
         best = projectedBest;
       }

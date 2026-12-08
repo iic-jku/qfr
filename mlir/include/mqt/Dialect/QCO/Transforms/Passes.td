@@ -442,7 +442,8 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     General canonicalization and cleanup are not simulated, so the estimate can
     differ from final synthesis. When the best physical estimate and the
     projected search cost select different layouts, the pass routes and lowers
-    both finalists on temporary copies. It keeps the projected winner unless the
+    both finalists on temporary copies. With multithreading enabled, both copies
+    can be live at once. The pass keeps the projected winner unless the
     alternative emits fewer native two-qubit gates in total without increasing
     the count of any individual two-qubit gate family.
 
