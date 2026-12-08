@@ -137,13 +137,12 @@ public:
   [[nodiscard]] Matrix4x4 unitaryMatrix() const;
 
 private:
-  bool applySpecialization(const std::optional<double>& requestedFidelity);
+  bool applySpecialization(double requestedFidelity);
 
   bool finalizeSpecializationPhase(bool flippedFromOriginal,
                                    double preSpecializationA,
                                    double preSpecializationB,
-                                   double preSpecializationC,
-                                   const std::optional<double>& fidelity);
+                                   double preSpecializationC, double fidelity);
 
   double a_{};
   double b_{};

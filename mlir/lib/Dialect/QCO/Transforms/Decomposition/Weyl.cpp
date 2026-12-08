@@ -274,12 +274,9 @@ static std::complex<double> getTrace(double a, double b, double c, double ap,
 
 static Specialization
 bestSpecialization(const TwoQubitWeylDecomposition& decomposition,
-                   const std::optional<double>& requestedFidelity) {
+                   double requestedFidelity) {
   auto isClose = [&](double ap, double bp, double cp) -> bool {
-    if (!requestedFidelity) {
-      return false;
-    }
-    if (*requestedFidelity == 1.) {
+    if (requestedFidelity == 1.) {
       // Fidelity rounds to one for resolvable differences in interaction
       // angles.
       return std::abs(decomposition.a() - ap) <=
@@ -290,7 +287,7 @@ bestSpecialization(const TwoQubitWeylDecomposition& decomposition,
     }
     const auto tr = getTrace(decomposition.a(), decomposition.b(),
                              decomposition.c(), ap, bp, cp);
-    return traceToFidelity(tr) >= *requestedFidelity;
+    return traceToFidelity(tr) >= requestedFidelity;
   };
 
   if (isClose(0., 0., 0.)) {
@@ -491,8 +488,7 @@ buildChamberState(const Matrix4x4& uP, Matrix4x4 p, std::array<double, 3> cs,
 
 bool TwoQubitWeylDecomposition::finalizeSpecializationPhase(
     bool flippedFromOriginal, double preSpecializationA,
-    double preSpecializationB, double preSpecializationC,
-    const std::optional<double>& fidelity) {
+    double preSpecializationB, double preSpecializationC, double fidelity) {
   const auto trace =
       flippedFromOriginal
           ? getTrace((WEYL_PI / 2.0) - preSpecializationA, preSpecializationB,
@@ -500,8 +496,7 @@ bool TwoQubitWeylDecomposition::finalizeSpecializationPhase(
           : getTrace(preSpecializationA, preSpecializationB, preSpecializationC,
                      a_, b_, c_);
   const double calculatedFidelity = traceToFidelity(trace);
-  if (fidelity &&
-      calculatedFidelity + WEYL_DIAGONALIZATION_TOLERANCE < *fidelity) {
+  if (calculatedFidelity + WEYL_DIAGONALIZATION_TOLERANCE < fidelity) {
     return false;
   }
   globalPhase_ += std::arg(trace);
@@ -546,9 +541,12 @@ TwoQubitWeylDecomposition::create(const Matrix4x4& unitaryMatrix,
     return std::nullopt;
   }
 
-  const bool flippedFromOriginal = decomposition.applySpecialization(fidelity);
+  if (!fidelity) {
+    return decomposition;
+  }
+  const bool flippedFromOriginal = decomposition.applySpecialization(*fidelity);
   if (!decomposition.finalizeSpecializationPhase(
-          flippedFromOriginal, chamber->a, chamber->b, chamber->c, fidelity)) {
+          flippedFromOriginal, chamber->a, chamber->b, chamber->c, *fidelity)) {
     return std::nullopt;
   }
 
@@ -616,8 +614,7 @@ Matrix4x4 TwoQubitWeylDecomposition::getCanonicalMatrix(double a, double b,
       iSinAMinusB * expPlusC, zero, zero, cosAMinusB * expPlusC);
 }
 
-bool TwoQubitWeylDecomposition::applySpecialization(
-    const std::optional<double>& requestedFidelity) {
+bool TwoQubitWeylDecomposition::applySpecialization(double requestedFidelity) {
   bool flippedFromOriginal = false;
   const auto newSpecialization = bestSpecialization(*this, requestedFidelity);
   if (newSpecialization == Specialization::General) {
