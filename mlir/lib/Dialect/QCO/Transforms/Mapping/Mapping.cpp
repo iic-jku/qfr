@@ -15,10 +15,12 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/Transforms/Mapping/Placement.h"
 #include "mqt/Dialect/QCO/Transforms/NativeSynthesis/NativeCost.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/Drivers.h"
@@ -59,6 +61,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/Hashing.h"
+#include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/PriorityQueue.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Sequence.h"
@@ -568,11 +571,15 @@ private:
     std::optional<size_t> nativeSwapCost;
     DenseSet<Operation*> routingMeasurements;
 
-    void prepareNativeCosts(Operation* root) {
+    [[nodiscard]] bool canScoreNative() const {
       const auto& basis = target.synthesisBasis();
-      if (!basis || !basis->entangler ||
-          target.nativeOperationsKind() !=
-              CompilerTarget::NativeOperations::Kind::Explicit) {
+      return basis && basis->entangler &&
+             target.nativeOperationsKind() ==
+                 CompilerTarget::NativeOperations::Kind::Explicit;
+    }
+
+    void prepareNativeCosts(Operation* root) {
+      if (!canScoreNative()) {
         return;
       }
       nativeCosts = NativeCostTable::precompute(root, seed);
@@ -1304,7 +1311,8 @@ private:
   static bool
   collectInteractionWeights(Wires wires,
                             DenseMap<QubitIndexPair, size_t>& weights,
-                            size_t repetitions, size_t maximumWeight) {
+                            size_t repetitions, size_t maximumWeight,
+                            std::optional<llvm::IntEqClasses>& forest) {
     bool supported = true;
     walkProgramGraph<WireDirection::Forward>(
         MutableArrayRef(wires.data(), wires.size()),
@@ -1323,13 +1331,16 @@ private:
                 auto argument = loop.getRegionIterArgs()[position];
                 children[index] = WireIterator(argument);
               }
+              if (!tripCount->isOne()) {
+                forest.reset();
+              }
               const size_t iterations =
                   tripCount->getLimitedValue(maximumWeight);
               const size_t weight = repetitions > maximumWeight / iterations
                                         ? maximumWeight
                                         : repetitions * iterations;
               if (!collectInteractionWeights(std::move(children), weights,
-                                             weight, maximumWeight)) {
+                                             weight, maximumWeight, forest)) {
                 supported = false;
                 return WalkResult::interrupt();
               }
@@ -1340,6 +1351,23 @@ private:
             }
             if (indices.size() == 2 && !isa<BarrierOp>(op) &&
                 isa<UnitaryOpInterface>(op)) {
+              // One controlled Pauli joining two independent components needs
+              // one native entangler. A repeated edge or a cycle loses this
+              // bound.
+              if (forest) {
+                auto ctrl = dyn_cast<CtrlOp>(op);
+                auto inner = ctrl ? mqt::getSoleBodyUnitary<UnitaryOpInterface>(
+                                        *ctrl.getBody())
+                                  : UnitaryOpInterface{};
+                if (!inner || ctrl.getControlsIn().size() != 1 ||
+                    !isa<XOp, YOp, ZOp>(inner.getOperation()) ||
+                    forest->findLeader(indices[0]) ==
+                        forest->findLeader(indices[1])) {
+                  forest.reset();
+                } else {
+                  forest->join(indices[0], indices[1]);
+                }
+              }
               auto& weight = weights[std::minmax(indices[0], indices[1])];
               weight += std::min(repetitions, maximumWeight - weight);
             }
@@ -1350,28 +1378,89 @@ private:
     return supported;
   }
 
-  /// Return an initial layout and whether it is known to need no routing.
-  ///
-  /// Counted scalar loops contribute weighted interactions. Other regions use
-  /// identity and random starts.
-  [[nodiscard]] std::optional<std::pair<Layout<QubitIndex>, bool>>
+  struct Start {
+    Layout<QubitIndex> layout;
+    bool adjacent = false;
+  };
+
+  /// Try a complete embedding, then the edges carrying most interactions.
+  [[nodiscard]] std::optional<Start>
+  embedInteractions(const DenseMap<QubitIndexPair, size_t>& weights,
+                    size_t nprogram, const CompilerTarget& target,
+                    bool fullFits) {
+    const auto minimum =
+        llvm::min_element(weights, [](const auto& a, const auto& b) {
+          return a.second < b.second;
+        })->second;
+    size_t totalWeight = 0;
+    size_t lightWeight = 0;
+    for (const auto& entry : weights) {
+      const auto weight = entry.second;
+      totalWeight += weight;
+      if (weight == minimum) {
+        lightWeight += weight;
+      }
+    }
+
+    const auto embed = [&](size_t cutoff,
+                           size_t budget) -> std::optional<Start> {
+      SmallVector<SmallVector<size_t>, 0> graph(nprogram);
+      for (const auto& [edge, weight] : weights) {
+        if (weight > cutoff) {
+          graph[edge.first].push_back(edge.second);
+          graph[edge.second].push_back(edge.first);
+        }
+      }
+      auto vertices = findTopologyLayout(graph, target, budget);
+      if (!vertices) {
+        return std::nullopt;
+      }
+      SmallVector<QubitIndex> mapping(vertices->begin(), vertices->end());
+      return Start{Layout<QubitIndex>::fromMapping(mapping), cutoff == 0};
+    };
+
+    // Attempt at most 100,000 assignments across both searches.
+    size_t budget = 100'000;
+    const bool tryRepeated = ntrials >= 3 && lightWeight <= totalWeight / 5;
+    if (fullFits) {
+      const auto fullBudget = tryRepeated ? budget / 2 : budget;
+      if (auto full = embed(0, fullBudget)) {
+        return full;
+      }
+      budget -= fullBudget;
+    }
+    if (!tryRepeated) {
+      return std::nullopt;
+    }
+    return embed(minimum, budget);
+  }
+
+  /// Generate a greedy start and at most one structured alternative.
+  [[nodiscard]] std::optional<Start>
   generateGreedyLayout(const Wires& wires, const Environment& env,
-                       std::optional<Layout<QubitIndex>>& alternative) const {
+                       std::optional<Start>& alternative, bool& rankAdjacent) {
     DenseMap<QubitIndexPair, size_t> weights;
     // Bound both sums over neighbors and their distance-weighted costs.
     const size_t maximumWeight = std::numeric_limits<size_t>::max() /
                                  std::max(wires.size(), size_t{1}) /
                                  env.target.numSites();
-    if (!collectInteractionWeights(wires, weights, 1, maximumWeight)) {
+    std::optional<llvm::IntEqClasses> forest;
+    const auto& basis = env.target.synthesisBasis();
+    if (rankAdjacent && env.target.hasUniformOperationSupport() &&
+        (basis->entangler->gate == CompilerTarget::GateKind::CZ ||
+         basis->entangler->gate == CompilerTarget::GateKind::CX)) {
+      forest.emplace(static_cast<unsigned>(wires.size()));
+    }
+    if (!collectInteractionWeights(wires, weights, 1, maximumWeight, forest)) {
       return std::nullopt;
     }
+    rankAdjacent = rankAdjacent && !forest;
 
     if (llvm::all_of(weights, [&](const auto& interaction) {
           const auto [a, b] = interaction.first;
           return env.target.areAdjacent(a, b);
         })) {
-      return std::pair{Layout<QubitIndex>::identity(env.target.numSites()),
-                       true};
+      return Start{Layout<QubitIndex>::identity(env.target.numSites()), true};
     }
 
     const size_t nprogram = wires.size();
@@ -1446,8 +1535,18 @@ private:
               mapping[placed++] = static_cast<QubitIndex>(hw);
             }
           }
-          return std::pair{Layout<QubitIndex>::fromMapping(mapping), true};
+          return Start{Layout<QubitIndex>::fromMapping(mapping), true};
         }
+      }
+    }
+
+    if (!rankAdjacent || ntrials >= 3) {
+      const bool fullFits = llvm::all_of(neighbours, [&](const auto& edges) {
+        return edges.size() <= env.target.maxDegree();
+      });
+      alternative = embedInteractions(weights, nprogram, env.target, fullFits);
+      if (alternative && alternative->adjacent && !rankAdjacent) {
+        return std::move(alternative);
       }
     }
 
@@ -1511,7 +1610,7 @@ private:
       }
     }
     auto greedy = Layout<QubitIndex>::fromMapping(mapping);
-    if (ntrials >= 3) {
+    if (ntrials >= 3 && !alternative) {
       // A sweep visits every pair containing a program qubit and scans each
       // endpoint's neighbors once per possible partner, including unused sites.
       const auto pairs = nprogram * (2ULL * nhardware - nprogram - 1) / 2;
@@ -1552,10 +1651,10 @@ private:
         std::swap(mapping[best.first], mapping[best.second]);
       }
       if (exchanges != 0) {
-        alternative = Layout<QubitIndex>::fromMapping(mapping);
+        alternative = Start{Layout<QubitIndex>::fromMapping(mapping)};
       }
     }
-    return std::pair{std::move(greedy), false};
+    return Start{std::move(greedy), false};
   }
 
   /// Refine greedy, identity, and random starts with forward/backward routing.
@@ -1565,10 +1664,12 @@ private:
   std::pair<Layout<QubitIndex>, std::optional<Score>>
   generateLayout(ArrayRef<WireIterator> wires, func::FuncOp func,
                  Environment& env) {
-    std::optional<Layout<QubitIndex>> alternative;
-    auto greedy = generateGreedyLayout(Wires(wires), env, alternative);
-    if (greedy && greedy->second) {
-      return {std::move(greedy->first), std::nullopt};
+    bool rankAdjacent = env.canScoreNative();
+    std::optional<Start> alternative;
+    auto greedy =
+        generateGreedyLayout(Wires(wires), env, alternative, rankAdjacent);
+    if (greedy && greedy->adjacent && !rankAdjacent) {
+      return {std::move(greedy->layout), std::nullopt};
     }
 
     env.prepareNativeCosts(func);
@@ -1579,6 +1680,7 @@ private:
       ///
       /// Otherwise, (max(), swaps).
       Score score;
+      bool adjacent = false;
     };
 
     // Avoid embedding a layout in the vector object.
@@ -1595,7 +1697,8 @@ private:
         }
       };
       if (greedy) {
-        addStart(std::move(greedy->first));
+        addStart(std::move(greedy->layout));
+        trials.front().adjacent = greedy->adjacent;
       }
       if (trials.size() < ntrials) {
         const size_t firstRandom = trials.size() + 1;
@@ -1607,11 +1710,12 @@ private:
                                               env.target.numSites(), rng()));
         }
         if (alternative && trials.size() > randomBegin &&
-            !starts.contains(alternative->getProgramToHardware())) {
+            !starts.contains(alternative->layout.getProgramToHardware())) {
           // Replace the last distinct random start, preserving the trial budget
           // and the precedence of the other layouts on ties.
           starts.clear();
-          trials.back().layout = std::move(*alternative);
+          trials.back().layout = std::move(alternative->layout);
+          trials.back().adjacent = alternative->adjacent;
         }
       }
     }
@@ -1637,7 +1741,7 @@ private:
 
       {
         auto state = RoutingState::fromLayout(wires, t.layout, env);
-        for (size_t i = 0; i < niterations; ++i) {
+        for (size_t i = 0; !t.adjacent && i < niterations; ++i) {
           const auto start = state.layout;
           const bool canRefineAgain = i + 1 < niterations;
           const auto startWires = canRefineAgain ? state.wires : Wires{};

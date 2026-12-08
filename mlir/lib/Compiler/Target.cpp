@@ -1783,8 +1783,12 @@ CompilerTarget::synthesisBasis() const noexcept {
   return storage_->basis;
 }
 
+bool CompilerTarget::hasUniformOperationSupport() const noexcept {
+  return storage_->allSiteCoverage.all();
+}
+
 bool CompilerTarget::supportsIndexedSynthesis() const noexcept {
-  if (storage_->allSiteCoverage.all()) {
+  if (hasUniformOperationSupport()) {
     return true;
   }
   if (!storage_->basis ||

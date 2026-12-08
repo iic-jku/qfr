@@ -611,6 +611,9 @@ public:
   [[nodiscard]] const std::optional<SynthesisBasis>&
   synthesisBasis() const noexcept;
 
+  /// Whether each native capability covers every legal ordered placement.
+  [[nodiscard]] bool hasUniformOperationSupport() const noexcept;
+
   /// Return whether native operations or a synthesis basis cover unknown sites.
   [[nodiscard]] bool supportsIndexedSynthesis() const noexcept;
 

@@ -397,15 +397,23 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     Nested loops contribute interaction weights according to their trip counts.
     For disjoint paths and isolated program qubits, the pass also tries to
     embed all paths along a single walk on the target. The walk prefers
-    neighbors with fewer unused edges. A complete direct placement skips
-    routing trials. Otherwise the greedy layout places frequently interacting
-    qubits near each other. Other control flow and
+    neighbors with fewer unused edges. A bounded embedding search also tries the
+    full interaction graph. When discarding the least frequent edges retains
+    at least 80% of interactions, it can try that subgraph. Both searches
+    share up to 100,000 attempted assignments. The remaining gates still route.
+    A complete embedding skips trials when scoring SWAPs. With native scoring,
+    each adjacent candidate needs one forward traversal. On a uniform CZ or CX
+    target, a forest of single-use controlled Pauli gates already attains one
+    entangler per edge, so a complete embedding can skip trials there too.
+    Otherwise the greedy layout places frequently interacting qubits near each
+    other. Other control flow and
     zero or unknown trip counts use identity and random starts.
 
     The `ntrials` option sets the number of starting layouts to generate.
     The pass tries the greedy layout when available, then identity if a slot
     remains, and fills the rest of the slots with seeded random layouts.
-    With a randomized trial slot available, the mapper tries up to four exchanges
+    A distinct embedding can replace the last random start. When no embedding
+    fills that slot, the mapper tries up to four exchanges
     in the greedy layout. A budget of one million pair and neighbor visits
     limits the number of complete exchange sweeps.
     Each exchange reduces the sum of interaction frequencies times site
