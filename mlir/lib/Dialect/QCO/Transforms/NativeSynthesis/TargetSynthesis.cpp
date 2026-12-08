@@ -116,12 +116,6 @@ static bool isWalkableUnitaryShell(Operation* op) {
          !isExcludedFromTopLevelUnitaryWalk(op);
 }
 
-/// Multi-target control bodies lack a supported operand-to-matrix mapping.
-static bool assignTwoQubitOpMatrix(UnitaryOpInterface op, Matrix4x4& matrix) {
-  return (!isa<CtrlOp>(op) || op.getNumControls() == 1) &&
-         op.getUnitaryMatrix4x4(matrix);
-}
-
 static Operation* singleControlledGate(Operation* operation) {
   auto controlled = dyn_cast<CtrlOp>(operation);
   if (!controlled || controlled.getNumControls() != 1 ||
@@ -149,11 +143,7 @@ twoQubitRunMemberMatrix(UnitaryOpInterface unitary) {
       !isWalkableUnitaryShell(unitary.getOperation())) {
     return std::nullopt;
   }
-  Matrix4x4 matrix;
-  if (!assignTwoQubitOpMatrix(unitary, matrix)) {
-    return std::nullopt;
-  }
-  return matrix;
+  return unitary.getUnitaryMatrix<Matrix4x4>();
 }
 
 // --- Wire navigation ------------------------------------------------------ //
@@ -836,7 +826,7 @@ NativeCostAnalysis::operationCost(UnitaryOpInterface operation,
     }
   }
   Matrix4x4 matrix;
-  if (!assignTwoQubitOpMatrix(operation, matrix)) {
+  if (!operation.getUnitaryMatrix4x4(matrix)) {
     return std::nullopt;
   }
   return matrixCost(matrix, target, sites);
@@ -1178,7 +1168,7 @@ static LogicalResult synthesizeTargetOperation(
     }
   }
   Matrix4x4 matrix;
-  if (!assignTwoQubitOpMatrix(op, matrix)) {
+  if (!op.getUnitaryMatrix4x4(matrix)) {
     return unsupported("its unitary matrix is not available at compile time");
   }
   const auto selected = analysis.decompose(matrix, target, sites);
