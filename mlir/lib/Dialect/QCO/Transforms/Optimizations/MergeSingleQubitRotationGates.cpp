@@ -580,6 +580,7 @@ struct MergeSingleQubitRotationGatesPattern final
     switch (basis) {
     case decomposition::SingleQubitBasis::U:
       return 1;
+    case decomposition::SingleQubitBasis::HZ:
     case decomposition::SingleQubitBasis::ZSXX:
       return 5;
     case decomposition::SingleQubitBasis::ZYZ:

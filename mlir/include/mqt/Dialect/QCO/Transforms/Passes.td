@@ -119,7 +119,7 @@ def FuseSingleQubitUnitaryRuns
   }];
   let options = targetOptions#[Option<
       "basis", "basis", "std::string", "\"zyz\"",
-      "Target Euler basis (zyz, zxz, xzx, xyx, u, zsxx, r, gpi).">];
+      "Target Euler basis (zyz, zxz, xzx, xyx, u, zsxx, r, gpi, hz).">];
 }
 
 def FuseTwoQubitGates : TargetAwareQCOOptimization<"fuse-two-qubit-gates"> {

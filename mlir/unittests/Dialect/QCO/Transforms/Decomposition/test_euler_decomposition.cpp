@@ -138,8 +138,8 @@ static SmallVector<Value> measureAndReturn(QCOProgramBuilder& b,
 }
 
 template <typename Fn> static void forEachBasis(Fn fn) {
-  constexpr std::array<const char*, 8> bases = {
-      "zyz", "zxz", "xzx", "xyx", "u", "zsxx", "r", "gpi",
+  constexpr std::array<const char*, 9> bases = {
+      "zyz", "zxz", "xzx", "xyx", "u", "zsxx", "r", "gpi", "hz",
   };
   for (const char* basis : bases) {
     fn(StringRef{basis});
@@ -284,6 +284,8 @@ static LogicalResult canonicalizeBoundValues(ModuleOp mlirModule) {
 [[nodiscard]] static std::size_t countBasisGates(func::FuncOp funcOp,
                                                  SingleQubitBasis basis) {
   switch (basis) {
+  case HZ:
+    return countOps<HOp>(funcOp) + countOps<RZOp>(funcOp);
   case ZYZ:
     return countZYZGates(funcOp);
   case ZXZ:
@@ -361,6 +363,23 @@ static void expectSynthesizedMatrix(MLIRContext* ctx, const Matrix2x2& matrix,
 //===----------------------------------------------------------------------===//
 // Euler synthesis tests
 //===----------------------------------------------------------------------===//
+
+TEST(EulerSynthesisTest, UsesShortGpiSequencesForSpecialEulerAngles) {
+  TestFixture fx;
+  fx.setUp();
+  constexpr double pi = std::numbers::pi;
+  for (const auto& [gate, count] : {
+           std::pair{RZOp::unitaryMatrix(.7), 2U},
+           std::pair{HOp::getUnitaryMatrix(), 2U},
+           std::pair{ROp::unitaryMatrix(pi, .37), 1U},
+           std::pair{ROp::unitaryMatrix(-pi / 2., .37), 1U},
+       }) {
+    expectSynthesizedMatrix(fx.ctx(), gate, GPI,
+                            [count](func::FuncOp funcOp, const Matrix2x2&) {
+                              EXPECT_EQ(countOps<ROp>(funcOp), count);
+                            });
+  }
+}
 
 TEST_P(ZSXXShortcutTest, SynthesisMatchesGateCount) {
   TestFixture fx;
@@ -515,6 +534,8 @@ TEST(EulerSynthesisTest, NegativePauliRotationsDoNotGainOuterGates) {
 [[nodiscard]] static bool isAllowedBasisGate(Operation& op,
                                              SingleQubitBasis basis) {
   switch (basis) {
+  case HZ:
+    return isa<HOp, RZOp>(op);
   case ZYZ:
     return isa<RZOp, RYOp>(op);
   case ZXZ:
@@ -748,6 +769,7 @@ struct DirectSynthesisCounts {
   size_t rx = 0;
   size_t sx = 0;
   size_t r = 0;
+  size_t h = 0;
   bool gphase = false;
 };
 
@@ -756,6 +778,15 @@ struct DirectSynthesisCounts {
 [[nodiscard]] static DirectSynthesisCounts
 expectedDirectSynthesisCounts(StringRef gate, SingleQubitBasis basis) {
   switch (basis) {
+  case HZ:
+    if (gate == "rz" || gate == "p") {
+      return {.rz = 1, .gphase = gate == "p"};
+    }
+    return {
+        .rz = gate == "rx" ? 1U : 3U,
+        .h = 2,
+        .gphase = gate == "u" || gate == "u2",
+    };
   case U:
     return {.u = 1, .gphase = gate == "rz"};
   case ZYZ:
@@ -786,7 +817,10 @@ expectedDirectSynthesisCounts(StringRef gate, SingleQubitBasis basis) {
     }
     return {.rz = 3, .sx = 2, .gphase = true};
   case GPI:
-    return {.r = 3, .gphase = gate == "p" || gate == "u" || gate == "u2"};
+    if (gate == "rz" || gate == "p" || gate == "u2") {
+      return {.r = 2, .gphase = true};
+    }
+    return {.r = 3, .gphase = gate == "u"};
   case XZX:
   case XYX:
   case R:
@@ -797,6 +831,7 @@ expectedDirectSynthesisCounts(StringRef gate, SingleQubitBasis basis) {
 
 static void expectDirectSynthesisCounts(func::FuncOp funcOp,
                                         const DirectSynthesisCounts& expected) {
+  EXPECT_EQ(countOps<HOp>(funcOp), expected.h);
   EXPECT_EQ(countOps<UOp>(funcOp), expected.u);
   EXPECT_EQ(countOps<RZOp>(funcOp), expected.rz);
   EXPECT_EQ(countOps<RYOp>(funcOp), expected.ry);
@@ -1151,7 +1186,6 @@ TEST(FuseSingleQubitUnitaryRunsTest, FusesNamedDynamicGatesInAllBases) {
       ASSERT_TRUE(funcOp);
       const auto parsedBasis = parseSingleQubitBasis(basis);
       ASSERT_TRUE(parsedBasis);
-      EXPECT_EQ(countOps<HOp>(funcOp), 0U);
       EXPECT_GT(countBasisGates(funcOp, *parsedBasis), 0U);
 
       SmallVector<bool> dependsOnParameter(gateCase.numParameters, false);
@@ -1198,7 +1232,7 @@ TEST(FuseSingleQubitUnitaryRunsTest,
   const std::array directBases = {
       std::pair{StringRef{"u"}, U},     std::pair{StringRef{"zyz"}, ZYZ},
       std::pair{StringRef{"zxz"}, ZXZ}, std::pair{StringRef{"zsxx"}, ZSXX},
-      std::pair{StringRef{"gpi"}, GPI},
+      std::pair{StringRef{"gpi"}, GPI}, std::pair{StringRef{"hz"}, HZ},
   };
 
   for (const auto& gateCase : DYNAMIC_GATE_CASES) {
@@ -1418,7 +1452,8 @@ TEST(FuseSingleQubitUnitaryRunsTest, FusesProgramsAllBases) {
               .program = &singleNonBasisGate,
               .extra =
                   [](func::FuncOp funcOp, StringRef basis) {
-                    EXPECT_EQ(countOps<HOp>(funcOp), 0U) << basis.str();
+                    EXPECT_EQ(countOps<HOp>(funcOp), basis == "hz" ? 1U : 0U)
+                        << basis.str();
                   },
           },
       },
@@ -1635,10 +1670,10 @@ TEST(EulerSynthesisTest, PauliRotationsPreserveRuntimeAnglesAndFullPhase) {
   TestFixture fx;
   fx.setUp();
   SmallVector<CompilerTarget::SynthesisBasis> bases;
-  for (const auto basis : {ZYZ, ZXZ, XZX, XYX, U, ZSXX, R, GPI}) {
+  for (const auto basis : {ZYZ, ZXZ, XZX, XYX, U, ZSXX, R, GPI, HZ}) {
     bases.push_back({.singleQubit = basis});
   }
-  for (const auto basis : {ZYZ, ZXZ, XZX, ZSXX}) {
+  for (const auto basis : {ZYZ, ZXZ, XZX, ZSXX, HZ}) {
     bases.push_back({.singleQubit = basis, .phaseRotation = true});
   }
   for (const auto gate : {
@@ -1683,7 +1718,7 @@ TEST(EulerSynthesisTest, PauliRotationsPreserveRuntimeAnglesAndFullPhase) {
         if (auto gate = dyn_cast<UnitaryOpInterface>(operation)) {
           for (auto parameter : gate.getParameters()) {
             preservesAngle |=
-                basis.singleQubit == GPI
+                (basis.singleQubit == GPI || basis.singleQubit == HZ)
                     ? valueDependsOn(parameter, entry->getArgument(0))
                     : parameter == entry->getArgument(0);
           }

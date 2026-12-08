@@ -243,7 +243,7 @@ protected:
     if (!parsed) {
       moduleOp.emitError()
           << "Invalid single-qubit synthesis basis '" << basis
-          << "'. Expected one of: zyz, zxz, xzx, xyx, u, zsxx, r, gpi.";
+          << "'. Expected one of: zyz, zxz, xzx, xyx, u, zsxx, r, gpi, hz.";
       signalPassFailure();
       return;
     }

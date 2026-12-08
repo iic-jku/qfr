@@ -340,6 +340,51 @@ TEST(TargetSynthesisPassContract, FactoriesAreIndependentlyConstructible) {
       mlir::arith::ArithDialect::getDialectNamespace()));
 }
 
+TEST_F(TargetSynthesisTest, HadamardAndVariablePhasePreserveFullUnitary) {
+  constexpr double theta = 1e20;
+  for (const auto* phaseGate : {"rz", "p"}) {
+    SCOPED_TRACE(phaseGate);
+    const auto target = valid(
+        Target::create(1, Connectivity::allToAll(),
+                       NativeOperations::fromOperations({
+                           valid(OperationCapability::create("h", 1, 0)),
+                           valid(OperationCapability::create(phaseGate, 1, 1)),
+                           valid(OperationCapability::create("gphase", 0, 1)),
+                       })));
+    auto expected = build([theta](QCOProgramBuilder& builder) {
+      builder.sink(builder.u(theta, .42, -.31, builder.staticQubit(0)));
+      return llvm::SmallVector<Value>{};
+    });
+    for (const bool runtime : {false, true}) {
+      SCOPED_TRACE(runtime);
+      OwningOpRef<ModuleOp> actual = expected->clone();
+      auto function = mainFunction(*actual);
+      if (runtime) {
+        ASSERT_TRUE(mlir::succeeded(function.insertArgument(
+            0, mlir::Float64Type::get(context.get()), {}, function.getLoc())));
+        auto gate = *function.getOps<UOp>().begin();
+        gate.getThetaMutable().assign(function.getArgument(0));
+      }
+      ASSERT_TRUE(mlir::succeeded(runTargetPass(
+          *actual, target, mlir::qco::createTargetNativeSynthesis())));
+      ASSERT_TRUE(mlir::succeeded(
+          runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+      EXPECT_EQ(countOps<HOp>(*actual), 2U);
+      EXPECT_EQ(countOps<RZOp>(*actual) + countOps<POp>(*actual), 3U);
+      if (runtime) {
+        mlir::OpBuilder builder(context.get());
+        builder.setInsertionPointToStart(&function.getBody().front());
+        auto constant = mlir::arith::ConstantOp::create(
+            builder, function.getLoc(), builder.getF64FloatAttr(theta));
+        function.getArgument(0).replaceAllUsesWith(constant.getResult());
+        ASSERT_TRUE(
+            mlir::succeeded(runPass(*actual, mlir::createCanonicalizerPass())));
+      }
+      expectEquivalent(expected, actual);
+    }
+  }
+}
+
 TEST_F(TargetSynthesisTest, TargetPassesRequireTypedEnvironment) {
   const auto buildClassical = [&] {
     return build([](QCOProgramBuilder&) { return llvm::SmallVector<Value>{}; });
