@@ -19,8 +19,6 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from qiskit import qpy
-from qiskit.quantum_info import Statevector
 
 from mqt.core.mlir import CompilerTarget, OutputFormat, QCProgram, compile_program
 
@@ -57,17 +55,6 @@ def test_native_command(monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
         run.assert_called_once_with(arguments, check=False)
     else:
         execute.assert_called_once_with(executable, arguments)
-
-
-def test_qpy_export(tmp_path: Path) -> None:
-    """Run the native compiler and independently decode QPY written to standard output."""
-    source = tmp_path / "input.qasm"
-    source.write_text("OPENQASM 3; qubit q; x q;")
-    result = run_command(["compile", str(source), "--emit=qpy", "--qdmi-list-devices=false"])
-    assert result.returncode == 0
-    assert qpy.get_qpy_version(BytesIO(result.stdout)) == 17
-    circuit = qpy.load(BytesIO(result.stdout))[0]
-    assert Statevector.from_instruction(circuit).probabilities_dict() == {"1": 1.0}
 
 
 @pytest.mark.parametrize("failure", ["compiler", "serializer"])
@@ -119,24 +106,28 @@ def test_decomposition_threshold(tmp_path: Path) -> None:
     assert QCProgram.from_mlir_str(result.stdout.decode()).inspect().gate_counts == {"ccx": 1, "x": 2}
 
 
-def test_qpy_custom_pipeline(tmp_path: Path) -> None:
-    """Run an explicitly requested pipeline through its CLI alias."""
+def test_qpy_export(tmp_path: Path) -> None:
+    """Decode QPY from stdout after a custom pipeline removes the global phase."""
+    from qiskit import qpy
+    from qiskit.quantum_info import Statevector
+
     source = tmp_path / "input.qasm"
     source.write_text(
         'OPENQASM 3; include "stdgates.inc"; input float unused; qubit[8] q; '
         "if (false) { rx(unused) q[7]; } gphase(0.37); x q[2];"
     )
-    output = tmp_path / "output.qpy"
-    error = run_command([
+    result = run_command([
         "compile",
         str(source),
-        "-o",
-        str(output),
-        "--passes=builtin.module(drop-global-phases)",
+        "--emit=qpy",
+        "--qdmi-list-devices=false",
+        "--passes=builtin.module(normalize-global-phases{drop-entry-phase=true})",
         "--mlir-print-ir-after-all",
     ])
-    assert error.returncode == 0
-    assert Statevector(qpy.load(BytesIO(output.read_bytes()))[0]).data == pytest.approx([0, 1], abs=1e-14)
+    assert result.returncode == 0
+    assert qpy.get_qpy_version(BytesIO(result.stdout)) == 17
+    circuit = qpy.load(BytesIO(result.stdout))[0]
+    assert Statevector.from_instruction(circuit).data == pytest.approx([0, 1], abs=1e-14)
 
 
 @pytest.mark.parametrize(
@@ -145,6 +136,9 @@ def test_qpy_custom_pipeline(tmp_path: Path) -> None:
 )
 def test_qpy_target_export(tmp_path: Path, gate_name: str, input_format: str, payload_format: str) -> None:
     """Retain native gate names, sparse device addresses, and logical layout."""
+    from qiskit import qpy
+    from qiskit.quantum_info import Statevector
+
     target = CompilerTarget(
         "sparse device",
         [CompilerTarget.Site(2), CompilerTarget.Site(5)],
@@ -198,7 +192,7 @@ def test_qpy_target_export(tmp_path: Path, gate_name: str, input_format: str, pa
 @pytest.mark.parametrize("arguments", [["--help"], ["-o", "output.qasm"], ["-o", "output.qpy"]])
 def test_compile_dispatch(monkeypatch: pytest.MonkeyPatch, arguments: list[str]) -> None:
     """Every compiler output uses the same in-process command."""
-    from mqt.core import mlir  # ruff: ignore[import-outside-top-level] - Patch the private command entry.
+    from mqt.core import mlir
 
     compiler = Mock(return_value=7)
     monkeypatch.setattr(mlir, "_run_compiler", compiler)

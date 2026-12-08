@@ -28,6 +28,8 @@ class QDMISessionParameters(TypedDict, total=False):
     auth_url: str | None
     username: str | None
     password: str | None
+    project_id: str | None
+    request_timeout_ms: int | None
     device_config: str | None
     device_config_file: str | os.PathLike[str] | None
     custom1: str | None
@@ -38,7 +40,7 @@ class QDMISessionParameters(TypedDict, total=False):
 
 
 class QDMIJobParameters(TypedDict, total=False):
-    """Custom keyword arguments accepted when submitting a QDMI job."""
+    """Provider-specific keyword arguments accepted when submitting a QDMI job."""
 
     custom1: str | bool | float | bytes | None
     custom2: str | bool | float | bytes | None

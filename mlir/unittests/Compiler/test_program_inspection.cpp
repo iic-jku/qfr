@@ -14,6 +14,7 @@
 #include "gtest/gtest.h"
 
 #include "mlir/IR/Verifier.h"
+#include "mlir/Parser/Parser.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/TypeID.h"
@@ -257,14 +258,16 @@ TEST(ProgramInspection, InspectSortedDistinctStaticSites) {
 TEST(ProgramInspection, UnknownAndEmptyWidthsDiffer) {
   auto empty = mlir::QCProgram::fromMLIRString(
       "module { func.func @main() attributes {mqt.entry_point} { return } }");
-  auto library = mlir::QCProgram::fromMLIRString(R"(
+  auto context = mlir::createCompilerContext();
+  auto library = mlir::parseSourceString<mlir::ModuleOp>(R"(
     module {
       func.func @helper(%q: !qc.qubit) {
         qc.h %q : !qc.qubit
         return
       }
     }
-  )");
+  )",
+                                                         context.get());
   auto dynamic = mlir::QCProgram::fromMLIRString(R"(
     module {
       func.func @main(%n: index) attributes {mqt.entry_point} {
@@ -275,14 +278,15 @@ TEST(ProgramInspection, UnknownAndEmptyWidthsDiffer) {
     }
   )");
   ASSERT_TRUE(static_cast<bool>(empty)) << llvm::toString(empty.takeError());
-  ASSERT_TRUE(static_cast<bool>(library))
-      << llvm::toString(library.takeError());
+  ASSERT_TRUE(library);
   ASSERT_TRUE(static_cast<bool>(dynamic))
       << llvm::toString(dynamic.takeError());
   EXPECT_EQ(empty->inspect().numQubits, 0);
   EXPECT_TRUE(empty->gateCounts().empty());
-  EXPECT_FALSE(library->inspect().numQubits);
-  expectCounts(*library, 0, 0, {});
+  const mlir::QuantumProgramAnalysis libraryAnalysis(*library);
+  EXPECT_FALSE(libraryAnalysis.info().numQubits);
+  EXPECT_EQ(libraryAnalysis.info().numGates, 0);
+  EXPECT_TRUE(libraryAnalysis.info().gateCounts.empty());
   EXPECT_FALSE(dynamic->inspect().numQubits);
   auto qco = std::move(*dynamic).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
@@ -361,7 +365,7 @@ TEST(ProgramInspection, InspectionIncludesHelpersButNotNestedModules) {
   auto qc = mlir::QCProgram::fromMLIRString(R"(
     module {
       func.func @main() attributes {mqt.entry_point} { return }
-      func.func @helper(%condition: i1) {
+      func.func private @helper(%condition: i1) {
         %q = qc.static 5 : !qc.qubit
         scf.if %condition { qc.h %q : !qc.qubit }
         return

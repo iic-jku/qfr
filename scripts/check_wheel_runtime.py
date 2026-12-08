@@ -57,6 +57,7 @@ def main() -> None:
             env={
                 **os.environ,
                 "MQT_CORE_QDMI_CONFIG_FILE": str(config),
+                "MQT_CORE_QDMI_MANIFEST_DIRS": "",
                 "MQT_CORE_QDMI_CONFIG_JSON": config.read_text(encoding="utf-8"),
             },
         )

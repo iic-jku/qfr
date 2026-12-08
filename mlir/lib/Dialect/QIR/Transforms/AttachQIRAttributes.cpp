@@ -122,9 +122,15 @@ protected:
       return;
     }
 
+    const bool adaptive = profile == QIRProfile::Adaptive;
+    if (!adaptive && failed(verifyBaseInstructions(main))) {
+      signalPassFailure();
+      return;
+    }
+
     HelperCalls helpers(getOperation());
     Metadata metadata;
-    if (useAdaptive) {
+    if (adaptive) {
       collectAdaptiveFeatures(main, helpers, metadata);
     }
     if (failed(collectResourceCapacities(getOperation(), helpers, metadata))) {
@@ -142,14 +148,14 @@ private:
   LogicalResult setMetadata(LLVM::LLVMFuncOp& main, const Metadata& metadata,
                             IRRewriter& rewriter) {
     auto m = getOperation();
-    unsigned minorVersion = metadata.useArrays || metadata.useDynamicQubit ||
+    uint32_t minorVersion = metadata.useArrays || metadata.useDynamicQubit ||
                                     metadata.useDynamicResult
                                 ? 1
                                 : 0;
     if (auto target =
             m->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name)) {
       const auto format = target.getPayloadSpecification().getFormat();
-      if (format.getId().getValue() == "qir") {
+      if (format.getId().getValue() == mqt::QIR_FORMAT_ID) {
         const auto accepted =
             mqt::PayloadVersionRange::parse(format.getVersion().getValue());
         const auto selected =
@@ -200,7 +206,8 @@ private:
             {::qir::OUTPUT_LABELING_SCHEMA_ATTR, ::qir::LABELED_SCHEMA}),
         rewriter.getStrArrayAttr({
             ::qir::QIR_PROFILES_ATTR,
-            useAdaptive ? ::qir::ADAPTIVE_PROFILE : ::qir::BASE_PROFILE,
+            profile == QIRProfile::Adaptive ? ::qir::ADAPTIVE_PROFILE
+                                            : ::qir::BASE_PROFILE,
         }),
         rewriter.getStrArrayAttr(
             {"required_num_qubits", std::to_string(metadata.numQubits)}),
@@ -223,7 +230,7 @@ private:
                        "dynamic_result_management", metadata.useDynamicResult),
     });
 
-    if (useAdaptive) {
+    if (profile == QIRProfile::Adaptive) {
       flags.emplace_back(
           createI32Flag(LLVM::ModFlagBehavior::Error, "backwards_branching",
                         static_cast<int32_t>(metadata.backwardsBranching)));

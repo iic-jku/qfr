@@ -11,12 +11,14 @@ build-backend = "scikit_build_core.build"
 requires = [
   "nanobind~=3.1.0",
   "scikit-build-core>=1.1",
-  "vcs-versioning>=2.3",
 ]
 
 
 [project]
 name = "mqt-core"
+version = "4.3.0.dev0"
+import-names = [ "mqt.core" ]
+import-namespaces = [ "mqt" ]
 description = "The Backbone of the Munich Quantum Toolkit"
 readme = "README.md"
 keywords = [
@@ -57,9 +59,10 @@ classifiers = [
   "Topic :: Software Development :: Compilers",
   "Typing :: Typed",
 ]
-dynamic = [ "import-names", "import-namespaces", "version" ]
 dependencies = [
   "nanobind-backend>=1",
+  "typing-extensions>=4.7; python_version<'3.15'",
+  "typing-extensions>=4.14; python_version>='3.15'",
 ]
 
 [[project.authors]]
@@ -102,10 +105,25 @@ catalyst = [
   platform_machine=='aarch64')) or (sys_platform=='darwin' and platform_machine=='arm64'))\
   """,
 ]
+cudaq = [
+  """\
+  cudaq>=0.17,<1; python_version<'3.15' and ((sys_platform=='linux' and (platform_machine=='x86_64' or \
+  platform_machine=='aarch64')) or (sys_platform=='darwin' and platform_machine=='arm64'))\
+  """,
+]
 pennylane = [
+  "numpy>=2",
+  "numpy>=2.1; python_version>='3.13'",
+  "numpy>=2.3.2; python_version>='3.14'",
+  "numpy>=2.5.2; python_version>='3.15'",
+  "packaging>=23.2",
   "pennylane>=0.45.1,<1",
 ]
 qiskit = [
+  "numpy>=2",
+  "numpy>=2.1; python_version>='3.13'",
+  "numpy>=2.3.2; python_version>='3.14'",
+  "numpy>=2.5.2; python_version>='3.15'",
   "qiskit>=2.5,<3",
 ]
 
@@ -128,7 +146,8 @@ mqt-core = "mqt.core.__main__:main"
 dev = [
   { include-group = "build" },
   { include-group = "test" },
-  "nox>=2025.11.12",
+  "mqt-nox~=1.0.2",
+  "nox>=2026.10.20",
 ]
 test = [
   { include-group = "test-base" },
@@ -155,23 +174,24 @@ build = [
   "cmake>=4.4.1",
   "nanobind~=3.1.0",
   "scikit-build-core>=1.1",
-  "vcs-versioning>=2.3",
 ]
 catalyst = [ "mqt-core[catalyst]" ]
 cpp-lint = [
-  "cpp-linter==1.15.1",
+  "cpp-linter==1.16.1",
   "nanobind~=3.1.0",
 ]
 test-base = [
+  "coverage>=7.10.6",
+  "networkx>=2.6.2",
   "numpy>=2.1; python_version>='3.13'",
   "numpy>=2.3.2; python_version>='3.14'",
   "numpy>=2.5.2; python_version>='3.15'",
+  "packaging>=23.2",
   "pennylane>=0.45.1,<1",
   "pygraphviz>=2.0.2",
   "pytest>=9.0.1",
   "pytest-console-scripts>=1.4.1",
   "pytest-cov>=7.1",
-  "pytest-sugar>=1.1.1",
   "pytest-xdist>=3.8",
   "qiskit>=2.5,<3",
 ]
@@ -206,7 +226,7 @@ version = ">=1.10"
 
 [tool.scikit-build.sdist]
 
-include = [ "python/mqt/core/_version.py" ]
+include = [ "mlir/lib/**" ]
 exclude = [
   "**/.github",
   "**/doc",
@@ -216,6 +236,8 @@ exclude = [
   "**/plots",
   "**/test",
   "**/tests",
+  "/CMakeUserPresets.json",
+  "/vendor/cudaq/stubs",
 ]
 
 [tool.scikit-build.wheel]
@@ -242,12 +264,19 @@ if.python-version = ">=3.15"
 if.abi-flags = "t"
 wheel.py-api = "cp315t"
 
+# Build with clang-cl like the released wheels whenever a Visual Studio
+# developer environment is active; CMake needs it to find the compiler.
+[[tool.scikit-build.overrides]]
+if.platform-system = "win32"
+if.env.VSINSTALLDIR = true
+cmake.args = [ "--preset=windows-clang" ]
+
 
 [tool.uv]
 required-version = ">=0.13.4"
 cache-keys = [
   { file = "pyproject.toml" },
-  { git = { commit = true, tags = true } },
+  { git = { commit = true } },
   { file = "CMakeLists.txt" },
   { file = "cmake/**/*" },
   { file = "bindings/**/*" },
@@ -277,7 +306,8 @@ archs = "auto64"
 build-frontend = "uv"
 config-settings = { "cmake.define.ENABLE_IPO" = "ON" }
 environment = { DEPLOY = "ON" }
-test-command = "pytest test/python --maxprocesses=2 --dist=worksteal"
+before-all = 'cmake -E rm -rf "{package}/build/cibuildwheel-stamps"'
+test-command = "pytest test/python --maxprocesses=4"
 test-groups = [ "test" ]
 test-sources = [
   "bindings/mlir/Target/Qiskit/SupportedVersions.inc",
@@ -294,16 +324,20 @@ repair-wheel-command = "delvewheel repair -w {dest_dir} {wheel} --namespace-pkg 
 
 [[tool.cibuildwheel.overrides]]
 select = "*-manylinux_*"
-config-settings = { "cmake.define.CMAKE_LINKER_TYPE" = "LLD" }
+build-frontend = { name = "uv", args = [ "--no-build-isolation-package", "mqt-core" ] }
+config-settings = { "cmake.define.MQT_CORE_USE_SDK_MOLD" = "ON" }
 environment = { CC = "clang", CXX = "clang++", PATH = "/opt/clang/bin:$PATH:/root/.local/bin" }
-before-all = """
-manylinux-install-clang -v 22.1.8.1
-uv tool install "sccache>=0.10.0"
-"""
+before-all = [
+  "manylinux-install-clang -v 23.1.7.0 -c 6b24acdb2ce67fc4fc6aa18d1533c6c6398572bb5f3df6aaee9e894252396cd2",
+  "uv tool install ninja",
+  "uv tool install 'sccache>=0.10.0'",
+]
+before-build = 'uv pip install --project "{package}" --group build'
 before-test = "uvx sccache --show-stats"
 # QIR-Runner's Linux wheels require a newer glibc than the manylinux_2_28
 # containers used to build and test MQT Core's broadly compatible wheels.
 test-groups = [ "test-base" ]
+inherit.before-all = "append"
 inherit.config-settings = "append"
 inherit.environment = "append"
 
@@ -341,16 +375,11 @@ preview = true
 docstring-code-format = true
 
 [tool.ruff.lint.per-file-ignores]
-"test/python/**" = [ "INP001", "T20", "TID252" ]
+# Import SDKs where tests use them to keep pytest collection cheap.
+"test/python/**" = [ "INP001", "PLC0415", "T20", "TID252" ]
 "docs/**" = [ "INP001", "T20" ]
 "noxfile.py" = [ "PLC0415", "T20", "TID251" ]
-"mlir/unittests/**/*.py" = [ "INP001", "T201" ]
 "*.pyi" = [ "D301", "D418", "E501", "PYI011", "PYI021" ]
-"*.ipynb" = [
-  "D",    # pydocstyle
-  "E402", # Allow imports to appear anywhere in Jupyter notebooks
-  "I002", # Allow missing `from __future__ import annotations` import
-]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -384,7 +413,6 @@ PC170 = "We do not use rST files anymore"
 
 
 [tool.check-sdist]
-sdist-only = [ "python/mqt/core/_version.py" ]
 git-only = [
   "docs/*",
   "test/*",
@@ -419,7 +447,6 @@ MemCpyOptPass = "MemCpyOptPass"
 
 [tool.typos.default.extend-words]
 wille = "wille"
-anc = "anc"
 braket = "braket"
 mch = "mch"
 ket = "ket"
@@ -431,12 +458,18 @@ olt = "olt"
 [tool.ty.src]
 exclude = [
   "docs/**",
-  "mlir/**",
 ]
 
-[tool.ty.terminal]
-# Error if ty emits any warning-level diagnostics.
-error-on-warning = true
+[tool.ty.environment]
+# MQT Core's stubs describe the CUDA-Q endpoint on platforms without CUDA-Q wheels.
+extra-paths = [ "vendor/cudaq/stubs" ]
+
+[tool.ty.rules]
+all = "error"
+
+[tool.ty.analysis]
+strict-equality-semantics = true
+strict-generic-narrowing = true
 
 
 [tool.pytest]
@@ -464,8 +497,6 @@ strict = true
 testpaths = [ "test/python" ]
 
 
-[tool.coverage]
-
 [tool.coverage.run]
 source = [ "mqt.core" ]
 parallel = true
@@ -475,19 +506,14 @@ disable_warnings = [
 core = "sysmon"
 
 [tool.coverage.report]
+precision = 1
 exclude_also = [
   "@overload",                 # Overloads are only for static typing
   '\.\.\.',
   "def __dir__()",             # Ignore __dir__ method that exists mainly for better IDE support
   "if TYPE_CHECKING:",
   "raise AssertionError",
-  "raise NotImplementedError"
+  "raise NotImplementedError",
 ]
-
-
-[[tool.dynamic-metadata]]
-provider = "vcs_versioning"
-
-
-[tool.vcs-versioning]
-write_to = "python/mqt/core/_version.py"
+skip_empty = true
+show_missing = true

@@ -99,8 +99,7 @@ private:
   Status status_ = Status::ALLOCATED;
   /// Session capacity; fixed before initialization.
   uint16_t qubitsNum_;
-  /// Site and operation handles fixed during initialization.
-  std::vector<uintptr_t> sites_;
+  /// Operation handles available at the configured width.
   std::vector<const void*> operations_;
   /// The device jobs associated with this session.
   llvm::iplist<MQT_DDSIM_QDMI_Device_Job_impl_d> jobs_;
@@ -168,7 +167,7 @@ private:
 
   QDMI_Program_Format format_ = QDMI_PROGRAM_FORMAT_MAX;
   size_t numShots_ = 1024;
-  std::optional<int> seed_;
+  std::optional<uint32_t> seed_;
   bool captureQIROutput_ = false;
   /// Maximum shot workers per program; zero selects automatic allocation.
   size_t maxWorkers_ = 0;

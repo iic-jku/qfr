@@ -31,14 +31,8 @@ enum class GateAvailability : uint8_t {
 struct GateCatalogEntry {
   GateCatalogEntry(llvm::StringRef name, qc::StandardGate gate,
                    size_t controlCount, GateAvailability availability,
-                   bool variadicControls = false, bool inverse = false) noexcept
-      : name(name), gate(gate),
-        parameterCount(qc::getStandardGateDescriptor(gate).parameterCount),
-        controlCount(controlCount +
-                     qc::getStandardGateDescriptor(gate).controlCount),
-        targetCount(qc::getStandardGateDescriptor(gate).targetCount),
-        availability(availability), variadicControls(variadicControls),
-        inverse(inverse) {}
+                   bool variadicControls = false,
+                   bool inverse = false) noexcept;
 
   llvm::StringRef name;
   qc::StandardGate gate;

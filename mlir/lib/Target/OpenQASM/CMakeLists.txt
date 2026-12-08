@@ -48,6 +48,7 @@ add_mlir_library(
   MLIRLLVMIRTransforms
   MLIRTransforms
   MLIRAffineToStandard
+  MLIRAffineTransforms
   MLIRArithDialect
   MLIRArithValueBoundsOpInterfaceImpl
   MLIRCBitDialect
@@ -68,7 +69,9 @@ add_mlir_library(
   MLIRQCDialect
   MLIRQCProgramBuilder
   MLIRValueBoundsOpInterface
-  MLIRQCTranslationSupport)
+  MLIRQCTranslationSupport
+  DEPENDS
+  MLIROpenQASMTransformsIncGen)
 
 mqt_mlir_target_use_project_options(MLIRQCOpenQASMTranslation)
 
@@ -78,4 +81,7 @@ target_sources(
   FILE_SET HEADERS
     BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
     FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/OpenQASM/TranslateOpenQASMToQC.h
-          ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/OpenQASM/TranslateQCToOpenQASM.h)
+          ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/OpenQASM/TranslateQCToOpenQASM.h
+  FILE_SET HEADERS
+    BASE_DIRS ${MQT_MLIR_BUILD_INCLUDE_DIR}
+    FILES ${MQT_MLIR_BUILD_INCLUDE_DIR}/mqt/Target/OpenQASM/Passes.h.inc)

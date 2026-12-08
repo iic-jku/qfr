@@ -14,14 +14,14 @@
 #include "mqt/Conversion/JeffToQCO/JeffToQCO.h"
 #include "mqt/Conversion/QCOToJeff/QCOToJeff.h"
 #include "mqt/Conversion/QCOToQC/QCOToQC.h"
-#include "mqt/Conversion/QCToQIR/QIRAdaptive/QCToQIRAdaptive.h"
-#include "mqt/Conversion/QCToQIR/QIRBase/QCToQIRBase.h"
-#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Conversion/QCToQCO/QCToQCO.h"
+#include "mqt/Conversion/QCToQIR/QCToQIR.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QTensor/Transforms/Passes.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/IQM/Export.h"
 #include "mqt/Target/OpenQASM/TranslateQCToOpenQASM.h"
@@ -30,11 +30,10 @@
 #include "ActionTrace.h"
 #include "Diagnostics.h"
 #include "Export.h"
+#include "ProgramAccess.h"
 #include "ResonatorRouting.h"
 #include "TerminalReadout.h"
 
-#include "capnp/common.h"
-#include "jeff/Translation/Deserialize.hpp"
 #include "jeff/Translation/Serialize.hpp"
 #include "kj/array.h"
 
@@ -61,7 +60,6 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
-#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -78,14 +76,33 @@ namespace mlir {
     ModuleOp mod, llvm::function_ref<void(OpPassManager&)> populatePasses,
     StringRef failureMessage, const CompilationOptions& options = {},
     bool preservesLayout = false) {
-  if (failed(qco::verifyLinearity(mod))) {
-    return failure();
-  }
   if (failed(runWithPassManager(mod, populatePasses, failureMessage, options,
                                 preservesLayout))) {
     return failure();
   }
   return qco::verifyLinearity(mod);
+}
+
+/// Lower quantum modifiers and convert QC to QIR.
+static void populateQCToQIRPipeline(OpPassManager& pm, QIRProfile profile) {
+  pm.addPass(mqt::createUnrollModifiers());
+  pm.addPass(mqt::createLowerQuantumModifiers());
+  if (profile == QIRProfile::Adaptive) {
+    pm.addPass(mqt::createPromoteClassicalMemory());
+  }
+  pm.addPass(createQCToQIR(QCToQIROptions{.profile = profile}));
+}
+
+/// Convert QCO to QC and expand virtual resonator couplings.
+static void populateQCOToQCPipeline(OpPassManager& pm) {
+  pm.addPass(createQCOToQC());
+  pm.addPass(createLowerResonatorCZPass());
+}
+
+/// Expand unitary calls in modifiers and convert QCO to `jeff`.
+static void populateQCOToJeffPipeline(OpPassManager& pm) {
+  pm.addPass(mqt::createUnrollModifiers());
+  pm.addPass(createQCOToJeff());
 }
 
 //===----------------------------------------------------------------------===//
@@ -101,23 +118,18 @@ LogicalResult QCProgram::normalizeGlobalPhases() {
   return mqt::normalizeGlobalPhases(mod());
 }
 
-FailureOr<OpenQASMProgram>
-QCProgram::intoOpenQASM3(const TargetEnvironment* environment) && {
-  auto storage = std::move(*this).releaseStorage();
-  if (failed(runWithPassManager(
-          *storage.mod,
-          [](OpPassManager& pm) {
-            pm.addPass(mqt::createSimplifyClassicalControl());
-            pm.addPass(mqt::createPromoteClassicalMemory());
-          },
-          "failed to prepare QC for OpenQASM export"))) {
+/// Export native QC as the program type of the selected output format.
+template <typename T>
+static FailureOr<T> exportAs(QCProgram qc, ProgramFormat output) {
+  auto exported = exportQCProgram(std::move(qc), output);
+  if (failed(exported)) {
     return failure();
   }
-  auto source = qc::translateQCToOpenQASM3(std::move(storage.mod), environment);
-  if (failed(source)) {
-    return failure();
-  }
-  return OpenQASMProgram(std::move(*source));
+  return std::move(std::get<T>(*exported));
+}
+
+FailureOr<OpenQASMProgram> QCProgram::intoOpenQASM3() && {
+  return exportAs<OpenQASMProgram>(std::move(*this), ProgramFormat::OpenQASM3);
 }
 
 static FailureOr<IQMJSONProgram> exportIQMJSON(QIRProgram& qir,
@@ -137,44 +149,23 @@ static FailureOr<IQMJSONProgram> exportIQMJSON(QIRProgram& qir,
 
 FailureOr<IQMJSONProgram>
 QCProgram::intoIQMJSON(const CompilerTarget& target) && {
-  const TargetEnvironment environment(
-      target, llvm::cantFail(PayloadSpecification::forProgramFormat(
-                  ProgramFormat::IQMJSON)));
-  auto exported =
-      exportQCProgram(std::move(*this), ProgramFormat::IQMJSON, &environment);
-  if (failed(exported)) {
-    return failure();
-  }
-  return std::move(std::get<IQMJSONProgram>(*exported));
+  attachTargetEnvironment(
+      mod(), TargetEnvironment(
+                 target, llvm::cantFail(PayloadSpecification::forProgramFormat(
+                             ProgramFormat::IQMJSON))));
+  return exportAs<IQMJSONProgram>(std::move(*this), ProgramFormat::IQMJSON);
 }
 
-FailureOr<OpenQASMProgram>
-QCProgram::intoOpenQASM2(const TargetEnvironment* environment) && {
-  auto storage = std::move(*this).releaseStorage();
-  auto source = qc::translateQCToOpenQASM2(std::move(storage.mod), environment);
-  if (failed(source)) {
-    return failure();
-  }
-  return OpenQASMProgram(std::move(*source));
+FailureOr<OpenQASMProgram> QCProgram::intoOpenQASM2() && {
+  return exportAs<OpenQASMProgram>(std::move(*this), ProgramFormat::OpenQASM2);
 }
 
-FailureOr<QIRProgram>
-QCProgram::intoQIR(QIRProfile profile,
-                   const TargetEnvironment* environment) && {
+FailureOr<QIRProgram> QCProgram::intoQIR(QIRProfile profile) && {
   auto storage = std::move(*this).releaseStorage();
-  auto moduleOp = *storage.mod;
   if (failed(runWithPassManager(
-          moduleOp,
-          [profile, environment](OpPassManager& pm) {
-            pm.addPass(mqt::createLowerQuantumModifiers());
-            if (profile == QIRProfile::Adaptive) {
-              pm.addPass(mqt::createPromoteClassicalMemory());
-              pm.addPass(environment ? createQCToQIRAdaptive(*environment)
-                                     : createQCToQIRAdaptive());
-            } else {
-              pm.addPass(environment ? createQCToQIRBase(*environment)
-                                     : createQCToQIRBase());
-            }
+          *storage.mod,
+          [profile](OpPassManager& pm) {
+            populateQCToQIRPipeline(pm, profile);
           },
           "failed to convert QC to QIR"))) {
     return failure();
@@ -193,8 +184,7 @@ LogicalResult QCOProgram::cleanup() {
 }
 
 LogicalResult QCOProgram::normalizeGlobalPhases() {
-  if (failed(qco::verifyLinearity(mod())) ||
-      failed(mqt::normalizeGlobalPhases(mod()))) {
+  if (failed(mqt::normalizeGlobalPhases(mod()))) {
     return failure();
   }
   return qco::verifyLinearity(mod());
@@ -205,8 +195,7 @@ LogicalResult QCOProgram::runPassPipeline(std::string_view pipeline,
                                           const TargetEnvironment* environment,
                                           bool preservesLayout) {
   registerTargetCompilationPasses();
-  if (failed(qco::verifyLinearity(mod())) ||
-      failed(::runPassPipeline(mod(), pipeline, options, environment,
+  if (failed(::runPassPipeline(mod(), pipeline, options, environment,
                                preservesLayout))) {
     return failure();
   }
@@ -266,6 +255,8 @@ LogicalResult QCOProgram::decomposeMultiControlled(uint64_t minQubits) {
   return runQCOTransformPasses(
       mod(),
       [minQubits](OpPassManager& pm) {
+        // Keep unused qubits available as ancillas.
+        populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
         populateDecomposeMultiControlledPipeline(pm, minQubits);
       },
       "failed to decompose multi-controlled gates");
@@ -273,26 +264,14 @@ LogicalResult QCOProgram::decomposeMultiControlled(uint64_t minQubits) {
 
 LogicalResult QCOProgram::compileForTarget(const TargetEnvironment& environment,
                                            const CompilationOptions& options) {
-  if (!environment.target().hasDeviceConstraints()) {
-    return synthesizeForTarget(environment, options);
-  }
-  auto compilationEnvironment =
-      createTargetCompilationEnvironment(mod(), environment);
-  if (!compilationEnvironment) {
-    return mod().emitError()
-           << llvm::toString(compilationEnvironment.takeError());
-  }
-  if (failed(runQCOTransformPasses(
-          mod(),
-          [&](OpPassManager& pm) {
-            populateTargetCompilationPipeline(pm, *compilationEnvironment,
-                                              options.mapping);
-          },
-          "failed to compile the QCO program for the target", options, true))) {
-    return failure();
-  }
   attachTargetEnvironment(mod(), environment);
-  return success();
+  return runQCOTransformPasses(
+      mod(),
+      [&](OpPassManager& pm) {
+        pm.addPass(createCompileForTargetPass(options.mapping));
+      },
+      "failed to compile the QCO program for the target", options,
+      /*preservesLayout=*/true);
 }
 
 LogicalResult
@@ -308,15 +287,9 @@ QCOProgram::synthesizeForTarget(const TargetEnvironment& environment,
 
 FailureOr<QCProgram> QCOProgram::intoQC() && {
   auto storage = std::move(*this).releaseStorage();
-  auto moduleOp = *storage.mod;
-  if (failed(qco::verifyLinearity(moduleOp)) ||
-      failed(runWithPassManager(
-          moduleOp,
-          [](OpPassManager& pm) {
-            pm.addPass(createQCOToQC());
-            pm.addPass(createLowerResonatorCZPass());
-          },
-          "failed to convert QCO to QC", {}, true))) {
+  if (failed(runWithPassManager(*storage.mod, populateQCOToQCPipeline,
+                                "failed to convert QCO to QC", {},
+                                /*preservesLayout=*/true))) {
     return failure();
   }
   return QCProgram(std::move(storage));
@@ -324,15 +297,9 @@ FailureOr<QCProgram> QCOProgram::intoQC() && {
 
 FailureOr<JeffProgram> QCOProgram::intoJeff() && {
   auto storage = std::move(*this).releaseStorage();
-  auto moduleOp = *storage.mod;
-  if (failed(qco::verifyLinearity(moduleOp)) ||
-      failed(runWithPassManager(
-          moduleOp,
-          [](OpPassManager& pm) {
-            pm.addPass(mqt::createUnrollModifiers());
-            pm.addPass(createQCOToJeff());
-          },
-          "failed to convert QCO to jeff"))) {
+  if (failed(runWithPassManager(*storage.mod, populateQCOToJeffPipeline,
+                                "failed to convert QCO to jeff", {},
+                                /*preservesLayout=*/true))) {
     return failure();
   }
   return JeffProgram(std::move(storage));
@@ -341,49 +308,6 @@ FailureOr<JeffProgram> QCOProgram::intoJeff() && {
 //===----------------------------------------------------------------------===//
 // JeffProgram
 //===----------------------------------------------------------------------===//
-
-Expected<JeffProgram> JeffProgram::fromMessage(::jeff::Module::Reader module) {
-  auto context = createCompilerContext();
-  CompilerDiagnostics diagnostics(context.get());
-  auto mod = deserialize(context.get(), module);
-  if (!mod) {
-    return diagnostics.takeError();
-  }
-  return JeffProgram({.context = context, .mod = std::move(mod)});
-}
-
-Expected<JeffProgram> JeffProgram::fromBytes(std::span<const std::byte> bytes) {
-  if (bytes.size() % sizeof(capnp::word) != 0U) {
-    return createStringError(
-        llvm::inconvertibleErrorCode(),
-        "jeff data size must be a multiple of the Cap'n Proto word size");
-  }
-
-  auto words = kj::heapArray<capnp::word>(bytes.size() / sizeof(capnp::word));
-  std::memcpy(words.begin(), bytes.data(), bytes.size());
-
-  auto context = createCompilerContext();
-  CompilerDiagnostics diagnostics(context.get());
-  auto mod = deserialize(context.get(), words.asPtr());
-  if (!mod) {
-    emitError(UnknownLoc::get(context.get()),
-              "failed to deserialize jeff bytes");
-    return diagnostics.takeError();
-  }
-  return JeffProgram({.context = context, .mod = std::move(mod)});
-}
-
-Expected<JeffProgram> JeffProgram::fromFile(const std::filesystem::path& path) {
-  auto context = createCompilerContext();
-  CompilerDiagnostics diagnostics(context.get());
-  auto mod = deserializeFromFile(context.get(), path.string());
-  if (!mod) {
-    emitError(UnknownLoc::get(context.get()))
-        << "failed to deserialize jeff file '" << path.string() << "'";
-    return diagnostics.takeError();
-  }
-  return JeffProgram({.context = context, .mod = std::move(mod)});
-}
 
 JeffProgram JeffProgram::copy() const { return JeffProgram(cloneStorage()); }
 
@@ -438,9 +362,7 @@ QIRProgram QIRProgram::copy() const { return {cloneStorage(), profile_}; }
 LogicalResult QIRProgram::cleanup() {
   return runWithPassManager(
       mod(),
-      [this](OpPassManager& pm) {
-        populateQIRCleanupPipeline(pm, profile_ == QIRProfile::Adaptive);
-      },
+      [this](OpPassManager& pm) { populateQIRCleanupPipeline(pm, profile_); },
       "failed to run the QIR cleanup pipeline");
 }
 
@@ -481,176 +403,255 @@ LogicalResult QIRProgram::writeBitcode(const std::filesystem::path& path) && {
 // Pipeline
 //===----------------------------------------------------------------------===//
 
-FailureOr<CompilerProgram> exportQCProgram(QCProgram qc, ProgramFormat output,
-                                           const TargetEnvironment* environment,
-                                           const CompilationOptions& options) {
-  if (output == ProgramFormat::QC) {
-    // Keep verified independent gates ahead of readout before native frontends
-    // replace them with opaque calls. Preserve resources and routing metadata.
-    scheduleTerminalReadout(qc.module());
-    return CompilerProgram(std::move(qc));
-  }
-  if (output == ProgramFormat::OpenQASM3 ||
-      output == ProgramFormat::OpenQASM2) {
-    if (failed(runWithPassManager(qc.module(), populateQCExportPipeline,
-                                  "failed to clean up compiled QC", options))) {
-      return failure();
-    }
-    if (output == ProgramFormat::OpenQASM2 &&
-        failed(runWithPassManager(
-            qc.module(),
-            [&](OpPassManager& pm) {
-              const auto payload =
-                  llvm::cantFail(PayloadSpecification::forProgramFormat(
-                      ProgramFormat::OpenQASM2));
-              populateOpenQASM2PreparationPipeline(
-                  pm, payload.materialize(*qc.module().getContext()));
-            },
-            "failed to lower compiled QC for OpenQASM 2", options))) {
-      return failure();
-    }
-    auto source = output == ProgramFormat::OpenQASM2
-                      ? std::move(qc).intoOpenQASM2(environment)
-                      : std::move(qc).intoOpenQASM3(environment);
-    if (failed(source)) {
-      return failure();
-    }
-    return CompilerProgram(std::move(*source));
-  }
-  const auto profile = output == ProgramFormat::QIRAdaptive
-                           ? QIRProfile::Adaptive
-                           : QIRProfile::Base;
-  if (failed(runWithPassManager(
-          qc.module(),
-          [&](OpPassManager& pm) {
-            const auto payload =
-                llvm::cantFail(PayloadSpecification::forProgramFormat(
-                    profile == QIRProfile::Adaptive ? ProgramFormat::QIRAdaptive
-                                                    : ProgramFormat::QIRBase));
-            populateQIRPreparationPipeline(
-                pm, payload.materialize(*qc.module().getContext()));
-            if (output == ProgramFormat::IQMJSON) {
-              pm.addPass(mqt::createDropGlobalPhases());
-            }
-          },
-          "failed to prepare compiled QC for QIR", options))) {
-    return failure();
-  }
-  auto qir = std::move(qc).intoQIR(profile, environment);
-  if (failed(qir) || failed(qir->cleanup())) {
-    return failure();
-  }
-  if (output == ProgramFormat::IQMJSON) {
-    auto source = exportIQMJSON(*qir, environment->target());
-    if (failed(source)) {
-      return failure();
-    }
-    return CompilerProgram(std::move(*source));
-  }
-  return CompilerProgram(std::move(*qir));
+/// Return the QIR profile of a QIR-based output format.
+static QIRProfile qirProfile(ProgramFormat output) {
+  return output == ProgramFormat::QIRAdaptive ? QIRProfile::Adaptive
+                                              : QIRProfile::Base;
 }
 
+void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
+                                       const TargetEnvironment* environment,
+                                       MLIRContext& context) {
+  switch (output) {
+  case ProgramFormat::OpenQASM3:
+    pm.addPass(mqt::createPromoteClassicalMemory());
+    pm.addPass(qc::createPrepareOpenQASMExport());
+    break;
+  case ProgramFormat::OpenQASM2: {
+    // Constant call arguments can supply loop bounds. OpenQASM 2 has no loops
+    // or modifiers.
+    pm.addPass(qc::createPrepareOpenQASMExport({.openqasm2 = true}));
+    qco::UnrollLoopsForPayloadOptions options;
+    llvm::raw_string_ostream(options.payloadSpec)
+        << llvm::cantFail(PayloadSpecification::forProgramFormat(output))
+               .materialize(context);
+    pm.addPass(qco::createUnrollLoopsForPayload(options));
+    pm.addPass(mqt::createUnrollModifiers());
+    pm.addPass(mqt::createLowerQuantumModifiers());
+    break;
+  }
+  case ProgramFormat::QIRBase:
+  case ProgramFormat::QIRAdaptive:
+  case ProgramFormat::IQMJSON:
+    populateQIRPreparationPipeline(
+        pm, llvm::cantFail(PayloadSpecification::forProgramFormat(
+                               output == ProgramFormat::QIRAdaptive
+                                   ? ProgramFormat::QIRAdaptive
+                                   : ProgramFormat::QIRBase))
+                .materialize(context));
+    break;
+  default:
+    return;
+  }
+  if (output == ProgramFormat::OpenQASM2 || output == ProgramFormat::IQMJSON ||
+      (environment != nullptr && environment->dropsGlobalPhases())) {
+    pm.addPass(mqt::createNormalizeGlobalPhases({.dropEntryPhase = true}));
+  }
+}
+
+/// Return whether prepared QC lowers to QIR for the output format.
+static bool lowersToQIR(ProgramFormat output) {
+  return output == ProgramFormat::QIRBase ||
+         output == ProgramFormat::QIRAdaptive ||
+         output == ProgramFormat::IQMJSON;
+}
+
+/// Lower prepared QC for QIR-based output formats.
+static void populateExportLoweringPipeline(OpPassManager& pm,
+                                           ProgramFormat output) {
+  if (lowersToQIR(output)) {
+    populateQCToQIRPipeline(pm, qirProfile(output));
+  }
+}
+
+/// Wrap or translate an exported module as the selected output program.
+static FailureOr<CompilerProgram> finishExport(ProgramAccess::Storage storage,
+                                               ProgramFormat output) {
+  switch (output) {
+  case ProgramFormat::QC:
+    // Keep verified independent gates ahead of readout before native frontends
+    // replace them with opaque calls. Preserve resources and routing metadata.
+    scheduleTerminalReadout(*storage.mod);
+    return CompilerProgram(QCProgram(std::move(storage)));
+  case ProgramFormat::OpenQASM2:
+  case ProgramFormat::OpenQASM3: {
+    auto source = qc::emitOpenQASM(*storage.mod, output);
+    if (failed(source)) {
+      return failure();
+    }
+    return CompilerProgram(OpenQASMProgram(std::move(*source)));
+  }
+  default:
+    break;
+  }
+  QIRProgram qir(std::move(storage), qirProfile(output));
+  if (output != ProgramFormat::IQMJSON) {
+    return CompilerProgram(std::move(qir));
+  }
+  const TargetEnvironmentAnalysis environment(qir.module());
+  if (!environment) {
+    return qir.module().emitError(environment.error());
+  }
+  auto source = exportIQMJSON(qir, environment.environment().target());
+  if (failed(source)) {
+    return failure();
+  }
+  return CompilerProgram(std::move(*source));
+}
+
+FailureOr<CompilerProgram> finishQCExport(QCProgram qc, ProgramFormat output,
+                                          const CompilationOptions& options) {
+  const auto lower = [&](OpPassManager& pm) {
+    populateQCToQIRPipeline(pm, qirProfile(output));
+  };
+  if (lowersToQIR(output) &&
+      failed(runWithPassManager(qc.module(), lower,
+                                "failed to export compiled QC", options))) {
+    return failure();
+  }
+  return finishExport(ProgramAccess::release(std::move(qc)), output);
+}
+
+FailureOr<CompilerProgram> exportQCProgram(QCProgram qc, ProgramFormat output,
+                                           const CompilationOptions& options) {
+  auto moduleOp = qc.module();
+  const TargetEnvironmentAnalysis attached(moduleOp);
+  const TargetEnvironment* environment = nullptr;
+  if (moduleOp->hasAttr(mqt::TargetEnvAttr::name)) {
+    if (!attached) {
+      return moduleOp.emitError(attached.error());
+    }
+    environment = &attached.environment();
+  }
+  if (failed(runWithPassManager(
+          moduleOp,
+          [&](OpPassManager& pm) {
+            populateExportPreparationPipeline(pm, output, environment,
+                                              *moduleOp.getContext());
+            populateExportLoweringPipeline(pm, output);
+          },
+          "failed to export compiled QC", options))) {
+    return failure();
+  }
+  return finishExport(ProgramAccess::release(std::move(qc)), output);
+}
+
+/// Populate the untargeted QCO optimization stage.
+///
+/// A custom pipeline replaces the default optimizations. Its output is
+/// verified because it may not preserve QCO linearity.
+static void populateQCOOptimizationPipeline(OpPassManager& pm,
+                                            std::string_view qcoPipeline,
+                                            bool inlineCalls) {
+  if (inlineCalls) {
+    pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
+  }
+  // Optimizations need promoted classical values, not compact storage.
+  populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
+  if (qcoPipeline == "mqt-qco-default") {
+    // The default optimizations end canonicalized; only compact storage.
+    populateDefaultQCOOptimizationPipeline(pm);
+    pm.addPass(qtensor::createShrinkQTensorToFitPass());
+    pm.addPass(createSymbolDCEPass());
+    return;
+  }
+  // The pipeline was validated before compilation started.
+  llvm::cantFail(parseModulePassPipeline(qcoPipeline, pm));
+  pm.addPass(qco::createVerifyQCOProgram());
+  populateQCOCleanupPipeline(pm);
+}
+
+/// Compile a program in one pass manager run.
+///
+/// The pass manager verifies the result, and after each pass when assertions
+/// are enabled. QCO results are also checked for linearity.
 [[nodiscard]] static FailureOr<CompilerProgram>
 runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
                        const TargetEnvironment* environment,
                        std::string_view qcoPipeline,
                        const CompilationOptions& options) {
   if (output == ProgramFormat::QCImport) {
-    if (std::holds_alternative<QCProgram>(program)) {
-      return CompilerProgram(std::move(std::get<QCProgram>(program)));
-    }
-    std::visit(
-        [](const auto& value) {
-          if constexpr (std::is_base_of_v<
-                            Program, std::remove_cvref_t<decltype(value)>>) {
-            value.module().emitError(
-                "QCImport output is only available for QC or OpenQASM input");
-          }
-        },
-        program);
-    return failure();
+    return CompilerProgram(std::move(std::get<QCProgram>(program)));
   }
-
-  auto qco = std::visit(
-      // Every consuming branch below explicitly forwards the value.
+  const bool fromQC = std::holds_alternative<QCProgram>(program);
+  const bool fromJeff = std::holds_alternative<JeffProgram>(program);
+  const bool openQASMOutput =
+      output == ProgramFormat::OpenQASM2 || output == ProgramFormat::OpenQASM3;
+  const bool qirOutput =
+      output == ProgramFormat::QIRBase || output == ProgramFormat::QIRAdaptive;
+  auto storage = std::visit(
+      // Every program branch forwards the consumed value.
       // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
-      []<typename T>(T&& value) -> FailureOr<QCOProgram> {
-        using ProgramType = std::remove_cvref_t<T>;
-        if constexpr (std::is_same_v<ProgramType, QCOProgram>) {
-          if (failed(qco::verifyLinearity(value.module()))) {
-            return failure();
-          }
-          return std::forward<T>(value);
-        } else if constexpr (std::is_same_v<ProgramType, OpenQASMProgram>) {
+      []<typename T>(T&& value) -> ProgramAccess::Storage {
+        if constexpr (std::is_base_of_v<Program, std::remove_cvref_t<T>>) {
+          return ProgramAccess::release(std::forward<T>(value));
+        } else {
           llvm_unreachable(
               "OpenQASM inputs are imported before running passes");
-        } else {
-          return std::forward<T>(value).intoQCO();
         }
       },
       std::move(program));
-  if (failed(qco)) {
-    return failure();
-  }
-  if (output == ProgramFormat::QCO) {
-    return CompilerProgram(std::move(*qco));
-  }
-
-  const bool prepareForQIR =
-      output == ProgramFormat::QIRBase || output == ProgramFormat::QIRAdaptive;
-  const bool defaultPipeline = qcoPipeline == "mqt-qco-default";
-  if (environment == nullptr && !defaultPipeline && prepareForQIR &&
-      failed(runQCOTransformPasses(
-          qco->module(),
-          [](OpPassManager& pm) { pm.addPass(createInlinerPass()); },
-          "failed to inline QCO calls", options))) {
-    return failure();
-  }
-
+  auto moduleOp = *storage.mod;
+  // Every pass reads the target from the module, so pipelines can be printed
+  // and replayed, for example from crash reproducers.
   if (environment != nullptr) {
-    if (failed(qco->compileForTarget(*environment, options))) {
-      return failure();
-    }
-  } else if (defaultPipeline) {
-    if (failed(runQCOTransformPasses(
-            qco->module(),
-            [prepareForQIR](OpPassManager& pm) {
-              if (prepareForQIR) {
-                pm.addPass(createInlinerPass());
-              }
-              populateQCOCleanupPipeline(pm);
-              populateDefaultQCOOptimizationPipeline(pm);
-              populateQCOCleanupPipeline(pm);
-            },
-            "failed to optimize the QCO program", options))) {
-      return failure();
-    }
-  } else {
-    // Arbitrary passes require verification and layout invalidation between
-    // stages, even if a later cleanup could repair their output.
-    if (failed(qco->cleanup()) ||
-        failed(qco->runPassPipeline(qcoPipeline, options)) ||
-        failed(qco->cleanup())) {
-      return failure();
-    }
-  }
-  if (output == ProgramFormat::QCOOptimized) {
-    return CompilerProgram(std::move(*qco));
+    attachTargetEnvironment(moduleOp, *environment);
   }
 
-  if (output == ProgramFormat::Jeff) {
-    auto jeff = std::move(*qco).intoJeff();
-    if (failed(jeff) || failed(jeff->cleanup())) {
-      return failure();
+  // Target compilation composes input layouts. Untargeted optimization
+  // invalidates them.
+  const bool preservesLayout =
+      environment != nullptr || output == ProgramFormat::QCO;
+  const auto populate = [&](OpPassManager& pm) {
+    if (fromQC) {
+      pm.addPass(createQCToQCO());
+    } else if (fromJeff) {
+      // External `jeff` input need not be linear.
+      pm.addPass(createJeffToQCO({.discardLayout = !preservesLayout}));
+      pm.addPass(qco::createVerifyQCOProgram());
     }
-    return CompilerProgram(std::move(*jeff));
-  }
-
-  auto qc = std::move(*qco).intoQC();
-  if (failed(qc)) {
+    if (output == ProgramFormat::QCO) {
+      return;
+    }
+    if (environment != nullptr) {
+      pm.addPass(createCompileForTargetPass(options.mapping));
+    } else {
+      populateQCOOptimizationPipeline(pm, qcoPipeline,
+                                      /*inlineCalls=*/qirOutput);
+    }
+    if (output == ProgramFormat::QCOOptimized) {
+      return;
+    }
+    if (output == ProgramFormat::Jeff) {
+      populateQCOToJeffPipeline(pm);
+      populateJeffCleanupPipeline(pm);
+      return;
+    }
+    populateQCOToQCPipeline(pm);
+    populateExportPreparationPipeline(pm, output, environment,
+                                      *moduleOp.getContext());
+    if (openQASMOutput) {
+      populateQCStructuralCleanupPipeline(pm);
+    }
+    populateExportLoweringPipeline(pm, output);
+  };
+  if (failed(runWithPassManager(moduleOp, populate,
+                                "failed to compile the program", options,
+                                preservesLayout))) {
     return failure();
   }
-  return exportQCProgram(std::move(*qc), output, environment, options);
+  switch (output) {
+  case ProgramFormat::QCO:
+  case ProgramFormat::QCOOptimized:
+    if (failed(qco::verifyLinearity(moduleOp))) {
+      return failure();
+    }
+    return CompilerProgram(ProgramAccess::makeQCO(std::move(storage)));
+  case ProgramFormat::Jeff:
+    return CompilerProgram(JeffProgram(std::move(storage)));
+  default:
+    return finishExport(std::move(storage), output);
+  }
 }
 
 static llvm::Error importOpenQASM(CompilerInput& program) {
@@ -703,12 +704,26 @@ runNativePipeline(CompilerInput program, ProgramFormat output,
                              "IQM JSON requires a physical target with "
                              "explicit native IQM operations");
   }
+  if (output == ProgramFormat::QCImport &&
+      !std::holds_alternative<QCProgram>(program) &&
+      !std::holds_alternative<OpenQASMProgram>(program)) {
+    return createStringError(
+        std::errc::invalid_argument,
+        "QCImport output is only available for QC or OpenQASM input");
+  }
   if ((output == ProgramFormat::QCImport || output == ProgramFormat::QCO) &&
       qcoPipeline != "mqt-qco-default") {
     return createStringError(
         std::errc::invalid_argument,
         "a custom QCO pass pipeline cannot be used with an output that stops "
         "before QCO optimization");
+  }
+  if (qcoPipeline != "mqt-qco-default") {
+    registerTargetCompilationPasses();
+    OpPassManager pipeline(ModuleOp::getOperationName());
+    if (auto error = parseModulePassPipeline(qcoPipeline, pipeline)) {
+      return std::move(error);
+    }
   }
   return withActionTrace<CompilerProgram>(
       program, options,
@@ -754,9 +769,11 @@ runDefaultPipeline(CompilerInput program, ProgramFormat output,
 Expected<CompilerProgram>
 runDefaultPipeline(CompilerInput program, const TargetEnvironment& environment,
                    const CompilationOptions& options) {
-  auto output = environment.payloadSpecification().compilerOutput();
+  const auto output = environment.payloadSpecification().compilerOutput();
   if (!output) {
-    return output.takeError();
+    return createStringError(
+        std::errc::invalid_argument,
+        "MQT Core cannot emit the selected payload format");
   }
   return runDefaultPipeline(std::move(program), *output, environment, options);
 }

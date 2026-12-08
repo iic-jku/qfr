@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from mqt.core.mlir import CompilerTarget, OutputFormat, compile_program
-from mqt.core.qdmi import ProgramFormat, builtin_driver
+from mqt.core.qdmi import ProgramFormat, builtin_driver, open_ddsim_device
 
 
 def test_manifest_registration_and_offline_enumeration(tmp_path: Path) -> None:
@@ -126,46 +126,52 @@ def test_sc_open_device_accepts_runtime_configuration(tmp_path: Path) -> None:
 
 def test_ddsim_session_width_scopes_fresh_devices() -> None:
     """Session capacity must not leak into other sessions or site lists."""
-    small = builtin_driver.open_device("mqt.ddsim.default", custom1="2")
+    small = open_ddsim_device(2)
     assert small.qubits_num() == 2
     assert len(small.sites()) == 2
     assert CompilerTarget.from_device(small).num_sites == 2
-    assert builtin_driver.open_device("mqt.ddsim.default").qubits_num() == 65535
-    with pytest.raises(ValueError, match="Invalid argument"):
-        builtin_driver.open_device("mqt.ddsim.default", custom1="65536")
+    assert open_ddsim_device().qubits_num() == 65535
+    for invalid_width in (-1, 0, 65536):
+        with pytest.raises(ValueError, match="Invalid argument"):
+            open_ddsim_device(invalid_width)
 
 
-@pytest.mark.parametrize("workers", [0, 4])
-def test_seeded_adaptive_qir_ignores_worker_budget(workers: int) -> None:
+def test_seeded_adaptive_qir_ignores_worker_budget() -> None:
     """The process-wide slot budget does not change logical sampling streams."""
+    source = (
+        'OPENQASM 3; include "stdgates.inc"; qubit q; bit[2] c; h q; c[0] = measure q; reset q; h q; c[1] = measure q;'
+    )
+    program = compile_program(source, output=OutputFormat.QIR_ADAPTIVE).to_llvm_ir()
     script = """
 import json
 import sys
-from mqt.core.mlir import OutputFormat, compile_program
-from mqt.core.qdmi import ProgramFormat, builtin_driver
-source = 'OPENQASM 3; include "stdgates.inc"; qubit q; bit[2] c; h q; c[0] = measure q; reset q; h q; c[1] = measure q;'
-program = compile_program(source, output=OutputFormat.QIR_ADAPTIVE).to_llvm_ir()
-device = builtin_driver.open_device("mqt.ddsim.default")
-job = device.submit_job(program, ProgramFormat.QIR_ADAPTIVE_STRING, 1024,
-                        custom1=17, custom2=True, custom3=int(sys.argv[1]))
-assert job.wait()
-print(json.dumps([job.get_counts(), job.get_shots()]))
+from mqt.core.qdmi import ProgramFormat, open_ddsim_device
+program = sys.stdin.read()
+device = open_ddsim_device(1)
+results = []
+for workers in (0, 4):
+    job = device.submit_job(program, ProgramFormat.QIR_ADAPTIVE_STRING, 1024,
+                            seed=0, custom2=True, custom3=workers)
+    assert job.wait()
+    results.append([job.get_counts(), job.get_shots()])
+print(json.dumps(results))
 """
     results = []
     for budget in (1, 2, 4):
         # Each process initializes its own worker budget once.
         result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
-            [sys.executable, "-c", script, str(workers)],
+            [sys.executable, "-c", script],
             env={**os.environ, "MQT_CORE_DD_WORKER_BUDGET": str(budget)},
             check=True,
             capture_output=True,
+            input=program,
             text=True,
         )
-        counts, shots = json.loads(result.stdout)
-        assert len(counts) == 4
-        assert sum(counts.values()) == len(shots) == 1024
-        results.append((counts, shots))
-    assert results[0] == results[1] == results[2]
+        for counts, shots in json.loads(result.stdout):
+            assert len(counts) == 4
+            assert sum(counts.values()) == len(shots) == 1024
+            results.append((counts, shots))
+    assert all(result == results[0] for result in results[1:])
 
 
 def test_adaptive_qir_histogram_preserves_bit_order() -> None:
@@ -181,12 +187,10 @@ def test_adaptive_qir_histogram_preserves_bit_order() -> None:
         "  %next = add i64 %old, 1\n  store volatile i64 %next, ptr @counter",
         1,
     )
-    device = builtin_driver.open_device("mqt.ddsim.default")
+    device = open_ddsim_device(2)
     results = []
     for capture in (False, True):
-        job = device.submit_job(
-            program, ProgramFormat.QIR_ADAPTIVE_STRING, 1024, custom1=17, custom2=capture, custom3=4
-        )
+        job = device.submit_job(program, ProgramFormat.QIR_ADAPTIVE_STRING, 1024, seed=17, custom2=capture, custom3=4)
         assert job.wait()
         counts = job.get_counts()
         assert set(counts) == {"10", "11"}

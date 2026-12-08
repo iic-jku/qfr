@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/Utils/ModifierPatterns.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCInterfaces.h"
@@ -15,7 +16,6 @@
 
 #include "ModifierUtils.h"
 
-#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -26,11 +26,9 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/SmallVectorExtras.h"
-#include "llvm/ADT/TypeSwitch.h"
 
 #include <cassert>
 #include <cstddef>
-#include <numbers>
 #include <tuple>
 
 using namespace mlir;
@@ -78,250 +76,6 @@ struct MoveCtrlOutsideInv final : OpRewritePattern<InvOp> {
                         });
         });
 
-    return success();
-  }
-};
-
-/// Eliminate inv by negating the pow exponent, i.e.,
-/// `inv(pow(p){U}) → pow(-p){U}`.
-///
-/// This is always valid for unitaries: `(U^p)† = U^{-p}`.
-/// Downstream patterns (e.g., `NegPowToInvPow`) can then rewrite
-/// `pow(-p){U} → pow(p){inv(U)}` when the exponent is an integer.
-struct InvPowToNegPow final : OpRewritePattern<InvOp> {
-  using OpRewritePattern::OpRewritePattern;
-  LogicalResult matchAndRewrite(InvOp invOp,
-                                PatternRewriter& rewriter) const override {
-    auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*invOp.getBody());
-    if (!inner) {
-      return failure();
-    }
-    auto innerPow = dyn_cast<PowOp>(inner.getOperation());
-    if (!innerPow) {
-      return failure();
-    }
-
-    // Move supporting ops (constants, arithmetic) out of the body so their
-    // Values are accessible from outside and survive InvOp erasure.
-    mqt::hoistSupportingOpsBefore(*invOp.getBody(), innerPow.getOperation(),
-                                  invOp, rewriter);
-    Value negExponent = rewriter.createOrFold<arith::NegFOp>(
-        invOp.getLoc(), innerPow.getExponent());
-    // The inner pow's operands alias the inv's block args; translate them back
-    // to the outer qubits the inv aliases so the new pow is valid in the inv's
-    // parent scope.
-    auto outerQubits = invOp.getQubits();
-    const auto qubits = llvm::map_to_vector(innerPow.getQubits(), [&](Value v) {
-      return mqt::getValueFromBlockArgument(v, outerQubits);
-    });
-    rewriter.replaceOpWithNewOp<PowOp>(
-        invOp, negExponent, qubits, [&](ValueRange powArgs) {
-          // Inner pow body args now match the new pow's args positionally.
-          std::ignore = mqt::inlineBodyReturningYields(*innerPow.getBody(),
-                                                       powArgs, rewriter);
-        });
-    return success();
-  }
-};
-
-/// Remove inverse modifiers around self-adjoint gates.
-///
-/// For self-adjoint gates U (i.e., U = U†), inv(U) = U holds.
-struct InlineSelfAdjoint final : OpRewritePattern<InvOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(InvOp op,
-                                PatternRewriter& rewriter) const override {
-    auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (!inner) {
-      return failure();
-    }
-
-    if (!isa<IdOp, HOp, XOp, YOp, ZOp, ECROp, RCCXOp, SWAPOp, BarrierOp>(
-            inner.getOperation())) {
-      return failure();
-    }
-
-    // A self-adjoint gate is its own inverse, so the modifier can be dropped
-    // and its body applied directly to the involved qubits.
-    mqt::inlineModifierBody(op, *op.getBody(), op.getQubits(), rewriter);
-    return success();
-  }
-};
-
-/// Replace inverse modifiers around gates where the inverse is a known
-/// gate by their known inverse.
-///
-/// For example, for the T gate, inv(T) = Tdg holds.
-struct ReplaceWithKnownGates final : OpRewritePattern<InvOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(InvOp op,
-                                PatternRewriter& rewriter) const override {
-    auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (!inner) {
-      return failure();
-    }
-    auto* innerOp = inner.getOperation();
-
-    // Replace the body gate in place with its inverse, operating on the same
-    // (block-argument) operands; inlining the body afterwards substitutes those
-    // block arguments with the modifier's qubits.
-    const auto loc = innerOp->getLoc();
-    rewriter.setInsertionPoint(innerOp);
-    const auto negTheta = [&](auto g) {
-      return rewriter.createOrFold<arith::NegFOp>(loc, g.getTheta());
-    };
-    const auto replaced =
-        TypeSwitch<Operation*, LogicalResult>(innerOp)
-            .Case([&](GPhaseOp g) {
-              rewriter.replaceOpWithNewOp<GPhaseOp>(g, negTheta(g));
-              return success();
-            })
-            .Case([&](TOp g) {
-              rewriter.replaceOpWithNewOp<TdgOp>(g, g.getTarget(0));
-              return success();
-            })
-            .Case([&](TdgOp g) {
-              rewriter.replaceOpWithNewOp<TOp>(g, g.getTarget(0));
-              return success();
-            })
-            .Case([&](SOp g) {
-              rewriter.replaceOpWithNewOp<SdgOp>(g, g.getTarget(0));
-              return success();
-            })
-            .Case([&](SdgOp g) {
-              rewriter.replaceOpWithNewOp<SOp>(g, g.getTarget(0));
-              return success();
-            })
-            .Case([&](SXOp g) {
-              rewriter.replaceOpWithNewOp<SXdgOp>(g, g.getTarget(0));
-              return success();
-            })
-            .Case([&](SXdgOp g) {
-              rewriter.replaceOpWithNewOp<SXOp>(g, g.getTarget(0));
-              return success();
-            })
-            .Case([&](POp g) {
-              rewriter.replaceOpWithNewOp<POp>(g, g.getTarget(0), negTheta(g));
-              return success();
-            })
-            .Case([&](ROp g) {
-              rewriter.replaceOpWithNewOp<ROp>(g, g.getTarget(0), negTheta(g),
-                                               g.getPhi());
-              return success();
-            })
-            .Case([&](RXOp g) {
-              rewriter.replaceOpWithNewOp<RXOp>(g, g.getTarget(0), negTheta(g));
-              return success();
-            })
-            .Case([&](RYOp g) {
-              rewriter.replaceOpWithNewOp<RYOp>(g, g.getTarget(0), negTheta(g));
-              return success();
-            })
-            .Case([&](RZOp g) {
-              rewriter.replaceOpWithNewOp<RZOp>(g, g.getTarget(0), negTheta(g));
-              return success();
-            })
-            .Case([&](UOp g) {
-              Value newPhi =
-                  rewriter.createOrFold<arith::NegFOp>(loc, g.getLambda());
-              Value newLambda =
-                  rewriter.createOrFold<arith::NegFOp>(loc, g.getPhi());
-              Value newTheta =
-                  rewriter.createOrFold<arith::NegFOp>(loc, g.getTheta());
-              rewriter.replaceOpWithNewOp<UOp>(g, g.getTarget(0), newTheta,
-                                               newPhi, newLambda);
-              return success();
-            })
-            .Case([&](U2Op g) {
-              Value theta = arith::ConstantOp::create(
-                  rewriter, loc,
-                  rewriter.getF64FloatAttr(-std::numbers::pi / 2.0));
-              Value phi =
-                  rewriter.createOrFold<arith::NegFOp>(loc, g.getLambda());
-              Value lambda =
-                  rewriter.createOrFold<arith::NegFOp>(loc, g.getPhi());
-              rewriter.replaceOpWithNewOp<UOp>(g, g.getTarget(0), theta, phi,
-                                               lambda);
-              return success();
-            })
-            .Case([&](DCXOp g) {
-              rewriter.replaceOpWithNewOp<DCXOp>(g, g.getTarget(1),
-                                                 g.getTarget(0));
-              return success();
-            })
-            .Case([&](RXXOp g) {
-              rewriter.replaceOpWithNewOp<RXXOp>(g, g.getTarget(0),
-                                                 g.getTarget(1), negTheta(g));
-              return success();
-            })
-            .Case([&](RYYOp g) {
-              rewriter.replaceOpWithNewOp<RYYOp>(g, g.getTarget(0),
-                                                 g.getTarget(1), negTheta(g));
-              return success();
-            })
-            .Case([&](RZXOp g) {
-              rewriter.replaceOpWithNewOp<RZXOp>(g, g.getTarget(0),
-                                                 g.getTarget(1), negTheta(g));
-              return success();
-            })
-            .Case([&](RZZOp g) {
-              rewriter.replaceOpWithNewOp<RZZOp>(g, g.getTarget(0),
-                                                 g.getTarget(1), negTheta(g));
-              return success();
-            })
-            .Case([&](XXMinusYYOp g) {
-              rewriter.replaceOpWithNewOp<XXMinusYYOp>(
-                  g, g.getTarget(0), g.getTarget(1), negTheta(g), g.getBeta());
-              return success();
-            })
-            .Case([&](XXPlusYYOp g) {
-              rewriter.replaceOpWithNewOp<XXPlusYYOp>(
-                  g, g.getTarget(0), g.getTarget(1), negTheta(g), g.getBeta());
-              return success();
-            })
-            .Default([&](auto) { return failure(); });
-
-    if (failed(replaced)) {
-      return failure();
-    }
-
-    mqt::inlineModifierBody(op, *op.getBody(), op.getQubits(), rewriter);
-    return success();
-  }
-};
-
-/// Cancel nested inverse modifiers, i.e., `inv(inv(x)) → x`.
-struct CancelNestedInv final : OpRewritePattern<InvOp> {
-  using OpRewritePattern::OpRewritePattern;
-  LogicalResult matchAndRewrite(InvOp op,
-                                PatternRewriter& rewriter) const override {
-    auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (!inner) {
-      return failure();
-    }
-    auto innerInvOp = dyn_cast<InvOp>(inner.getOperation());
-    if (!innerInvOp) {
-      return failure();
-    }
-    mqt::inlineModifierBody(innerInvOp, *innerInvOp.getBody(),
-                            innerInvOp.getQubits(), rewriter);
-    mqt::inlineModifierBody(op, *op.getBody(), op.getQubits(), rewriter);
-    return success();
-  }
-};
-
-/// Erase inverse modifiers that do not have any body unitaries.
-struct EraseEmptyInv final : OpRewritePattern<InvOp> {
-  using OpRewritePattern::OpRewritePattern;
-  LogicalResult matchAndRewrite(InvOp op,
-                                PatternRewriter& rewriter) const override {
-    if (!op.getBody()->getOps<UnitaryOpInterface>().empty()) {
-      return failure();
-    }
-
-    rewriter.eraseOp(op);
     return success();
   }
 };
@@ -386,12 +140,15 @@ LogicalResult InvOp::verify() {
 
 void InvOp::getLoweringPatterns(RewritePatternSet& results,
                                 MLIRContext* context) {
-  results.add<CancelNestedInv, MoveCtrlOutsideInv, InvPowToNegPow,
-              InlineSelfAdjoint, ReplaceWithKnownGates>(context);
+  results.add<mqt::CancelNestedInv<detail::PatternOps>, MoveCtrlOutsideInv,
+              mqt::InvPowToNegPow<detail::PatternOps>,
+              mqt::InlineSelfAdjoint<detail::PatternOps>,
+              mqt::ReplaceWithKnownGates<detail::PatternOps>>(context);
   getCanonicalizationPatterns(results, context);
 }
 
 void InvOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                         MLIRContext* context) {
-  results.add<EraseEmptyInv, DropUnusedInvQubits>(context);
+  results.add(mqt::eraseEmptyModifier<UnitaryOpInterface, InvOp>);
+  results.add<DropUnusedInvQubits>(context);
 }

@@ -73,6 +73,14 @@ public:
   explicit ControlledJob(MQT_DDSIM_QDMI_Device_Job job, size_t count = 1,
                          size_t started = 0)
       : job_(job), count_(count) {
+    // Pause between file probes while the parent holds the barrier.
+#ifdef _WIN32
+    constexpr auto pauseDeclaration = "declare void @Sleep(i32)\n";
+    constexpr auto pauseCall = "call void @Sleep(i32 1)\n";
+#else
+    constexpr auto pauseDeclaration = "declare i32 @usleep(i32)\n";
+    constexpr auto pauseCall = "call i32 @usleep(i32 1000)\n";
+#endif
     std::vector<std::string> programs;
     for (size_t i = 0; i < count; ++i) {
       const auto index = std::to_string(i);
@@ -82,7 +90,8 @@ public:
           constant("release", (directory_.path() / "release").string()) +
           constant("finished",
                    (directory_.path() / ("finished" + index)).string()) +
-          constant("read", "r") + constant("write", "w") + R"(
+          constant("read", "r") + constant("write", "w") + pauseDeclaration +
+          R"(
       declare ptr @fopen(ptr, ptr)
       declare i32 @fclose(ptr)
       define i64 @main() #0 {
@@ -90,6 +99,8 @@ public:
         call i32 @fclose(ptr %started)
         br label %wait
       wait:
+        )" +
+          pauseCall + R"(
         %release = call ptr @fopen(ptr @release, ptr @read)
         %ready = icmp ne ptr %release, null
         br i1 %ready, label %done, label %wait

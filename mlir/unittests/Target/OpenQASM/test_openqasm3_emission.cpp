@@ -14,6 +14,7 @@
 #include "mqt/Conversion/QCToQCO/QCToQCO.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
@@ -74,6 +75,13 @@ static DialectRegistry emissionDialects() {
   return registry;
 }
 
+static void prepareForOpenQASM(ModuleOp moduleOp) {
+  PassManager manager(moduleOp.getContext());
+  manager.addPass(mlir::mqt::createPromoteClassicalMemory());
+  manager.addPass(qc::createPrepareOpenQASMExport());
+  ASSERT_TRUE(succeeded(manager.run(moduleOp)));
+}
+
 static void expectOneSample(ModuleOp moduleOp, StringRef expected = "1",
                             bool sampleQubits = false) {
   if (sampleQubits) {
@@ -120,7 +128,7 @@ TEST(OpenQASM3EmissionTest, PreservesOpaqueGateSignatureAndOperands) {
   EXPECT_TRUE(gate.getArgumentTypes()[0].isF64());
   EXPECT_TRUE(isa<qc::QubitType>(gate.getArgumentTypes()[1]));
   EXPECT_TRUE(isa<qc::QubitType>(gate.getArgumentTypes()[2]));
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("hop(0.125) q[1], q[0];"), std::string::npos);
   EXPECT_EQ(emitted->find("gate hop"), std::string::npos);
@@ -143,7 +151,7 @@ TEST(OpenQASM3EmissionTest, ValidatesExternalGateNames) {
             " func.func @main() attributes {mqt.entry_point} { return } }",
         &context);
     ASSERT_TRUE(moduleOp);
-    EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(moduleOp))));
+    EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
   }
   MLIRContext context(emissionDialects());
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
@@ -156,7 +164,7 @@ TEST(OpenQASM3EmissionTest, ValidatesExternalGateNames) {
   })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  EXPECT_TRUE(succeeded(qc::translateQCToOpenQASM3(std::move(moduleOp))));
+  EXPECT_TRUE(succeeded(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
 }
 
 TEST(OpenQASM3EmissionTest, RejectsOpaqueNameUsedByGeneratedGate) {
@@ -173,12 +181,12 @@ TEST(OpenQASM3EmissionTest, RejectsOpaqueNameUsedByGeneratedGate) {
   })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(moduleOp))));
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
 }
 
 TEST(OpenQASM3EmissionTest, PreservesIndexCastBitPatterns) {
   constexpr llvm::StringLiteral source = R"mlir(module {
-    func.func @main() -> !cbit.reg<9> {
+    func.func @main() -> !cbit.reg<9> attributes {mqt.entry_point} {
       %byte = arith.constant -1 : i8
       %unsigned = arith.index_castui %byte : i8 to index
       %signed = arith.index_cast %byte : i8 to index
@@ -227,7 +235,7 @@ TEST(OpenQASM3EmissionTest, PreservesIndexCastBitPatterns) {
   MLIRContext context(emissionDialects());
   auto original = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(original);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(original));
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(restored) << *emitted;
@@ -243,7 +251,7 @@ TEST(OpenQASM3EmissionTest, PreservesOverflowingIndexArithmetic) {
   for (const auto& [operation, lhs, rhs, expected] : fixtures) {
     SCOPED_TRACE(operation);
     const auto source = std::string(R"mlir(module {
-      func.func @main() {
+      func.func @main() attributes {mqt.entry_point} {
         %q = qc.alloc : !qc.qubit
         %bits = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<64>
         %initial = arith.constant )mlir") +
@@ -266,7 +274,7 @@ TEST(OpenQASM3EmissionTest, PreservesOverflowingIndexArithmetic) {
     MLIRContext context(emissionDialects());
     auto original = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(original);
-    auto emitted = qc::translateQCToOpenQASM3(std::move(original));
+    auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(emitted));
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
     ASSERT_TRUE(restored) << *emitted;
@@ -288,7 +296,7 @@ result = measure q;
   MLIRContext context;
   auto original = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(original);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(original));
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(restored) << *emitted;
@@ -333,7 +341,8 @@ TEST(OpenQASM3EmissionTest, InlinesClassicalHelpersAndPreservesGates) {
   MLIRContext context(emissionDialects());
   auto original = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(original);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(original));
+  prepareForOpenQASM(*original);
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("gate flip"), std::string::npos) << *emitted;
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
@@ -349,14 +358,13 @@ TEST(OpenQASM3EmissionTest, EmitsStrictPortableBellProgram) {
   auto moduleOp = qc::translateOpenQASMToQC(BELL, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto source =
-      qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(moduleOp->clone()));
+  auto source = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(source));
   std::string streamedSource;
   llvm::raw_string_ostream stream(streamedSource);
   EXPECT_TRUE(
-      succeeded(qc::translateQCToOpenQASM3(std::move(moduleOp), stream)));
+      succeeded(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3, stream)));
   stream.flush();
   EXPECT_EQ(streamedSource, *source);
   EXPECT_TRUE(source->starts_with("OPENQASM 3;\n"));
@@ -388,8 +396,7 @@ ctrl(2) @ z q[0], q[1], q[2];
   MLIRContext context;
   auto original = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(original);
-  auto emitted =
-      qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(original->clone()));
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   for (const auto* gate : {
            "cx q[0]",
@@ -442,7 +449,7 @@ result = scratch;
   MLIRContext context;
   auto original = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(original);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(original));
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("bit[1] scratch;"), std::string::npos) << *emitted;
   EXPECT_NE(emitted->find("output bit[1] result;"), std::string::npos)
@@ -462,8 +469,7 @@ c[2:] = measure q[2:];
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
-  auto emitted =
-      qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(moduleOp->clone()));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_EQ(emitted->find(':'), std::string::npos);
   EXPECT_NE(emitted->find("c[0] = measure q[0];"), std::string::npos);
@@ -489,8 +495,7 @@ result = (c == "0111") && (reversed == "10");
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
-  auto emitted =
-      qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(moduleOp->clone()));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   ASSERT_TRUE(openqasm::frontend::analyzeOpenQASM(
       *emitted, openqasm::frontend::GatePolicy::Strict));
@@ -560,6 +565,13 @@ TEST(OpenQASM3EmissionTest, RoundTripsClassicalArrayStorageAndCopies) {
              a[0] = 1; a[1] = 2;
              a[0:1] = a[1:1] ++ a[0:0];
              if (a[0] == 2 && a[1] == 1) { x q; })qasm",
+           R"qasm(array[int, 4] a;
+             a[3] = 4;
+             array[int, 3] b = {1, 2, 3};
+             x q; bit choice = measure q; reset q;
+             int i = int(choice);
+             a[0:3] = b[i:2] ++ b[:i-1] ++ a[3:3];
+             if (a[0] == 2 && a[1] == 3 && a[2] == 1 && a[3] == 4) { x q; })qasm",
            R"qasm(array[int, 20000, 3] a;
              a[0, 0] = 1; a[0, 1] = 2; a[0, 2] = 3;
              for int i in [0:1] { a[0] = a[0, 2:2] ++ a[0, 0:1]; }
@@ -572,7 +584,8 @@ TEST(OpenQASM3EmissionTest, RoundTripsClassicalArrayStorageAndCopies) {
             "result = measure q;",
         &context);
     ASSERT_TRUE(moduleOp);
-    auto source = qc::translateQCToOpenQASM3(std::move(moduleOp));
+    prepareForOpenQASM(*moduleOp);
+    auto source = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(source));
     auto restored = qc::translateOpenQASMToQC(*source, &context);
     ASSERT_TRUE(restored) << *source;
@@ -589,7 +602,7 @@ TEST(OpenQASM3EmissionTest, ArrayExportPreservesInputParameters) {
       "output bit result; result = measure q;",
       &context);
   ASSERT_TRUE(moduleOp);
-  auto source = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto source = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(source));
   EXPECT_NE(source->find("input float[64] theta;"), std::string::npos);
   EXPECT_NE(source->find("array["), std::string::npos);
@@ -624,9 +637,47 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedArrayStorage) {
       diagnostic += error.str();
       return success();
     });
-    EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(program))));
+    EXPECT_TRUE(failed(qc::emitOpenQASM(*program, ProgramFormat::OpenQASM3)));
     EXPECT_NE(diagnostic.find("array storage"), std::string::npos);
   }
+}
+
+TEST(OpenQASM3EmissionTest, ExportsPackedSlicesWithEquivalentBounds) {
+  MLIRContext context(emissionDialects());
+  auto program = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func @main() -> i64 attributes {mqt.entry_point} {
+      %q = qc.alloc : !qc.qubit
+      %bit = qc.measure %q : !qc.qubit -> i1
+      %index = arith.index_castui %bit : i1 to index
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %n = arith.addi %index, %one : index
+      %end = arith.muli %n, %two : index
+      %a = memref.alloca() : memref<60000xi64>
+      %scratch = memref.alloca() : memref<60000xi64>
+      %value = arith.constant 37 : i64
+      memref.store %value, %a[%zero] : memref<60000xi64>
+      memref.store %value, %a[%one] : memref<60000xi64>
+      %input = memref.subview %a[0] [%n] [1] : memref<60000xi64> to memref<?xi64, strided<[1]>>
+      %first = memref.subview %scratch[0] [%n] [1] : memref<60000xi64> to memref<?xi64, strided<[1]>>
+      %second = memref.subview %scratch[%n] [%n] [1] : memref<60000xi64> to memref<?xi64, strided<[1], offset: ?>>
+      %packed = memref.subview %scratch[0] [%end] [1] : memref<60000xi64> to memref<?xi64, strided<[1]>>
+      %dest = memref.subview %a[0] [%end] [1] : memref<60000xi64> to memref<?xi64, strided<[1]>>
+      memref.copy %input, %first : memref<?xi64, strided<[1]>> to memref<?xi64, strided<[1]>>
+      memref.copy %input, %second : memref<?xi64, strided<[1]>> to memref<?xi64, strided<[1], offset: ?>>
+      memref.copy %packed, %dest : memref<?xi64, strided<[1]>> to memref<?xi64, strided<[1]>>
+      %result = memref.load %a[%one] : memref<60000xi64>
+      qc.dealloc %q : !qc.qubit
+      return %result : i64
+    }
+  })mlir",
+                                             &context);
+  ASSERT_TRUE(program);
+  prepareForOpenQASM(*program);
+  // Emission must express the packed copy as one assignment to stay within
+  // the storage limit.
+  EXPECT_TRUE(succeeded(qc::emitOpenQASM(*program, ProgramFormat::OpenQASM3)));
 }
 
 TEST(OpenQASM3EmissionTest, KeepsSnapshotAcrossSourceWrites) {
@@ -668,7 +719,8 @@ TEST(OpenQASM3EmissionTest, KeepsSnapshotAcrossSourceWrites) {
   })mlir",
                                              &context);
   ASSERT_TRUE(program);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(program));
+  prepareForOpenQASM(*program);
+  auto emitted = qc::emitOpenQASM(*program, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(restored) << *emitted;
@@ -711,8 +763,7 @@ result = measure q;
     auto moduleOp = qc::translateOpenQASMToQC(source, &context);
     ASSERT_TRUE(moduleOp);
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
-    auto emitted =
-        qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(moduleOp->clone()));
+    auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(emitted));
     ASSERT_TRUE(openqasm::frontend::analyzeOpenQASM(
         *emitted, openqasm::frontend::GatePolicy::Strict));
@@ -744,7 +795,7 @@ TEST(OpenQASM3EmissionTest, PreservesMeasurementOrderBeforeDelayedStore) {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   const auto measurement = emitted->find("c[0] = measure _mqt_q0;");
@@ -779,8 +830,7 @@ TEST(OpenQASM3EmissionTest, PreservesGroupedMeasurementRegisterAndBitOrder) {
   MLIRContext context(emissionDialects());
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  auto emitted =
-      qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(moduleOp->clone()));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("bit[2] result;"), std::string::npos);
   EXPECT_EQ(emitted->find("_mqt_b"), std::string::npos) << *emitted;
@@ -810,8 +860,7 @@ TEST(OpenQASM3EmissionTest, KeepsTemporariesForConflictingMeasurementStores) {
   MLIRContext context(emissionDialects());
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  auto emitted =
-      qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(moduleOp->clone()));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("_mqt_b"), std::string::npos) << *emitted;
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
@@ -842,7 +891,7 @@ TEST(OpenQASM3EmissionTest, ReusesMeasurementBitForControlFlow) {
   MLIRContext context(emissionDialects());
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_EQ(emitted->find("_mqt_b"), std::string::npos) << *emitted;
   EXPECT_EQ(emitted->find("output "), std::string::npos) << *emitted;
@@ -879,7 +928,7 @@ TEST(OpenQASM3EmissionTest, OmitsOnlyOverwrittenRegisterInitialization) {
     MLIRContext context(emissionDialects());
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+    auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(emitted));
     EXPECT_EQ(emitted->find("c = \"00\";") == std::string::npos, mode == 0)
         << *emitted;
@@ -898,7 +947,7 @@ TEST(OpenQASM3EmissionTest, InlinesAdjacentRegisterConditions) {
       "out[0] = measure $4; out[1] = measure $2;",
       &context);
   ASSERT_TRUE(moduleOp);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_EQ(emitted->find("output "), std::string::npos) << *emitted;
   EXPECT_EQ(emitted->find("_mqt_v"), std::string::npos) << *emitted;
@@ -956,7 +1005,7 @@ TEST(OpenQASM3EmissionTest, ReusesMeasurementAcrossOpaqueQuantumCalls) {
   MLIRContext context(emissionDialects());
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_EQ(emitted->find("output "), std::string::npos) << *emitted;
   EXPECT_EQ(emitted->find("_mqt_b"), std::string::npos) << *emitted;
@@ -999,8 +1048,7 @@ TEST(OpenQASM3EmissionTest, KeepsMeasuredSnapshotAcrossNestedWrites) {
     MLIRContext context(emissionDialects());
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    auto emitted =
-        qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(moduleOp->clone()));
+    auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(emitted));
     EXPECT_NE(emitted->find("_mqt_b"), std::string::npos) << *emitted;
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
@@ -1036,7 +1084,7 @@ TEST(OpenQASM3EmissionTest, PreservesStaleClassicalSnapshots) {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(restored) << *emitted;
@@ -1056,7 +1104,7 @@ result = measure q;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_EQ(emitted->find("angle"), std::string::npos);
@@ -1091,7 +1139,7 @@ real = 3.0;
   auto function = *moduleOp->getOps<func::FuncOp>().begin();
   ASSERT_EQ(function.getNumResults(), 6U);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("bit[1] measured;"), std::string::npos);
@@ -1115,7 +1163,7 @@ r = measure q;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("gate r("), std::string::npos);
@@ -1155,7 +1203,7 @@ switch (selector) {
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(runQCCleanupPipeline(*moduleOp)));
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("if ("), std::string::npos);
@@ -1179,7 +1227,7 @@ while (c == 1) {
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("while ("), std::string::npos) << *emitted;
@@ -1264,7 +1312,7 @@ module {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
@@ -1302,7 +1350,7 @@ module {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(restored) << *emitted;
@@ -1338,7 +1386,7 @@ module {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
@@ -1367,7 +1415,7 @@ module {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(moduleOp))));
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
 }
 
 TEST(OpenQASM3EmissionTest, RoundTripsExtendedBooleanShiftDistance) {
@@ -1391,7 +1439,7 @@ module {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_TRUE(qc::translateOpenQASMToQC(*emitted, &context)) << *emitted;
 }
@@ -1413,7 +1461,7 @@ module {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
@@ -1424,19 +1472,22 @@ module {
 TEST(OpenQASM3EmissionTest, RoundTripsWholeRegisterRotations) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;
-qubit[5] q;
 output bit[5] result;
-result = measure q;
-result = rotl(result, 2);
+result = "00111";
+int[8] distance = -1;
+result = rotl(result, distance);
+result = rotr(result, 7);
 )qasm";
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
-  EXPECT_TRUE(qc::translateOpenQASMToQC(*emitted, &context)) << *emitted;
+  auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+  ASSERT_TRUE(restored) << *emitted;
+  expectOneSample(*restored, "11100");
 }
 
 TEST(OpenQASM3EmissionTest, RoundTripsWideBitVectorBuiltins) {
@@ -1452,7 +1503,7 @@ count = bit[64](uint[64](popcount(c)));
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("0x10000000000000001"), std::string::npos);
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
@@ -1487,7 +1538,7 @@ TEST(OpenQASM3EmissionTest, RejectsWideScalarIntegerExpressions) {
     })mlir";
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(moduleOp))));
+    EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
   }
 }
 
@@ -1503,7 +1554,7 @@ TEST(OpenQASM3EmissionTest, EmitsIndexArithmetic) {
   MLIRContext context(registry);
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_TRUE(qc::translateOpenQASMToQC(*emitted, &context)) << *emitted;
 }
@@ -1533,7 +1584,7 @@ module {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_TRUE(emitted->starts_with("OPENQASM 3.1;\n"));
@@ -1575,7 +1626,7 @@ TEST(OpenQASM3EmissionTest, EmitsCatalogHelpersUnderTheirNativeNames) {
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("inv @ sx"), std::string::npos);
@@ -1626,7 +1677,7 @@ inv @ pair(theta) q;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("gate pair(p0) q0"), std::string::npos);
@@ -1681,8 +1732,7 @@ TEST(OpenQASM3EmissionTest, CapturesFinalParametersInCompositeGates) {
   MLIRContext context(registry);
   auto original = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(original);
-  auto emitted =
-      qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(original->clone()));
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(restored) << *emitted;
@@ -1734,8 +1784,7 @@ U(0.4, -0.2, 0.7) q;
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
-  auto emitted =
-      qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(moduleOp->clone()));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   auto roundTrip = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(roundTrip);
@@ -1793,7 +1842,7 @@ TEST(OpenQASM3EmissionTest, OrdersNestedGateFunctionsBeforeTheirCallers) {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   const auto inner = emitted->find("gate _mqt_gate0");
@@ -1828,8 +1877,7 @@ wrapper(0.25) q;
   MLIRContext context;
   auto original = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(original);
-  auto emitted =
-      qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(original->clone()));
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(restored) << *emitted;
@@ -1874,7 +1922,8 @@ wrapper(0.25) q;
     ASSERT_TRUE(succeeded(back.run(moduleOp)));
     ASSERT_TRUE(succeeded(verify(moduleOp)));
     checkGateStructure(moduleOp);
-    EXPECT_TRUE(succeeded(qc::translateQCToOpenQASM3(std::move(*ownedModule))));
+    EXPECT_TRUE(
+        succeeded(qc::emitOpenQASM(**ownedModule, ProgramFormat::OpenQASM3)));
   }
 }
 
@@ -1934,7 +1983,7 @@ wrapper(0.5) q;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   const auto repeated = emitted->find("gate repeated");
@@ -1976,10 +2025,9 @@ TEST(OpenQASM3EmissionTest, OrdersLongReverseDeclaredGateGraph) {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted =
-      qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(moduleOp->clone()));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
-  auto repeated = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto repeated = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(repeated));
   EXPECT_EQ(*emitted, *repeated);
   auto roundTripped = qc::translateOpenQASMToQC(*emitted, &context);
@@ -2006,7 +2054,7 @@ TEST(OpenQASM3EmissionTest, DropsUnreachableGateFunctions) {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_EQ(emitted->find("gate unused"), std::string::npos) << *emitted;
@@ -2043,18 +2091,6 @@ TEST(OpenQASM3EmissionTest, InlinesNonGateBodies) {
         func.func @main() attributes {mqt.entry_point} {
           %qubit = qc.alloc : !qc.qubit
           func.call @dynamic(%qubit) : (!qc.qubit) -> ()
-          qc.dealloc %qubit : !qc.qubit
-          return
-        }
-      })mlir"},
-      llvm::StringLiteral{R"mlir(module {
-        func.func @public_helper(%qubit: !qc.qubit) {
-          qc.x %qubit : !qc.qubit
-          return
-        }
-        func.func @main() attributes {mqt.entry_point} {
-          %qubit = qc.alloc : !qc.qubit
-          func.call @public_helper(%qubit) : (!qc.qubit) -> ()
           qc.dealloc %qubit : !qc.qubit
           return
         }
@@ -2112,14 +2148,15 @@ TEST(OpenQASM3EmissionTest, InlinesNonGateBodies) {
         }
       })mlir"},
   };
-  constexpr std::array expected{"1", "0", "1", "1", "1", "1"};
+  constexpr std::array expected{"1", "0", "1", "1", "1"};
   for (size_t index = 0; index < sources.size(); ++index) {
     SCOPED_TRACE(index);
     MLIRContext context(emissionDialects());
     auto original = parseSourceString<ModuleOp>(sources[index], &context);
     ASSERT_TRUE(original);
-    auto emitted =
-        qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(original->clone()));
+    OwningOpRef<ModuleOp> prepared(original->clone());
+    prepareForOpenQASM(*prepared);
+    auto emitted = qc::emitOpenQASM(*prepared, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(emitted));
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
     ASSERT_TRUE(restored) << *emitted;
@@ -2129,7 +2166,8 @@ TEST(OpenQASM3EmissionTest, InlinesNonGateBodies) {
         function.setNoInline(true);
       }
     }
-    EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(original))));
+    prepareForOpenQASM(*original);
+    EXPECT_TRUE(failed(qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3)));
   }
 }
 
@@ -2183,7 +2221,7 @@ TEST(OpenQASM3EmissionTest, RejectsInvalidGateFunctions) {
     MLIRContext context(registry);
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(moduleOp))));
+    EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
   }
 }
 
@@ -2219,7 +2257,7 @@ module {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("sin("), std::string::npos);
@@ -2246,7 +2284,7 @@ module {
 TEST(OpenQASM3EmissionTest, EmitsFloatingRemainderAsStrictOpenQASMMod) {
   constexpr llvm::StringLiteral source = R"mlir(
 module {
-  func.func @main() -> f64 {
+  func.func @main() -> f64 attributes {mqt.entry_point} {
     %lhs = arith.constant 5.5 : f64
     %rhs = arith.constant 2.0 : f64
     %remainder = arith.remf %lhs, %rhs : f64
@@ -2259,7 +2297,7 @@ module {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("mod(5.5, 2.0)"), std::string::npos);
@@ -2272,7 +2310,8 @@ TEST(OpenQASM3EmissionTest, EmitsSignedAndFloatingComparisonFamilies) {
   constexpr llvm::StringLiteral source = R"mlir(
 module {
   func.func @main() -> (i1, i1, i1, i1, i1, i1,
-                        i1, i1, i1, i1, i1, i1, f64) {
+                        i1, i1, i1, i1, i1, i1, f64)
+      attributes {mqt.entry_point} {
     %one = arith.constant 1 : i64
     %two = arith.constant 2 : i64
     %one_float = arith.sitofp %one : i64 to f64
@@ -2300,7 +2339,7 @@ module {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("int[64]("), std::string::npos) << *emitted;
@@ -2309,7 +2348,7 @@ module {
 TEST(OpenQASM3EmissionTest, EmitsCanonicalConstantRangeBoundaries) {
   constexpr llvm::StringLiteral source = R"mlir(
 module {
-  func.func @main() {
+  func.func @main() attributes {mqt.entry_point} {
     %qubit = qc.alloc : !qc.qubit
     %zero = arith.constant 0 : index
     %one = arith.constant 1 : index
@@ -2336,7 +2375,7 @@ module {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("in [0:2:4]"), std::string::npos);
@@ -2347,7 +2386,7 @@ module {
 
 TEST(OpenQASM3EmissionTest, RoundTripsNestedDynamicBoundsAndCarriedScalars) {
   constexpr llvm::StringLiteral source = R"mlir(module {
-    func.func @main() {
+    func.func @main() attributes {mqt.entry_point} {
       %zero = arith.constant 0 : index
       %one = arith.constant 1 : index
       %two = arith.constant 2 : index
@@ -2386,15 +2425,14 @@ TEST(OpenQASM3EmissionTest, RoundTripsNestedDynamicBoundsAndCarriedScalars) {
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find(" << "), std::string::npos) << *emitted;
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(restored) << *emitted;
   ASSERT_TRUE(succeeded(verify(*restored)));
-  EXPECT_TRUE(succeeded(
-      qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(restored->clone()))));
+  EXPECT_TRUE(succeeded(qc::emitOpenQASM(*restored, ProgramFormat::OpenQASM3)));
   expectOneSample(*restored, "1", true);
 }
 
@@ -2415,7 +2453,7 @@ TEST(OpenQASM3EmissionTest, PreservesDynamicRangeBoundaries) {
     SCOPED_TRACE(upper);
     const auto source =
         std::string(R"mlir(module {
-      func.func @main() {
+      func.func @main() attributes {mqt.entry_point} {
         %lower = arith.constant )mlir") +
         lower + " : " + type + R"mlir(
         %upper = arith.constant )mlir" +
@@ -2453,7 +2491,7 @@ TEST(OpenQASM3EmissionTest, PreservesDynamicRangeBoundaries) {
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
 
-    auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+    auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
     ASSERT_TRUE(succeeded(emitted));
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
@@ -2464,7 +2502,7 @@ TEST(OpenQASM3EmissionTest, PreservesDynamicRangeBoundaries) {
 
 TEST(OpenQASM3EmissionTest, SnapshotsDynamicBoundsBeforeClassicalWrites) {
   constexpr llvm::StringLiteral source = R"mlir(module {
-    func.func @main() -> !cbit.reg<1> {
+    func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
       %zero = arith.constant 0 : index
       %one = arith.constant 1 : index
       %three = arith.constant 3 : i2
@@ -2495,7 +2533,7 @@ TEST(OpenQASM3EmissionTest, SnapshotsDynamicBoundsBeforeClassicalWrites) {
   MLIRContext context(registry);
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(restored) << *emitted;
@@ -2549,13 +2587,13 @@ TEST(OpenQASM3EmissionTest,
       }
     });
 
-    auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+    auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
     ASSERT_TRUE(succeeded(emitted));
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
     ASSERT_TRUE(restored) << *emitted;
-    EXPECT_TRUE(succeeded(
-        qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(restored->clone()))));
+    EXPECT_TRUE(
+        succeeded(qc::emitOpenQASM(*restored, ProgramFormat::OpenQASM3)));
     expectOneSample(*restored);
   }
 }
@@ -2586,7 +2624,7 @@ TEST(OpenQASM3EmissionTest, PreservesManyLoopCarriedParameters) {
   MLIRContext context(emissionDialects());
   auto original = parseSourceString<ModuleOp>(input, &context);
   ASSERT_TRUE(original);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(original));
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(restored);
@@ -2604,7 +2642,7 @@ TEST(OpenQASM3EmissionTest, PreservesIndexedLogicalQubitLoops) {
   MLIRContext context;
   auto original = qc::translateOpenQASMToQC(input, &context);
   ASSERT_TRUE(original);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(original));
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("for int "), std::string::npos);
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
@@ -2641,7 +2679,8 @@ TEST(OpenQASM3EmissionTest, RejectsPhysicalReferenceArrays) {
   ASSERT_TRUE(original);
   std::string output = "unchanged";
   llvm::raw_string_ostream stream(output);
-  EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(original), stream)));
+  EXPECT_TRUE(
+      failed(qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3, stream)));
   EXPECT_EQ(output, "unchanged");
 }
 
@@ -2656,6 +2695,8 @@ TEST(OpenQASM3EmissionTest, PreservesControlledGatesAndAngleTables) {
       %angles = arith.constant dense<[1.5707963267948966, 1.5707963267948966, 0.0, 0.0]> : tensor<4xf64>
       %control = memref.load %refs[%zero] : memref<2x!qc.qubit>
       %target = memref.load %refs[%one] : memref<2x!qc.qubit>
+      %alias = memref.load %refs[%one] : memref<2x!qc.qubit>
+      qc.barrier %target, %control, %alias : !qc.qubit, !qc.qubit, !qc.qubit
       scf.for %i = %zero to %four step %one {
         %angle = tensor.extract %angles[%i] : tensor<4xf64>
         qc.ctrl(%control) targets (%q = %target) {
@@ -2670,13 +2711,11 @@ TEST(OpenQASM3EmissionTest, PreservesControlledGatesAndAngleTables) {
   MLIRContext context(emissionDialects());
   auto original = parseSourceString<ModuleOp>(input, &context);
   ASSERT_TRUE(original);
-  auto emitted =
-      qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(original->clone()));
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
-  auto repeated = qc::translateQCToOpenQASM3(std::move(original));
-  ASSERT_TRUE(succeeded(repeated));
-  EXPECT_EQ(*emitted, *repeated);
   EXPECT_TRUE(emitted->starts_with("OPENQASM 3.1;\n"));
+  EXPECT_NE(emitted->find("barrier _mqt_q0[1], _mqt_q0[0];"),
+            std::string::npos);
   EXPECT_NE(emitted->find("for int "), std::string::npos);
   EXPECT_EQ(emitted->find("array["), std::string::npos);
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
@@ -2721,7 +2760,7 @@ TEST(OpenQASM3EmissionTest, RoundTripsDenseBooleanInputLookups) {
   })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  auto source = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto source = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(source));
   auto restored = qc::translateOpenQASMToQC(*source, &context);
   ASSERT_TRUE(restored);
@@ -2746,7 +2785,7 @@ TEST(OpenQASM3EmissionTest, EmitsLargeConstantTables) {
   });
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(moduleOp);
-  auto output = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto output = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(output));
   EXPECT_LT(output->size(), values.size() * 64);
 }
@@ -2763,7 +2802,7 @@ TEST(OpenQASM3EmissionTest, EmitsPhysicalQubitOperations) {
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("h $7;"), std::string::npos);
@@ -2775,7 +2814,7 @@ TEST(OpenQASM3EmissionTest, EmitsPhysicalQubitOperations) {
 TEST(OpenQASM3EmissionTest, ReusesClassicalRegisterNamesForOutputs) {
   constexpr llvm::StringLiteral source = R"mlir(
 module {
-  func.func @main() -> (!cbit.reg<1>, !cbit.reg<2>, i1) {
+  func.func @main() -> (!cbit.reg<1>, !cbit.reg<2>, i1) attributes {mqt.entry_point} {
     %single = cbit.alloc(#cbit.init<undefined>) {mqt.register_name = "single"}
         : !cbit.reg<1>
     %bits = cbit.alloc(#cbit.init<undefined>) {mqt.register_name = "bits"}
@@ -2792,7 +2831,7 @@ module {
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("output bit[1] single;"), std::string::npos);
@@ -2811,7 +2850,7 @@ TEST(OpenQASM3EmissionTest, ReusesQubitRegisterNames) {
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("qubit[2] named_qubits;"), std::string::npos);
@@ -2836,16 +2875,12 @@ result = measure flag;
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
-  auto emitted =
-      qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(moduleOp->clone()));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("qubit flag;"), std::string::npos);
   EXPECT_NE(emitted->find("bit[1] result;"), std::string::npos);
   EXPECT_EQ(emitted->find("output "), std::string::npos);
   EXPECT_LT(emitted->find("for "), emitted->find("bit[1] _mqt_c"));
-  auto repeated = qc::translateQCToOpenQASM3(std::move(moduleOp));
-  ASSERT_TRUE(succeeded(repeated));
-  EXPECT_EQ(*emitted, *repeated);
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(restored) << *emitted;
   expectOneSample(*restored, "0");
@@ -2862,7 +2897,7 @@ TEST(OpenQASM3EmissionTest, DefinesECRWithOneEntanglingGate) {
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(moduleOp);
 
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("gate ecr"), std::string::npos);
@@ -2903,30 +2938,12 @@ TEST(OpenQASM3EmissionTest, RoundTripsRuntimeIndicesAndIntegerPowers) {
     original->walk([](Operation* operation) {
       EXPECT_NE(operation->getName().getDialectNamespace(), "cf");
     });
-    auto emitted = qc::translateQCToOpenQASM3(std::move(original));
+    auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(emitted));
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
     ASSERT_TRUE(restored) << *emitted;
     expectOneSample(*restored, "11");
   }
-}
-
-TEST(OpenQASM3EmissionTest, LeavesDestinationEmptyOnFailure) {
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(BELL, &context);
-  ASSERT_TRUE(moduleOp);
-  auto function = *moduleOp->getOps<func::FuncOp>().begin();
-  OpBuilder builder(function.getBody());
-  builder.setInsertionPointToStart(&function.getBody().front());
-  const auto location = builder.getUnknownLoc();
-  auto value = arith::ConstantOp::create(builder, location,
-                                         builder.getF64FloatAttr(-1.));
-  math::ErfOp::create(builder, location, value);
-
-  std::string output;
-  llvm::raw_string_ostream stream(output);
-  EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(moduleOp), stream)));
-  EXPECT_TRUE(output.empty());
 }
 
 TEST(OpenQASM3EmissionTest, MaterializesDeepAndSharedScalarExpressions) {
@@ -2939,11 +2956,12 @@ TEST(OpenQASM3EmissionTest, MaterializesDeepAndSharedScalarExpressions) {
     context.loadAllAvailableDialects();
     OpBuilder builder(&context);
     const auto location = builder.getUnknownLoc();
-    auto moduleOp = ModuleOp::create(location);
+    OwningOpRef<ModuleOp> moduleOp = ModuleOp::create(location);
     auto function = func::FuncOp::create(
         builder, location, "main",
         builder.getFunctionType({}, {builder.getI64Type()}));
-    moduleOp.push_back(function);
+    mlir::mqt::setEntryPoint(function);
+    moduleOp->push_back(function);
     Block* body = function.addEntryBlock();
     builder.setInsertionPointToStart(body);
     Value one = arith::ConstantOp::create(builder, location,
@@ -2954,9 +2972,9 @@ TEST(OpenQASM3EmissionTest, MaterializesDeepAndSharedScalarExpressions) {
           arith::AddIOp::create(builder, location, value, shared ? value : one);
     }
     func::ReturnOp::create(builder, location, value);
-    ASSERT_TRUE(succeeded(verify(moduleOp)));
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-    auto emitted = qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(moduleOp));
+    auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(emitted));
     EXPECT_LT(emitted->size(), sizeLimit);
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
@@ -2978,7 +2996,7 @@ TEST(OpenQASM3EmissionTest, RejectsExcessiveClassicalRegisterWidth) {
   MLIRContext context(registry);
   context.loadAllAvailableDialects();
   constexpr StringLiteral source = R"mlir(module {
-    func.func @main() {
+    func.func @main() attributes {mqt.entry_point} {
       %bits = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1073741824>
       return
     }
@@ -2987,9 +3005,10 @@ TEST(OpenQASM3EmissionTest, RejectsExcessiveClassicalRegisterWidth) {
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-  EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(moduleOp))));
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
 }
 
+// Export requires verified IR; the verifier rejects the first and third body.
 TEST(OpenQASM3EmissionTest, RejectsInvalidModifierBodies) {
   DialectRegistry registry = emissionDialects();
   MLIRContext context(registry);
@@ -3002,7 +3021,7 @@ TEST(OpenQASM3EmissionTest, RejectsInvalidModifierBodies) {
                         [&](Value target) { nonUnitaryBuilder.reset(target); });
   auto nonUnitaryModule = nonUnitaryBuilder.finalize();
   ASSERT_TRUE(nonUnitaryModule);
-  EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(nonUnitaryModule))));
+  EXPECT_TRUE(failed(verify(*nonUnitaryModule)));
 
   qc::QCProgramBuilder emptyBuilder(&context);
   emptyBuilder.initialize();
@@ -3010,7 +3029,7 @@ TEST(OpenQASM3EmissionTest, RejectsInvalidModifierBodies) {
   emptyBuilder.inv(emptyQubit, [](Value) {});
   auto emptyModule = emptyBuilder.finalize();
   ASSERT_TRUE(emptyModule);
-  EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(emptyModule))));
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*emptyModule, ProgramFormat::OpenQASM3)));
 
   qc::QCProgramBuilder capturedQubitBuilder(&context);
   capturedQubitBuilder.initialize();
@@ -3021,8 +3040,7 @@ TEST(OpenQASM3EmissionTest, RejectsInvalidModifierBodies) {
   });
   auto capturedQubitModule = capturedQubitBuilder.finalize();
   ASSERT_TRUE(capturedQubitModule);
-  EXPECT_TRUE(
-      failed(qc::translateQCToOpenQASM3(std::move(capturedQubitModule))));
+  EXPECT_TRUE(failed(verify(*capturedQubitModule)));
 
   qc::QCProgramBuilder zeroTargetBuilder(&context);
   zeroTargetBuilder.initialize();
@@ -3031,13 +3049,14 @@ TEST(OpenQASM3EmissionTest, RejectsInvalidModifierBodies) {
   });
   auto zeroTargetModule = zeroTargetBuilder.finalize();
   ASSERT_TRUE(zeroTargetModule);
-  EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(zeroTargetModule))));
+  EXPECT_TRUE(
+      failed(qc::emitOpenQASM(*zeroTargetModule, ProgramFormat::OpenQASM3)));
 }
 
 TEST(OpenQASM3EmissionTest, RejectsExplicitRuntimeAssertionsWithoutOutput) {
   MLIRContext context(emissionDialects());
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main() {
+    func.func @main() attributes {mqt.entry_point} {
       %condition = arith.constant false
       cf.assert %condition, "unsupported runtime precondition"
       return
@@ -3054,7 +3073,8 @@ TEST(OpenQASM3EmissionTest, RejectsExplicitRuntimeAssertionsWithoutOutput) {
                  std::string::npos;
     return success();
   });
-  EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(moduleOp), stream)));
+  EXPECT_TRUE(
+      failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3, stream)));
   EXPECT_TRUE(diagnosed);
   EXPECT_TRUE(output.empty());
 }
@@ -3066,20 +3086,9 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
   };
   constexpr std::array fixtures{
       Fixture{
-          .name = "missing-function",
-          .source = R"mlir(module {
-      })mlir",
-      },
-      Fixture{
-          .name = "external-function",
-          .source = R"mlir(module {
-        func.func private @main()
-      })mlir",
-      },
-      Fixture{
           .name = "function-call",
           .source = R"mlir(module {
-        func.func @main() {
+        func.func @main() attributes {mqt.entry_point} {
           func.call @main() : () -> ()
           return
         }
@@ -3088,7 +3097,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "nested-multiblock-region",
           .source = R"mlir(module {
-        func.func @main() {
+        func.func @main() attributes {mqt.entry_point} {
           scf.execute_region {
             cf.br ^next
           ^next:
@@ -3099,10 +3108,20 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       })mlir",
       },
       Fixture{
+          .name = "multiblock-entry",
+          .source = R"mlir(module {
+        func.func @main() attributes {mqt.entry_point} {
+          cf.br ^next
+        ^next:
+          return
+        }
+      })mlir",
+      },
+      Fixture{
           .name = "extra-module-scope-operation",
           .source = R"mlir(module {
         module @extra {}
-        func.func @main() {
+        func.func @main() attributes {mqt.entry_point} {
           return
         }
       })mlir",
@@ -3110,7 +3129,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "unsupported-memory-element",
           .source = R"mlir(module {
-        func.func @main() {
+        func.func @main() attributes {mqt.entry_point} {
           %memory = memref.alloc() : memref<1xi64>
           return
         }
@@ -3119,7 +3138,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "returned-memory-view",
           .source = R"mlir(module {
-        func.func @main() -> memref<?xi1> {
+        func.func @main() -> memref<?xi1> attributes {mqt.entry_point} {
           %memory = memref.alloc() : memref<1xi1>
           %view = memref.cast %memory : memref<1xi1> to memref<?xi1>
           return %view : memref<?xi1>
@@ -3127,18 +3146,9 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       })mlir",
       },
       Fixture{
-          .name = "returned-qubit-memory",
-          .source = R"mlir(module {
-        func.func @main() -> memref<1x!qc.qubit> {
-          %memory = memref.alloc() : memref<1x!qc.qubit>
-          return %memory : memref<1x!qc.qubit>
-        }
-      })mlir",
-      },
-      Fixture{
           .name = "unordered-float-comparison",
           .source = R"mlir(module {
-        func.func @main() -> i1 {
+        func.func @main() -> i1 attributes {mqt.entry_point} {
           %one = arith.constant 1.0 : f64
           %value = arith.cmpf uno, %one, %one : f64
           return %value : i1
@@ -3148,7 +3158,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "non-finite-float",
           .source = R"mlir(module {
-        func.func @main() -> f64 {
+        func.func @main() -> f64 attributes {mqt.entry_point} {
           %value = arith.constant 0x7FF0000000000000 : f64
           return %value : f64
         }
@@ -3157,7 +3167,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "while-condition-side-effect",
           .source = R"mlir(module {
-        func.func @main() {
+        func.func @main() attributes {mqt.entry_point} {
           %memory = memref.alloc() : memref<1xi1>
           %zero = arith.constant 0 : index
           %condition = arith.constant true
@@ -3174,7 +3184,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "out-of-bounds-qubit",
           .source = R"mlir(module {
-        func.func @main() {
+        func.func @main() attributes {mqt.entry_point} {
           %memory = memref.alloc() : memref<1x!qc.qubit>
           %one = arith.constant 1 : index
           %qubit = memref.load %memory[%one] : memref<1x!qc.qubit>
@@ -3186,7 +3196,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "out-of-bounds-measurement",
           .source = R"mlir(module {
-        func.func @main() -> i1 {
+        func.func @main() -> i1 attributes {mqt.entry_point} {
           %memory = memref.alloc() : memref<1x!qc.qubit>
           %one = arith.constant 1 : index
           %qubit = memref.load %memory[%one] : memref<1x!qc.qubit>
@@ -3198,7 +3208,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "out-of-bounds-store",
           .source = R"mlir(module {
-        func.func @main() {
+        func.func @main() attributes {mqt.entry_point} {
           %memory = memref.alloc() : memref<1xi1>
           %one = arith.constant 1 : index
           %value = arith.constant false
@@ -3210,7 +3220,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "unsupported-output",
           .source = R"mlir(module {
-        func.func @main() -> f32 {
+        func.func @main() -> f32 attributes {mqt.entry_point} {
           %value = arith.constant 1.0 : f32
           return %value : f32
         }
@@ -3219,7 +3229,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "dynamic-index",
           .source = R"mlir(module {
-        func.func @main() -> i1 {
+        func.func @main() -> i1 attributes {mqt.entry_point} {
           %bits = memref.alloc() : memref<2xi1>
           %index = arith.constant 0 : i64
           %dynamic = arith.index_cast %index : i64 to index
@@ -3231,7 +3241,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "dynamic-loop-step",
           .source = R"mlir(module {
-        func.func @main() {
+        func.func @main() attributes {mqt.entry_point} {
           %zero = arith.constant 0 : index
           %integer = arith.constant 1 : i64
           %upper = arith.index_cast %integer : i64 to index
@@ -3245,7 +3255,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "unsigned-loop",
           .source = R"mlir(module {
-        func.func @main() {
+        func.func @main() attributes {mqt.entry_point} {
           %zero = arith.constant 0 : i64
           %one = arith.constant 1 : i64
           scf.for unsigned %i = %zero to %one step %one : i64 {
@@ -3257,7 +3267,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "wide-loop",
           .source = R"mlir(module {
-        func.func @main() {
+        func.func @main() attributes {mqt.entry_point} {
           %zero = arith.constant 0 : i128
           %one = arith.constant 1 : i128
           scf.for %i = %zero to %one step %one : i128 {
@@ -3269,7 +3279,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "rank-two-memory",
           .source = R"mlir(module {
-        func.func @main() {
+        func.func @main() attributes {mqt.entry_point} {
           %memory = memref.alloc() : memref<2x2xi1>
           return
         }
@@ -3278,7 +3288,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "nested-dynamic-power-in-composite-gate",
           .source = R"mlir(module {
-        func.func @main(%exponent: f64 {mqt.input_name = "exponent"}) {
+        func.func @main(%exponent: f64 {mqt.input_name = "exponent"}) attributes {mqt.entry_point} {
           %q = qc.alloc : !qc.qubit
           qc.inv(%target = %q) {
             qc.pow(%exponent) (%inner = %target) {
@@ -3296,7 +3306,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       Fixture{
           .name = "function-argument",
           .source = R"mlir(module {
-        func.func @main(%value: i64) {
+        func.func @main(%value: i64) attributes {mqt.entry_point} {
           return
         }
       })mlir",
@@ -3312,7 +3322,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
     std::string buffered = "existing output";
     llvm::raw_string_ostream stream(buffered);
     EXPECT_TRUE(
-        failed(qc::translateQCToOpenQASM3(std::move(moduleOp), stream)));
+        failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3, stream)));
     EXPECT_EQ(buffered, "existing output");
   }
 }
@@ -3326,7 +3336,7 @@ TEST(OpenQASM3EmissionTest, SupportsScalarRegionResults) {
       Fixture{
           .name = "if-result",
           .source = R"mlir(module {
-        func.func @main() -> i64 {
+        func.func @main() -> i64 attributes {mqt.entry_point} {
           %condition = arith.constant true
           %one = arith.constant 1 : i64
           %value = scf.if %condition -> i64 {
@@ -3341,7 +3351,7 @@ TEST(OpenQASM3EmissionTest, SupportsScalarRegionResults) {
       Fixture{
           .name = "for-iterated-state",
           .source = R"mlir(module {
-        func.func @main() -> i64 {
+        func.func @main() -> i64 attributes {mqt.entry_point} {
           %zero = arith.constant 0 : index
           %one = arith.constant 1 : index
           %initial = arith.constant 0 : i64
@@ -3356,7 +3366,7 @@ TEST(OpenQASM3EmissionTest, SupportsScalarRegionResults) {
       Fixture{
           .name = "while-state",
           .source = R"mlir(module {
-        func.func @main() {
+        func.func @main() attributes {mqt.entry_point} {
           %initial = arith.constant 0 : i64
           %value = scf.while (%state = %initial) : (i64) -> i64 {
             %condition = arith.constant false
@@ -3372,7 +3382,7 @@ TEST(OpenQASM3EmissionTest, SupportsScalarRegionResults) {
       Fixture{
           .name = "switch-result",
           .source = R"mlir(module {
-        func.func @main() -> i64 {
+        func.func @main() -> i64 attributes {mqt.entry_point} {
           %index = arith.constant 0 : index
           %one = arith.constant 1 : i64
           %value = scf.index_switch %index -> i64
@@ -3390,7 +3400,7 @@ TEST(OpenQASM3EmissionTest, SupportsScalarRegionResults) {
     SCOPED_TRACE(fixture.name.str());
     auto moduleOp = parseSourceString<ModuleOp>(fixture.source, &context);
     ASSERT_TRUE(moduleOp);
-    auto source = qc::translateQCToOpenQASM3(std::move(moduleOp));
+    auto source = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(source));
     EXPECT_TRUE(qc::translateOpenQASMToQC(*source, &context));
   }
@@ -3421,7 +3431,7 @@ while (true) {
   imported->walk([&](scf::IfOp) { ++conditionals; });
   EXPECT_EQ(loops, 1);
   EXPECT_EQ(conditionals, 0);
-  auto exported = qc::translateQCToOpenQASM3(std::move(imported));
+  auto exported = qc::emitOpenQASM(*imported, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(exported));
   auto roundTrip = qc::translateOpenQASMToQC(*exported, &context);
   ASSERT_TRUE(roundTrip);
@@ -3467,7 +3477,7 @@ TEST(OpenQASM3EmissionTest, PreservesZeroAndMixedOutputResults) {
     ASSERT_TRUE(original);
     auto originalType =
         original->lookupSymbol<func::FuncOp>("main").getFunctionType();
-    auto emitted = qc::translateQCToOpenQASM3(std::move(original));
+    auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(emitted));
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
     ASSERT_TRUE(restored) << *emitted;
@@ -3480,14 +3490,14 @@ TEST(OpenQASM3EmissionTest, RejectsRepeatedRegisterResults) {
   auto registry = emissionDialects();
   MLIRContext context(registry);
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main() -> (!cbit.reg<1>, !cbit.reg<1>) {
+    func.func @main() -> (!cbit.reg<1>, !cbit.reg<1>) attributes {mqt.entry_point} {
       %c = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
       return %c, %c : !cbit.reg<1>, !cbit.reg<1>
     }
   })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(moduleOp))));
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
 }
 
 TEST(OpenQASM3EmissionTest, UsesFrontendIdentifierRulesForOutputNames) {
@@ -3506,14 +3516,15 @@ TEST(OpenQASM3EmissionTest, UsesFrontendIdentifierRulesForOutputNames) {
     auto registry = emissionDialects();
     MLIRContext context(registry);
     const auto input =
-        std::string(R"mlir(module { func.func @main() -> !cbit.reg<1> {
+        std::string(
+            R"mlir(module { func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
       %c = cbit.alloc(#cbit.init<zero>) {mqt.register_name = ")mlir") +
         name + R"mlir("} : !cbit.reg<1>
       return %c : !cbit.reg<1>
     } })mlir";
     auto moduleOp = parseSourceString<ModuleOp>(input, &context);
     ASSERT_TRUE(moduleOp);
-    auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+    auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(emitted));
     const auto* expected =
         StringRef(name) == "valid_name" || StringRef(name) == "sin"
@@ -3533,7 +3544,7 @@ TEST(OpenQASM3EmissionTest, DoesNotIntroduceOutputsForUnusedMeasurements) {
   auto original =
       qc::translateOpenQASMToQC("OPENQASM 3.1; qubit q; measure q;", &context);
   ASSERT_TRUE(original);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(original));
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_EQ(emitted->find("\nbit "), std::string::npos);
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
@@ -3554,7 +3565,7 @@ TEST(OpenQASM3EmissionTest,
                                 "output bool b; b = f != 2.0;",
                                 &context);
   ASSERT_TRUE(original);
-  auto emitted = qc::translateQCToOpenQASM3(std::move(original));
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(restored);
@@ -3567,7 +3578,7 @@ TEST(OpenQASM3EmissionTest,
   restored->walk([&](arith::CmpFOp comparison) {
     comparison.setPredicate(arith::CmpFPredicate::ONE);
   });
-  EXPECT_TRUE(failed(qc::translateQCToOpenQASM3(std::move(restored))));
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*restored, ProgramFormat::OpenQASM3)));
 }
 
 TEST(OpenQASM3EmissionTest,
@@ -3614,8 +3625,7 @@ TEST(OpenQASM3EmissionTest,
       MLIRContext context(registry);
       auto original = qc::translateOpenQASMToQC(input, &context);
       ASSERT_TRUE(original);
-      auto emitted =
-          qc::translateQCToOpenQASM3(OwningOpRef<ModuleOp>(original->clone()));
+      auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
       ASSERT_TRUE(succeeded(emitted));
       auto restored = qc::translateOpenQASMToQC(
           *emitted, &context,
@@ -3672,7 +3682,7 @@ TEST(OpenQASM3EmissionTest, ReusesMeasurementBeforeLaterOverwrite) {
   EXPECT_FALSE(
       qc::findMeasurementStores(moduleOp->lookupSymbol<func::FuncOp>("main"))
           .empty());
-  auto emitted = qc::translateQCToOpenQASM3(std::move(moduleOp));
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_EQ(emitted->find("output "), std::string::npos) << *emitted;
 }

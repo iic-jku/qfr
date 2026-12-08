@@ -58,9 +58,21 @@ void setUnitaryFunction(Operation* operation);
 /// Check that the entry function returns no quantum values.
 [[nodiscard]] LogicalResult verifyEntryPointResults(func::FuncOp function);
 
-/// Check that dynamic quantum allocations belong to the program entry block.
+/// Check dynamic quantum allocation placement.
 ///
-/// Modules without an entry point must not contain dynamic quantum allocations.
-/// Nested modules have separate program scopes.
+/// An allocation in the entry block of the program entry point may live until
+/// the program ends. Any other allocation must be released in the block that
+/// allocates it. Modules without an entry point must not contain dynamic
+/// quantum allocations. Nested modules have separate program scopes.
 [[nodiscard]] LogicalResult verifyQuantumAllocations(ModuleOp moduleOp);
+
+/// Check that every dynamic quantum allocation is in the entry block of the
+/// program entry point.
+///
+/// This is stricter than `verifyQuantumAllocations` and serves consumers that
+/// need all qubits allocated up front, such as mapping and QIR conversion.
+/// Modules without an entry point must not contain dynamic quantum allocations.
+[[nodiscard]] LogicalResult
+verifyEntryBlockQuantumAllocations(ModuleOp moduleOp);
+
 } // namespace mlir::mqt

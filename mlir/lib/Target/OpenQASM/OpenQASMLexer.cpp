@@ -14,17 +14,29 @@
 
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/APSInt.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/ConvertUTF.h"
+#include "llvm/Support/Error.h"
 
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <optional>
+#include <system_error>
 #include <utility>
+
+#ifdef __APPLE__
+#include <cerrno>
+#include <xlocale.h>
+#endif
 
 namespace mlir::openqasm::frontend::detail {
 
@@ -105,6 +117,7 @@ decodeCodePoint(const char* position, const char* end) {
       .Case("output", TokenKind::Output)
       .Case("barrier", TokenKind::Barrier)
       .Case("reset", TokenKind::Reset)
+      .Case("delay", TokenKind::Delay)
       .Case("measure", TokenKind::Measure)
       .Case("if", TokenKind::If)
       .Case("else", TokenKind::Else)
@@ -136,8 +149,34 @@ decodeCodePoint(const char* position, const char* end) {
       .Cases({"end", "return"}, TokenKind::UnsupportedKeyword)
       .Cases({"pragma", "readonly", "mutable"}, TokenKind::UnsupportedKeyword)
       .Cases({"complex", "void", "stretch"}, TokenKind::UnsupportedKeyword)
-      .Cases({"durationof", "delay", "im"}, TokenKind::UnsupportedKeyword)
+      .Cases({"durationof", "im"}, TokenKind::UnsupportedKeyword)
       .Default(TokenKind::Identifier);
+}
+
+std::optional<uint64_t> Token::exactUnsignedValue() const {
+  if (kind == TokenKind::IntegerLiteral && !wideInteger) {
+    return intValue;
+  }
+  if (kind != TokenKind::FloatLiteral) {
+    return std::nullopt;
+  }
+  // Binary128 represents every uint64_t exactly, including integer-valued
+  // decimal or scientific literals that lose precision in binary64.
+  llvm::SmallString<32> digits;
+  llvm::copy_if(spelling, std::back_inserter(digits),
+                [](char ch) { return ch != '_'; });
+  APFloat number(APFloat::IEEEquad());
+  const auto status = llvm::expectedToOptional(
+      number.convertFromString(digits, APFloat::rmNearestTiesToEven));
+  llvm::APSInt ticks(64);
+  bool exact = false;
+  if (status != APFloat::opOK ||
+      number.convertToInteger(ticks, APFloat::rmTowardZero, &exact) !=
+          APFloat::opOK ||
+      !exact) {
+    return std::nullopt;
+  }
+  return ticks.getZExtValue();
 }
 
 StringRef describe(const TokenKind kind) {
@@ -250,6 +289,34 @@ Token Lexer::lexIdentifierOrKeyword(const char* start) {
   return token;
 }
 
+/// Convert decimal floating-point digits without separators, correctly
+/// rounded. Return false if `digits` is not a complete decimal literal.
+static bool parseDecimalFloat(llvm::SmallString<32>& digits, double& value) {
+// libc++ never defines __cpp_lib_to_chars and ships floating-point from_chars
+// in its dylib only from LLVM 20 (macOS 26), as its availability macro reports.
+#if (defined(_LIBCPP_VERSION) &&                                               \
+     defined(_LIBCPP_AVAILABILITY_HAS_FROM_CHARS_FLOATING_POINT) &&            \
+     _LIBCPP_AVAILABILITY_HAS_FROM_CHARS_FLOATING_POINT) ||                    \
+    (!defined(_LIBCPP_VERSION) && defined(__cpp_lib_to_chars))
+  const auto [end, error] =
+      std::from_chars(digits.begin(), digits.end(), value);
+  if (error != std::errc::result_out_of_range) {
+    return error == std::errc{} && end == digits.end();
+  }
+#elif defined(__APPLE__)
+  // Older macOS targets lack it; strtod_l rounds correctly, too, and a null
+  // locale selects the C locale (xlocale(3)).
+  errno = 0;
+  char* end = nullptr;
+  value = strtod_l(digits.c_str(), &end, nullptr);
+  if (errno != ERANGE) {
+    return end == digits.end();
+  }
+#endif
+  // APFloat keeps the previous underflow and overflow results.
+  return !StringRef(digits).getAsDouble(value);
+}
+
 Token Lexer::lexNumber(const char* start) {
   const auto isSeparator = [](const char value) { return value == '_'; };
   unsigned radix = 10;
@@ -307,8 +374,7 @@ Token Lexer::lexNumber(const char* start) {
       });
   if (isFloat) {
     token.kind = TokenKind::FloatLiteral;
-    if (invalidSeparators ||
-        StringRef(normalized).getAsDouble(token.floatValue) ||
+    if (invalidSeparators || !parseDecimalFloat(normalized, token.floatValue) ||
         !std::isfinite(token.floatValue)) {
       token.kind = TokenKind::Error;
     }

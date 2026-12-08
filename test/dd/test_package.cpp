@@ -426,7 +426,7 @@ TEST(DDPackageTest, NegativeControl) {
 
 TEST(DDPackageTest, IdentityTrace) {
   auto dd = value(Package::create(4));
-  auto const fullTrace = dd->trace(Package::makeIdent(), 4);
+  auto const fullTrace = value(dd->trace(Package::makeIdent(), 4));
 
   ASSERT_EQ(fullTrace.r, 1.);
 }
@@ -434,14 +434,14 @@ TEST(DDPackageTest, IdentityTrace) {
 TEST(DDPackageTest, CNotKronTrace) {
   auto dd = value(Package::create(4));
   auto const cxGate = getDD(TestGate(Control{1}, 0, Fixture::X), *dd);
-  auto const cxGateKron = dd->kronecker(cxGate, cxGate, 2);
-  auto const fullTrace = dd->trace(cxGateKron, 4);
+  auto const cxGateKron = value(dd->kronecker(cxGate, cxGate, 2));
+  auto const fullTrace = value(dd->trace(cxGateKron, 4));
   ASSERT_EQ(fullTrace, 0.25);
 }
 
 TEST(DDPackageTest, PartialIdentityTrace) {
   auto dd = value(Package::create(2));
-  auto const tr = dd->partialTrace(Package::makeIdent(), {false, true});
+  auto const tr = value(dd->partialTrace(Package::makeIdent(), {false, true}));
   auto const mul = dd->multiply(tr, tr);
   EXPECT_EQ(RealNumber::val(mul.w.r), 1.);
 }
@@ -449,9 +449,9 @@ TEST(DDPackageTest, PartialIdentityTrace) {
 TEST(DDPackageTest, PartialSWapMatTrace) {
   auto dd = value(Package::create(2));
   auto const swapGate = getDD(TestGate(Targets{0, 1}, Fixture::SWAP), *dd);
-  auto const ptr = dd->partialTrace(swapGate, {true, false});
-  auto const fullTrace = dd->trace(ptr, 1);
-  auto const fullTraceOriginal = dd->trace(swapGate, 2);
+  auto const ptr = value(dd->partialTrace(swapGate, {true, false}));
+  auto const fullTrace = value(dd->trace(ptr, 1));
+  auto const fullTraceOriginal = value(dd->trace(swapGate, 2));
   EXPECT_EQ(RealNumber::val(ptr.w.r), 0.5);
   // Check that successively tracing out subsystems is the same as computing the
   // full trace from the beginning
@@ -477,7 +477,7 @@ TEST(DDPackageTest, PartialTraceMatchesDenseOracleAcrossIdentityLevels) {
            value(package.makeDDFromMatrix(input)),
        }) {
     const auto dense = value(dd::getMatrix(matrix, 3));
-    const auto fullTrace = package.trace(matrix, 3);
+    const auto fullTrace = value(package.trace(matrix, 3));
     for (size_t mask = 0; mask < 8; ++mask) {
       SCOPED_TRACE(mask);
       const size_t removed = std::popcount(mask);
@@ -501,8 +501,8 @@ TEST(DDPackageTest, PartialTraceMatchesDenseOracleAcrossIdentityLevels) {
           }
         }
       }
-      const auto result = package.partialTrace(
-          matrix, {(mask & 1U) != 0, (mask & 2U) != 0, (mask & 4U) != 0});
+      const auto result = value(package.partialTrace(
+          matrix, {(mask & 1U) != 0, (mask & 2U) != 0, (mask & 4U) != 0}));
       const auto actual = value(dd::getMatrix(result, 3 - removed));
       for (size_t row = 0; row < dimension; ++row) {
         for (size_t col = 0; col < dimension; ++col) {
@@ -529,12 +529,12 @@ TEST(DDPackageTest, PartialTraceKeepInnerQubits) {
   const auto swapGate = getDD(TestGate(Targets{0, 1}, Fixture::SWAP), *dd);
   auto swapKron = swapGate;
   for (std::size_t i = 0; i < 3; ++i) {
-    swapKron = dd->kronecker(swapKron, swapGate, 2);
+    swapKron = value(dd->kronecker(swapKron, swapGate, 2));
   }
-  auto const fullTraceOriginal = dd->trace(swapKron, numQubits);
-  auto const ptr = dd->partialTrace(
-      swapKron, {true, true, false, false, false, false, true, true});
-  auto const fullTrace = dd->trace(ptr, 4);
+  auto const fullTraceOriginal = value(dd->trace(swapKron, numQubits));
+  auto const ptr = value(dd->partialTrace(
+      swapKron, {true, true, false, false, false, false, true, true}));
+  auto const fullTrace = value(dd->trace(ptr, 4));
   EXPECT_EQ(RealNumber::val(ptr.w.r), 0.25);
   EXPECT_EQ(fullTrace.r, 0.0625);
   // Check that successively tracing out subsystems is the same as computing the
@@ -551,9 +551,9 @@ TEST(DDPackageTest, TraceComplexity) {
     const auto hGate = getDD(TestGate(0, Fixture::H), *dd);
     auto hKron = hGate;
     for (std::size_t i = 0; i < numQubits - 1; ++i) {
-      hKron = dd->kronecker(hKron, hGate, 1);
+      hKron = value(dd->kronecker(hKron, hGate, 1));
     }
-    dd->trace(hKron, numQubits);
+    value(dd->trace(hKron, numQubits));
     const auto& stats = computeTable.getStats();
     ASSERT_EQ(stats.lookups, (2 * numQubits) - 1);
     ASSERT_EQ(stats.hits, numQubits - 1);
@@ -570,7 +570,7 @@ TEST(DDPackageTest, KeepBottomQubitsPartialTraceComplexity) {
   const auto hGate = getDD(TestGate(0, Fixture::H), *dd);
   auto hKron = hGate;
   for (std::size_t i = 0; i < numQubits - 1; ++i) {
-    hKron = dd->kronecker(hKron, hGate, 1);
+    hKron = value(dd->kronecker(hKron, hGate, 1));
   }
 
   constexpr std::size_t maxNodeVal = 6;
@@ -580,8 +580,8 @@ TEST(DDPackageTest, KeepBottomQubitsPartialTraceComplexity) {
     // Store the number of lookups performed so far for the six bottom qubits
     lookupValues[i] = value(uniqueTable.getStats(i)).lookups;
   }
-  dd->partialTrace(hKron,
-                   {false, false, false, false, false, false, true, true});
+  value(dd->partialTrace(
+      hKron, {false, false, false, false, false, false, true, true}));
   for (std::size_t i = 0; i < maxNodeVal; ++i) {
     // Check that the partial trace computation performs no additional lookups
     // on the bottom qubits that are not eliminated
@@ -599,9 +599,9 @@ TEST(DDPackageTest, PartialTraceComplexity) {
   const auto hGate = getDD(TestGate(0, Fixture::H), *dd);
   auto hKron = hGate;
   for (std::size_t i = 0; i < numQubits - 2; ++i) {
-    hKron = dd->kronecker(hKron, hGate, 1);
+    hKron = value(dd->kronecker(hKron, hGate, 1));
   }
-  hKron = dd->kronecker(hKron, Package::makeIdent(), 1);
+  hKron = value(dd->kronecker(hKron, Package::makeIdent(), 1));
 
   constexpr std::size_t maxNodeVal = 6;
   std::array<std::size_t, maxNodeVal + 1> lookupValues{};
@@ -610,8 +610,8 @@ TEST(DDPackageTest, PartialTraceComplexity) {
     lookupValues[i] = value(uniqueTable.getStats(i)).lookups;
   }
 
-  dd->partialTrace(
-      hKron, {true, false, false, false, false, false, false, true, true});
+  value(dd->partialTrace(
+      hKron, {true, false, false, false, false, false, false, true, true}));
   for (std::size_t i = 1; i < maxNodeVal; ++i) {
     // Check that the number of lookups scales with the number of paths in the
     // DD
@@ -1634,8 +1634,8 @@ TEST(DDPackageTest, SpecialCaseTerminal) {
   EXPECT_EQ(dd->vUniqueTable.lookup(one.p), one.p);
 
   auto const zero = vEdge::zero();
-  EXPECT_TRUE(dd->kronecker(zero, one, 0).isZeroTerminal());
-  EXPECT_TRUE(dd->kronecker(one, one, 0).isOneTerminal());
+  EXPECT_TRUE(value(dd->kronecker(zero, one, 0)).isZeroTerminal());
+  EXPECT_TRUE(value(dd->kronecker(one, one, 0)).isOneTerminal());
 
   EXPECT_EQ(value(one.getValueByPath(0, "")), 1.);
   EXPECT_EQ(value(dd::getValueByIndex(one, 0)), 1.);
@@ -1647,7 +1647,7 @@ TEST(DDPackageTest, SpecialCaseTerminal) {
 TEST(DDPackageTest, KroneckerProduct) {
   auto dd = value(Package::create(2));
   auto const x = getDD(TestGate(0, Fixture::X), *dd);
-  auto const kronecker = dd->kronecker(x, x, 1);
+  auto const kronecker = value(dd->kronecker(x, x, 1));
   EXPECT_EQ(kronecker.p->v, 1);
   EXPECT_TRUE(kronecker.p->e[0].isZeroTerminal());
   EXPECT_EQ(kronecker.p->e[0], kronecker.p->e[3]);
@@ -1658,14 +1658,14 @@ TEST(DDPackageTest, KroneckerProduct) {
   EXPECT_TRUE(kronecker.p->e[1].p->e[1].isOneTerminal());
   EXPECT_EQ(kronecker.p->e[1].p->e[1], kronecker.p->e[1].p->e[2]);
 
-  auto const kronecker2 = dd->kronecker(x, x, 1);
+  auto const kronecker2 = value(dd->kronecker(x, x, 1));
   EXPECT_EQ(kronecker, kronecker2);
 }
 
 TEST(DDPackageTest, KroneckerProductVectors) {
   auto dd = value(Package::create(2));
   auto const zeroState = value(makeZeroState(1, *dd));
-  auto const kronecker = dd->kronecker(zeroState, zeroState, 1);
+  auto const kronecker = value(dd->kronecker(zeroState, zeroState, 1));
 
   auto const expected = value(makeZeroState(2, *dd));
   EXPECT_EQ(kronecker, expected);
@@ -1678,7 +1678,7 @@ TEST(DDPackageTest, KroneckerIdentityHandling) {
   // create a single qubit identity
   auto const id = Package::makeIdent();
   // kronecker both DDs
-  const auto combined = dd->kronecker(h, id, 1);
+  const auto combined = value(dd->kronecker(h, id, 1));
   const auto matrix = value(dd::getMatrix(combined, dd->qubits()));
   const auto expectedMatrix = CMat{
       {SQRT2_2, 0, 0, 0, SQRT2_2, 0, 0, 0},
@@ -1705,7 +1705,7 @@ TEST(DDPackageTest, KroneckerRespectsBottomWidthAcrossCalls) {
     for (const size_t width : {1U, 2U, 3U, 2U, 1U}) {
       SCOPED_TRACE(width);
       const auto bottomDense = value(dd::getMatrix(bottom, width));
-      const auto result = package.kronecker(top, bottom, width);
+      const auto result = value(package.kronecker(top, bottom, width));
       const auto actual = value(dd::getMatrix(result, width + 1));
       const auto dim = bottomDense.size();
       for (size_t row = 0; row < actual.size(); ++row) {
@@ -1724,7 +1724,7 @@ TEST(DDPackageTest, KroneckerRespectsIndexModeAcrossCalls) {
   const auto top = value(package.makeGateDD(H_MAT, 2));
   const auto bottom = value(package.makeGateDD(X_MAT, 0));
   for (const bool shift : {true, false, false, true}) {
-    const auto result = package.kronecker(top, bottom, 1, shift);
+    const auto result = value(package.kronecker(top, bottom, 1, shift));
     const auto expected = package.multiply(
         value(package.makeGateDD(H_MAT, shift ? 3 : 2)), bottom);
     EXPECT_EQ(value(dd::getMatrix(result, 4)),
@@ -1795,10 +1795,10 @@ TEST(DDPackageTest, MatrixViewsValidateDimensionsAndQubits) {
   EXPECT_EQ(errorCode([&] { return package.makeDDFromMatrix(3, entry); }),
             std::errc::invalid_argument);
   EXPECT_EQ(errorCode([&] { return package.makeDDFromMatrix(32, entry); }),
-            std::errc::state_not_recoverable);
+            std::errc::invalid_argument);
   EXPECT_EQ(
       errorCode([&] { return package.makeDDFromMatrix(CMat(32, CVec(32))); }),
-      std::errc::state_not_recoverable);
+      std::errc::invalid_argument);
   const std::array<Qubit, 4> targets{3, 0, 2, 1};
   const std::vector<std::complex<fp>> matrix(256);
   EXPECT_EQ(errorCode([&] { return package.makeGateDD(scalar, targets); }),
@@ -2624,9 +2624,10 @@ TEST(DDPackageTest, expectationValueGlobalOperators) {
     auto globalHadamard = singleSiteHadamard;
 
     for (Qubit i = 1; i < nrQubits; ++i) {
-      globalX = dd->kronecker(globalX, singleSiteX, 1);
-      globalZ = dd->kronecker(globalZ, singleSiteZ, 1);
-      globalHadamard = dd->kronecker(globalHadamard, singleSiteHadamard, 1);
+      globalX = value(dd->kronecker(globalX, singleSiteX, 1));
+      globalZ = value(dd->kronecker(globalZ, singleSiteZ, 1));
+      globalHadamard =
+          value(dd->kronecker(globalHadamard, singleSiteHadamard, 1));
     }
 
     // Global Expectation values
@@ -3440,8 +3441,8 @@ TEST(DDPackageTest, WideHadamardMatricesPreserveRootScale) {
   };
   check(matrix, width, expected);
   check(package->conjugateTranspose(matrix), width, expected);
-  check(package->partialTrace(matrix, std::vector<bool>(width, false)), width,
-        expected);
+  check(value(package->partialTrace(matrix, std::vector<bool>(width, false))),
+        width, expected);
   auto other = value(Package::create(width));
   check(other->transfer(matrix), width, expected);
   for (const bool binary : {false, true}) {
@@ -3453,8 +3454,10 @@ TEST(DDPackageTest, WideHadamardMatricesPreserveRootScale) {
   }
   const auto h = value(package->makeGateDD(H_MAT, 0));
   for (size_t repetition = 0; repetition < 2; ++repetition) {
-    check(package->kronecker(matrix, h, 1), width + 1, expected * SQRT2_2);
-    check(package->kronecker(h, matrix, width), width + 1, expected * SQRT2_2);
+    check(value(package->kronecker(matrix, h, 1)), width + 1,
+          expected * SQRT2_2);
+    check(value(package->kronecker(h, matrix, width)), width + 1,
+          expected * SQRT2_2);
     EXPECT_TRUE(dd::isIdentity(package->multiply(matrix, matrix), false));
   }
   package->garbageCollect(true);
@@ -3555,7 +3558,7 @@ TEST(DDPackageTest, KroneckerRestoresNormalizationAfterInterningChanges) {
   const auto nearer = package->cn.lookup(dominant - (.5 * RealNumber::eps));
   ASSERT_NE(nearer.r, initial.r);
   for (size_t repetition = 0; repetition < 2; ++repetition) {
-    const auto result = package->kronecker(x, y, 1);
+    const auto result = value(package->kronecker(x, y, 1));
     EXPECT_NEAR(std::abs(value(dd::getValueByIndex(result, 0)) - expected), 0.,
                 1e-13);
   }

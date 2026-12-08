@@ -45,7 +45,9 @@ namespace qir {
 /// @return Whether an irreversible boundary was found and truncated.
 /// Returns an owned error for an unsupported profile, signature or effects.
 /// Base Profile extraction additionally rejects non-terminal irreversible
-/// regions and defined helpers; neither profile supports indirect calls.
+/// regions, return values computed in that region, and defined helpers.
+/// It preserves the entry point's exit code. Neither profile supports indirect
+/// calls.
 llvm::Expected<bool> prepareForStateExtraction(llvm::Function& entryPoint);
 
 /// Return program qubit IDs in output order for deferred sampling.
@@ -57,19 +59,23 @@ llvm::Expected<bool> prepareForStateExtraction(llvm::Function& entryPoint);
 std::optional<std::vector<uintptr_t>>
 getStaticSamplingOutputs(const llvm::Function& entryPoint);
 
-/// Whether repeated executions depend only on quantum measurement outcomes.
-///
-/// Inspect the optimized entry point. Branch sampling supports classical loops,
-/// stack-local memory, constant globals, and QIR qubit/result resources. Native
-/// heap objects, remaining helper calls, pointer-address observations, external
-/// effects, and module constructors/destructors require ordinary execution.
-/// Runtime declarations must already have passed the JIT's ABI validation.
-bool canSampleBranches(const llvm::Function& entryPoint);
+/// How an optimized entry point can replay measurement paths.
+enum class BranchSampling : uint8_t {
+  PerShot,
+  Grouped,
+  GroupedWithControls,
+  TerminalTrial,
+};
 
-/// Whether a replayable entry point has no feedback or explicit reset.
+/// Classify replay after runtime declarations pass the JIT's ABI validation.
 ///
-/// Requires @ref canSampleBranches. Runtime tracking must still check gates on
-/// measured wires and qubit reuse before accepting a deferred sampling trial.
-bool canDeferMeasurements(const llvm::Function& entryPoint);
+/// Replay supports classical loops, stack-local memory, constant globals,
+/// QIR qubit/result resources and local storage consumed by a controlled gate.
+/// Managed controls can use terminal sampling when no control-flow path
+/// applies gates or allocates qubits after a measurement or release.
+/// Other heap objects, helper calls, pointer-address observations, native
+/// effects and module constructors/destructors require per-shot execution.
+/// Runtime checks protect deferred measurements and qubit reuse.
+BranchSampling classifyBranchSampling(const llvm::Function& entryPoint);
 
 } // namespace qir

@@ -130,7 +130,6 @@ void walkProgramGraph(MutableArrayRef<WireIterator> wires,
 
         if (nqubits > wires.size()) {
           llvm::reportFatalInternalError("more input qubits than wires");
-          return;
         }
 
         // Single-qubit operations and sources are immediately ready.

@@ -13,17 +13,18 @@
 #include "mqt/Compiler/ResultLayout.h"
 
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/iterator_range.h"
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
 #include <optional>
 #include <string>
 #include <utility>
-#include <vector>
 
 namespace mqt::runtime {
 
-/// Validated logical MSB-first outcomes and their multiplicities.
+/// Validated logical outcomes and their multiplicities.
 ///
 /// Ordered SHOTS additionally retain an outcome index for every shot.
 /// Histograms have no order; aggregate consumers sum projected collisions.
@@ -34,10 +35,12 @@ struct Readout {
 
 /// Decode distinct raw outcomes once, merging equal logical outcomes.
 ///
-/// Preserve shot order without materializing a logical string for every shot.
+/// Retain per-shot outcome indices for consumers that need sample order.
 [[nodiscard]] llvm::Expected<Readout>
-decodeOrderedShots(const std::vector<std::string>& samples,
-                   std::optional<size_t> width, size_t shots,
-                   const std::optional<mlir::ResultLayout>& layout);
+decodePackedReadout(const llvm::iterator_range<llvm::SplittingIterator>& rows,
+                    size_t rowCount, std::optional<size_t> width, size_t shots,
+                    const std::optional<mlir::ResultLayout>& layout,
+                    mlir::Endianness endianness = mlir::Endianness::MSB,
+                    bool retainOrder = true);
 
 } // namespace mqt::runtime

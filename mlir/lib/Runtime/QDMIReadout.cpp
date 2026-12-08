@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 namespace mqt::runtime {
@@ -58,14 +59,16 @@ Readout readout(const qdmi::Job& job, size_t width, size_t shots,
   const auto load = [&](bool loadSamples) -> llvm::Expected<Readout> {
     Readout result;
     if (loadSamples) {
-      auto values = job.getShots(programIndex);
+      auto values = qdmi::detail::getPackedShots(job, programIndex);
       if (!values) {
         return values.takeError();
       }
-      if (values->empty()) {
+      if (values->count == 0) {
         return result;
       }
-      return unwrap(decodeOrderedShots(*values, width, shots, layout));
+      return unwrap(decodePackedReadout(values->rows(), values->count, width,
+                                        shots, layout, mlir::Endianness::LSB,
+                                        samples));
     }
     auto counts = job.getCounts(programIndex);
     if (!counts) {
@@ -79,23 +82,24 @@ Readout readout(const qdmi::Job& job, size_t width, size_t shots,
     result.outcomes.reserve(counts->size());
     while (!counts->empty()) {
       auto entry = counts->extract(counts->begin());
+      // Convert the sorted histogram's keys as we take ownership of them.
+      std::ranges::reverse(entry.key());
       result.outcomes.emplace_back(std::move(entry.key()), entry.mapped());
     }
     return result;
   };
   auto loaded = load(samples);
-  if (!loaded || loaded->outcomes.empty()) {
-    const auto firstError = loaded ? "" : llvm::toString(loaded.takeError());
-    loaded = load(!samples);
-    if (!loaded) {
-      throw std::runtime_error("Cannot read QDMI results; " +
-                               std::string(samples ? "shots: " : "counts: ") +
-                               firstError +
-                               (samples ? "; counts: " : "; shots: ") +
-                               llvm::toString(loaded.takeError()));
+  if (!loaded) {
+    auto error = loaded.takeError();
+    const auto message = llvm::toStringWithoutConsuming(error);
+    // Consume the QDMI status inside LLVM so readout can keep C++ RTTI.
+    if (llvm::errorToErrorCode(std::move(error)) != std::errc::not_supported) {
+      throw std::runtime_error(message);
     }
+  } else if (!loaded->outcomes.empty()) {
+    return std::move(*loaded);
   }
-  auto result = std::move(*loaded);
+  auto result = unwrap(load(!samples));
   require(!result.outcomes.empty(),
           "QDMI returned no samples for a nonempty job.");
   return result;
@@ -104,8 +108,7 @@ Readout readout(const qdmi::Job& job, size_t width, size_t shots,
 size_t basisIndex(llvm::StringRef bits, llvm::ArrayRef<size_t> wires) {
   size_t index = 0;
   for (const auto wire : wires) {
-    index =
-        (index << 1U) | static_cast<size_t>(bits[bits.size() - wire - 1] - '0');
+    index = (index << 1U) | static_cast<size_t>(bits[wire] - '0');
   }
   return index;
 }
@@ -118,10 +121,9 @@ decodeSamples(const qdmi::Job& job, size_t width, size_t shots,
   std::vector<int8_t> values(product(shots, width));
   auto output = values.begin();
   const auto append = [&](const std::string& bits) {
-    output = std::ranges::transform(
-                 bits.rbegin(), bits.rend(), output,
-                 [](char bit) { return static_cast<int8_t>(bit - '0'); })
-                 .out;
+    output = std::ranges::transform(bits, output, [](char bit) {
+               return static_cast<int8_t>(bit - '0');
+             }).out;
   };
   if (!result.order.empty()) {
     for (const auto index : result.order) {
@@ -146,12 +148,12 @@ static void validateWires(const Readout& result, llvm::ArrayRef<size_t> wires) {
 }
 
 std::vector<double> marginalProbabilities(const Readout& result,
-                                          llvm::ArrayRef<size_t> wires,
-                                          size_t shots) {
-  validateShots(shots);
+                                          llvm::ArrayRef<size_t> wires) {
   validateWires(result, wires);
   std::vector<size_t> frequencies(dimension(wires.size()), 0);
+  size_t shots = 0;
   for (const auto& [bits, count] : result.outcomes) {
+    shots += count;
     frequencies[basisIndex(bits, wires)] += count;
   }
   std::vector<double> probabilities;
@@ -171,7 +173,7 @@ std::map<std::string, size_t> marginalCounts(const Readout& result,
     std::string key;
     key.reserve(wires.size());
     for (const auto wire : wires) {
-      key.push_back(bits[bits.size() - wire - 1]);
+      key.push_back(bits[wire]);
     }
     counts[std::move(key)] += count;
   }

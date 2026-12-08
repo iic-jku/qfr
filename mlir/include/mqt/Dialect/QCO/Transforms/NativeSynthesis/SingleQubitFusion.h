@@ -25,7 +25,13 @@ class RewritePatternSet;
 class RewriterBase;
 } // namespace mlir
 
+namespace mlir::qco {
+class UnitaryOpInterface;
+} // namespace mlir::qco
+
 namespace mlir::qco::decomposition {
+
+class SynthesisPhases;
 
 /// Combine rotations with a common generator before native lowering.
 ///
@@ -60,7 +66,7 @@ private:
 /// @p basis when no target is supplied.
 void populateFuseSingleQubitUnitaryRunsPatterns(
     RewritePatternSet& patterns, const CompilerTarget::SynthesisBasis& basis,
-    const CompilerTarget* target = nullptr);
+    const CompilerTarget* target = nullptr, SynthesisPhases* phases = nullptr);
 
 /// Populates patterns that compose profitable parameterized single-qubit runs.
 ///
@@ -72,6 +78,10 @@ void populateFuseSingleQubitUnitaryRunsPatterns(
 void populateParameterizedSingleQubitRunCompositionPatterns(
     RewritePatternSet& patterns, const CompilerTarget::SynthesisBasis& basis,
     const CompilerTarget* target = nullptr);
+
+/// Return whether independent Z rotations commute through every wire of the
+/// gate.
+[[nodiscard]] bool commutesWithZFrames(UnitaryOpInterface gate);
 
 /// Merge Z rotations through diagonal gates on native RZ or equatorial targets.
 ///

@@ -105,7 +105,7 @@ public:
   /// @param r The real part.
   /// @param i The imaginary part.
   /// @return The found or added complex number.
-  /// @see ComplexTable::lookup
+  /// @see RealNumberUniqueTable::lookup
   [[nodiscard]] Complex lookup(fp r, fp i);
 
   /// Preserve matrix root components, including nonzero values below tolerance.

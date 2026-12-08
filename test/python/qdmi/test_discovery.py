@@ -47,9 +47,10 @@ def test_discovers_record_manifest_without_importing_owner(monkeypatch: pytest.M
     manifest = "vendor/device/data/lib/device.qdmi.json"
     (tmp_path / "vendor").mkdir()
     (tmp_path / "vendor" / "__init__.py").write_text("raise RuntimeError\n")
-    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(".")
     second = "vendor/device/data/lib/second.qdmi.json"
-    monkeypatch.setattr(_qdmi_discovery, "entry_points", lambda **_: [_entry(tmp_path, [manifest, second])])
+    monkeypatch.setattr(_qdmi_discovery, "entry_points", lambda **_: [_entry(Path(), [manifest, second])])
 
     discovered: list[Path] = []
     _qdmi_discovery.discover_qdmi_manifests(discovered.append)
