@@ -503,6 +503,9 @@ public:
   [[nodiscard]] llvm::SmallVector<size_t>
   shortestPathBetween(size_t source, size_t target) const;
 
+  /// Borrow the sorted neighbors of a dense vertex on an explicit topology.
+  [[nodiscard]] llvm::ArrayRef<size_t> explicitNeighbours(size_t vertex) const;
+
   /// Invoke @p callback for every neighbour of a valid dense vertex.
   void forEachNeighbour(size_t vertex,
                         llvm::function_ref<void(size_t)> callback) const;
