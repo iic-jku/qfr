@@ -1531,19 +1531,33 @@ module {
 }
 
 TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
-  const auto target = makeUCxTarget(std::vector{
-      valid(Site::create(0)),
-      valid(Site::create(1)),
-      valid(Site::create(2)),
-  });
+  std::vector<Site> targetSites;
+  targetSites.reserve(8);
+  for (int64_t site = 0; site < 8; ++site) {
+    targetSites.push_back(valid(Site::create(site)));
+  }
+  const auto target = makeUCxTarget(std::move(targetSites));
   auto moduleOp = build([](QCOProgramBuilder& builder) {
-    auto a = builder.staticQubit(0);
-    auto b = builder.staticQubit(1);
-    auto c = builder.staticQubit(2);
-    std::tie(a, b) = builder.swap(a, b);
-    std::tie(b, c) = builder.cx(b, c);
-    std::tie(b, c) = builder.cx(b, c);
-    std::tie(a, b) = builder.cx(a, b);
+    llvm::SmallVector<Value> qubits;
+    for (size_t site = 0; site < 7; ++site) {
+      qubits.push_back(builder.staticQubit(site));
+    }
+    for (size_t i : {0U, 3U}) {
+      std::tie(qubits[i], qubits[i + 1]) =
+          builder.swap(qubits[i], qubits[i + 1]);
+    }
+    for (size_t k = 0; k < 2; ++k) {
+      for (size_t i : {1U, 4U}) {
+        std::tie(qubits[i], qubits[i + 1]) =
+            builder.cx(qubits[i], qubits[i + 1]);
+      }
+      if (k == 0) {
+        qubits[6] = builder.h(qubits[6]);
+      }
+    }
+    for (size_t i : {0U, 3U}) {
+      std::tie(qubits[i], qubits[i + 1]) = builder.cx(qubits[i], qubits[i + 1]);
+    }
     return llvm::SmallVector<Value>{};
   });
   const auto before = printModule(*moduleOp);
@@ -1567,24 +1581,134 @@ TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
     }
   }
   mlir::qco::NativeCostTracker costs(target, 2023);
+  mlir::qco::NativeCostTracker routed(target, 2023);
   for (const auto direction : {
            mlir::qco::WireDirection::Forward,
            mlir::qco::WireDirection::Backward,
        }) {
     costs.reset(direction);
+    routed.reset(direction);
     for (size_t i = 0; i < ordered.size(); ++i) {
       auto& [gate, vertices] =
           ordered[direction == mlir::qco::WireDirection::Forward
                       ? i
                       : ordered.size() - i - 1];
       costs.append(gate, vertices);
+      routed.append(gate, vertices);
+      if (llvm::isa<HOp>(gate.getOperation())) {
+        routed.appendSwap(6, 7);
+      }
     }
-    EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{2, 2}));
+    EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{4, 2}));
+    EXPECT_EQ(routed.score(), (std::pair<size_t, size_t>{7, 3}));
   }
   EXPECT_EQ(printModule(*moduleOp), before);
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *moduleOp, target, mlir::qco::createTargetNativeSynthesis())));
-  EXPECT_EQ(countOps<CtrlOp>(*moduleOp), 2U);
+  EXPECT_EQ(countOps<CtrlOp>(*moduleOp), 4U);
+}
+
+TEST_F(TargetSynthesisTest, NativeCostChargesInterruptedInversePairs) {
+  auto program = build([](QCOProgramBuilder& builder) {
+    auto a = builder.staticQubit(0);
+    auto b = builder.staticQubit(1);
+    auto c = builder.staticQubit(2);
+    std::tie(a, b) = builder.swap(a, b);
+    std::tie(b, c) = builder.swap(b, c);
+    std::tie(b, c) = builder.swap(b, c);
+    std::tie(a, b) = builder.swap(a, b);
+    return llvm::SmallVector<Value>{};
+  });
+  const auto target = makeUCxTarget(std::vector{
+      valid(Site::create(0)),
+      valid(Site::create(1)),
+      valid(Site::create(2)),
+  });
+  const auto localOnly = valid(
+      Target::create(3, Connectivity::allToAll(),
+                     NativeOperations::fromOperations(
+                         {valid(OperationCapability::create("u", 1, 3))})));
+  auto gates = llvm::to_vector(mainFunction(*program).getOps<SWAPOp>());
+  for (const auto direction : {
+           mlir::qco::WireDirection::Forward,
+           mlir::qco::WireDirection::Backward,
+       }) {
+    if (direction == mlir::qco::WireDirection::Backward) {
+      std::ranges::reverse(gates);
+    }
+    mlir::qco::NativeCostTracker costs(target, 2023);
+    costs.reset(direction);
+    costs.append(gates[0], {0, 1});
+    costs.append(gates[1], {1, 2});
+    costs.flush();
+    costs.append(gates[2], {1, 2});
+    EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{9, 9}));
+
+    costs.reset(direction);
+    costs.append(gates[0], {0, 1});
+    costs.append(gates[1], {1, 2});
+    EXPECT_EQ(costs.swapCostAdjustment(1, 2, 3), -6);
+    costs.appendSwap(1, 2);
+    EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{3, 3}));
+
+    mlir::qco::RoutingCosts parent(target, 2023);
+    mlir::qco::RoutingCosts child(target, 2023);
+    parent.reset(direction);
+    child.reset(direction);
+    child.append(gates[1], {1, 2});
+    parent.merge(child);
+    const auto [physical, projected] = parent.scores();
+    EXPECT_EQ(physical, (std::pair<size_t, size_t>{3, 3}));
+    EXPECT_EQ(projected, (std::pair<size_t, size_t>{0, 0}));
+
+    mlir::qco::NativeCostTracker unsupported(localOnly, 2023);
+    unsupported.reset(direction);
+    unsupported.append(gates[1], {1, 2});
+    EXPECT_FALSE(unsupported.score().has_value());
+    unsupported.reset(direction);
+    unsupported.append(gates[1], {1, 2});
+    unsupported.append(gates[2], {1, 2});
+    EXPECT_EQ(unsupported.score(), (std::pair<size_t, size_t>{0, 0}));
+  }
+}
+
+TEST_F(TargetSynthesisTest, NativeCostPreservesRunOrderOnFormerPartners) {
+  auto program = build([](QCOProgramBuilder& builder) {
+    auto a = builder.staticQubit(0);
+    auto b = builder.staticQubit(1);
+    auto c = builder.staticQubit(2);
+    std::tie(a, b) = builder.rxx(0., a, b);
+    std::tie(b, c) = builder.swap(b, c);
+    a = builder.h(a);
+    std::tie(b, c) = builder.swap(b, c);
+    std::tie(a, b) = builder.rxx(0., a, b);
+    return llvm::SmallVector<Value>{};
+  });
+  const auto target = valid(
+      Target::create(3, Connectivity::allToAll(),
+                     NativeOperations::fromOperations({
+                         valid(OperationCapability::create("u", 1, 3)),
+                         valid(OperationCapability::create("cx", 2, 0)),
+                         valid(OperationCapability::create("rxx", 2, 1)),
+                         valid(OperationCapability::create("gphase", 0, 1)),
+                     })));
+  auto gates = llvm::to_vector(
+      mainFunction(*program).getOps<mlir::qco::UnitaryOpInterface>());
+  for (const auto direction : {
+           mlir::qco::WireDirection::Forward,
+           mlir::qco::WireDirection::Backward,
+       }) {
+    if (direction == mlir::qco::WireDirection::Backward) {
+      std::ranges::reverse(gates);
+    }
+    mlir::qco::NativeCostTracker costs(target, 2023);
+    costs.reset(direction);
+    costs.append(gates[0], {0, 1});
+    costs.append(gates[1], {1, 2});
+    costs.append(gates[2], {0});
+    // The local native RXX was already committed by the intervening SWAP.
+    EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{4, 4}));
+  }
 }
 
 TEST_F(TargetSynthesisTest, ColdCostHandlesNegativeSwapMarginalsAndRegions) {

@@ -18,6 +18,7 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <array>
@@ -210,6 +211,16 @@ public:
                              size_t standaloneCost);
 
 private:
+  friend class RoutingCosts;
+  struct Inverse {
+    Operation* operation = nullptr;
+    bool reversed = false;
+  };
+  static Inverse findInverse(UnitaryOpInterface gate, const Matrix4x4& matrix,
+                             WireDirection direction);
+  void append(Operation* operation, ArrayRef<size_t> vertices,
+              const std::optional<Matrix4x4>& matrix,
+              const Inverse* knownInverse);
   struct Run {
     Matrix4x4 matrix;
     size_t separateCost = 0;
@@ -219,8 +230,14 @@ private:
   /// Include the single-qubit suffix encountered first in backward traversal.
   ///
   /// Its matrix remains in forward circuit order.
-  Matrix4x4 withTrailingGates(Matrix4x4 matrix, size_t a, size_t b) const;
-  size_t pendingCost(size_t a, size_t b);
+  [[nodiscard]] Matrix4x4 withTrailingGates(Matrix4x4 matrix, size_t a,
+                                            size_t b) const;
+  [[nodiscard]] Run orderedGate(const Matrix4x4& matrix, size_t cost, size_t a,
+                                size_t b) const;
+  size_t pendingCost(const Run& run, size_t a, size_t b);
+  void appendOrderedGate(const Run& gate, size_t a, size_t b);
+  void resolveInverse(Operation* inverse, bool cancel);
+  void commitOverlapping(size_t vertex);
   void flush(size_t vertex);
   void appendPair(const Matrix4x4& matrix, size_t cost, size_t a, size_t b);
   void charge(size_t cost, size_t a, size_t b);
@@ -233,11 +250,49 @@ private:
   SmallVector<size_t> depths_;
   SmallVector<std::optional<Matrix2x2>, 0> trailingGates_;
   WireDirection direction_ = WireDirection::Forward;
-  /// Immediate inverse pairs are consumed in traversal order.
-  SmallPtrSet<Operation*, 4> cancellations_;
+  struct DeferredGate {
+    // The prospective inverse's physical vertices, in its operand order.
+    std::array<size_t, 2> vertices;
+    // A gate with no standalone lowering is still eligible for cancellation.
+    std::optional<Run> gate;
+  };
+  DenseMap<Operation*, DeferredGate> deferred_;
+  SmallVector<Operation*, 0> inverseAt_;
   size_t count_ = 0;
   size_t depth_ = 0;
   bool available_ = true;
+};
+
+/// Track observed routed gates and a projection that removes original inverse
+/// pairs when choosing SWAPs. Both estimates use the same traversal.
+class RoutingCosts {
+public:
+  RoutingCosts(const CompilerTarget& target, uint64_t seed,
+               const NativeCostTable* shared = nullptr)
+      : physical_(target, seed, shared) {}
+  void reset(WireDirection direction);
+  void append(Operation* operation, ArrayRef<size_t> vertices);
+  void appendSwap(size_t first, size_t second);
+  void flush();
+  void merge(RoutingCosts& child);
+  auto score() { return physical_.score(); }
+  auto scores() {
+    const auto physical = score();
+    return std::pair{physical, projected_ ? projected_->score() : physical};
+  }
+  int64_t swapCostAdjustment(size_t first, size_t second,
+                             size_t standaloneCost) {
+    return projection().swapCostAdjustment(first, second, standaloneCost);
+  }
+
+private:
+  NativeCostTracker& projection() {
+    return projected_ ? *projected_ : physical_;
+  }
+  void forkProjection();
+  NativeCostTracker physical_;
+  std::unique_ptr<NativeCostTracker> projected_;
+  SmallPtrSet<Operation*, 4> projectedInverses_;
 };
 
 } // namespace mlir::qco

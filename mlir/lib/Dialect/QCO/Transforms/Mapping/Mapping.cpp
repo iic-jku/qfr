@@ -15,6 +15,7 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -44,6 +45,7 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Location.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Region.h"
 #include "mlir/IR/Threading.h"
@@ -52,6 +54,7 @@
 #include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
+#include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/WalkResult.h"
 
@@ -80,6 +83,7 @@
 #include <optional>
 #include <random>
 #include <ranges>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -557,6 +561,12 @@ private:
   using Window = SmallVector<QubitIndexPair>;
   using Score = std::pair<size_t, size_t>;
 
+  using SynthesisPipeline = void (*)(OpPassManager&);
+  static void addNativeSynthesis(OpPassManager& pm) {
+    pm.addPass(createTargetNativeSynthesis());
+  }
+  SynthesisPipeline populateSynthesis_ = addNativeSynthesis;
+
   enum class RoutingMode : bool { Cold, Hot };
 
   /// Invocation data is prepared before trials, then borrowed read-only.
@@ -564,7 +574,7 @@ private:
     const CompilerTarget& target;
     uint64_t seed;
     QubitIndex numProgramQubits;
-    std::unique_ptr<const NativeCostTable> nativeCosts;
+    std::shared_ptr<const NativeCostTable> nativeCosts;
     std::optional<size_t> nativeSwapCost;
     DenseSet<Operation*> routingMeasurements;
 
@@ -653,7 +663,7 @@ private:
 
     Wires wires;
     Layout<QubitIndex> layout;
-    std::optional<NativeCostTracker> costs;
+    std::optional<RoutingCosts> costs;
   };
 
   /// Describes a SWAP and its associated costs.
@@ -1029,9 +1039,16 @@ public:
   /// Construct default mapping pass.
   MappingPass() = default;
 
-  /// Construct default mapping pass with options.
-  explicit MappingPass(const MappingPassOptions& options)
-      : MappingPassBase(options) {}
+  explicit MappingPass(const MappingPassOptions& options,
+                       SynthesisPipeline populateSynthesis = addNativeSynthesis)
+      : MappingPassBase(options), populateSynthesis_(populateSynthesis) {}
+
+  void getDependentDialects(DialectRegistry& registry) const override {
+    impl::MappingPassBase<MappingPass>::getDependentDialects(registry);
+    OpPassManager pm(ModuleOp::getOperationName());
+    populateSynthesis_(pm);
+    pm.getDependentDialects(registry);
+  }
 
 protected:
   void runOnOperation() override {
@@ -1097,13 +1114,27 @@ protected:
     const auto [layout, expectedScore] =
         generateLayout(computation->wires, func, env);
 
-    IRRewriter rewriter(&getContext());
-    Arena arena(target.numSites(), searchMemoryLimit);
-    auto wires = applyPlacement(func.getFunctionBody(), target, layout,
-                                *computation, rewriter);
-    if (failed(wires)) {
+    const auto stats = materializeRoute(moduleOp, func, *computation, layout,
+                                        env, expectedScore);
+    if (failed(stats)) {
       signalPassFailure();
       return;
+    }
+    numSwaps += stats->nswaps;
+  }
+
+private:
+  FailureOr<Statistics>
+  materializeRoute(ModuleOp moduleOp, func::FuncOp func,
+                   const Computation& computation,
+                   const Layout<QubitIndex>& layout, Environment& env,
+                   [[maybe_unused]] std::optional<Score> expectedScore) {
+    IRRewriter rewriter(&getContext());
+    Arena arena(env.target.numSites(), searchMemoryLimit);
+    auto wires = applyPlacement(func.getFunctionBody(), env.target, layout,
+                                computation, rewriter);
+    if (failed(wires)) {
+      return failure();
     }
 
     RoutingState state(std::move(*wires), layout, env);
@@ -1120,14 +1151,12 @@ protected:
       auto parsed = mqt::QubitLayout::fromAttr(
           attr, [&] { return moduleOp.emitError(); });
       if (failed(parsed)) {
-        signalPassFailure();
-        return;
+        return failure();
       }
       const auto permutation = sitePermutation(layout, state.layout);
       if (std::cmp_not_equal(parsed->initial.size(), permutation.size())) {
-        moduleOp.emitError("routing layout width does not match the target");
-        signalPassFailure();
-        return;
+        return moduleOp.emitError(
+            "routing layout width does not match the target");
       }
       // Compose this routing after any routing an earlier pass recorded.
       std::vector<int64_t> routing(permutation.size());
@@ -1141,14 +1170,84 @@ protected:
       moduleOp->setAttr(mqt::kLayoutAttr, parsed->toAttr(&getContext()));
     }
 
-    // Collect statistics.
-    numSwaps += stats.nswaps;
-
     // Fix SSA dominance errors.
     reorderTopologically(func.getFunctionBody().front(), rewriter);
+    return stats;
   }
 
-private:
+  struct EntanglerCounts {
+    size_t total = 0;
+    // For a controlled gate, the body symbol distinguishes CX from CZ.
+    DenseMap<std::pair<StringRef, StringRef>, size_t> byGate;
+    [[nodiscard]] bool improves(const EntanglerCounts& other) const {
+      return total < other.total &&
+             llvm::all_of(
+                 byGate,
+                 [&](const auto& entry) {
+                   return entry.second <= other.byGate.lookup(entry.first);
+                 });
+    }
+  };
+
+  /// Count native two-qubit operations after lowering a complete candidate
+  /// route.
+  std::optional<EntanglerCounts>
+  emittedEntanglers(ModuleOp moduleOp, const Layout<QubitIndex>& layout,
+                    Environment& env) {
+    ScopedDiagnosticHandler silence(
+        &getContext(), [thread = std::this_thread::get_id()](Diagnostic&) {
+          return success(std::this_thread::get_id() == thread);
+        });
+    OwningOpRef<ModuleOp> candidate = moduleOp.clone();
+    // A detached module loses any compilation seed inherited from its parents.
+    const auto synthesisSeed =
+        compilationSeed(moduleOp, TargetNativeSynthesisOptions{}.seed);
+    candidate->getOperation()->setAttr(
+        COMPILATION_SEED_ATTR,
+        Builder(&getContext())
+            .getI64IntegerAttr(static_cast<int64_t>(synthesisSeed)));
+    auto entry = mqt::getEntryPoint(*candidate);
+    auto computation = discoverComputation(entry);
+    if (failed(computation)) {
+      return std::nullopt;
+    }
+    Environment local{
+        .target = env.target,
+        .seed = env.seed,
+        .numProgramQubits = env.numProgramQubits,
+        .nativeCosts = env.nativeCosts,
+        .nativeSwapCost = env.nativeSwapCost,
+        .routingMeasurements = findRoutingMeasurements(entry),
+    };
+    if (failed(materializeRoute(*candidate, entry, *computation, layout, local,
+                                std::nullopt))) {
+      return std::nullopt;
+    }
+    PassManager pm(&getContext());
+    populateSynthesis_(pm);
+    if (failed(pm.run(*candidate))) {
+      return std::nullopt;
+    }
+
+    EntanglerCounts counts;
+    mqt::getEntryPoint(*candidate)
+        .walk<WalkOrder::PreOrder>([&](UnitaryOpInterface gate) {
+          if (gate.isTwoQubit() && !isa<BarrierOp>(gate)) {
+            StringRef bodySymbol;
+            if (auto ctrl = dyn_cast<CtrlOp>(gate.getOperation())) {
+              if (auto body = mqt::getSoleBodyUnitary<UnitaryOpInterface>(
+                      *ctrl.getBody())) {
+                bodySymbol = body.getBaseSymbol();
+              }
+            }
+            ++counts.byGate[{gate.getBaseSymbol(), bodySymbol}];
+            ++counts.total;
+          }
+          return WalkResult::skip();
+        });
+    return counts;
+  }
+
   /// Return true, if a precedes b (or b precedes a for backwards iteration).
   template <WireDirection Direction>
   static bool precedes(Operation* a, Operation* b) {
@@ -1573,15 +1672,19 @@ private:
 
     env.prepareNativeCosts(func);
 
-    struct Trial {
+    struct Candidate {
       Layout<QubitIndex> layout;
-      /// Synthesis available: (native-count, depth).
-      ///
-      /// Otherwise, (max(), swaps).
-      Score score;
+      Score observed;
+      Score projected;
+    };
+    struct Trial {
+      Candidate best;
+      std::optional<Candidate> projectedBest;
+      [[nodiscard]] const Candidate& projectedWinner() const {
+        return projectedBest ? *projectedBest : best;
+      }
     };
 
-    // Avoid embedding a layout in the vector object.
     SmallVector<Trial, 0> trials;
     trials.reserve(ntrials);
 
@@ -1589,8 +1692,8 @@ private:
       // The reserved trial slots keep these borrowed permutations stable.
       DenseSet<ArrayRef<QubitIndex>> starts;
       const auto addStart = [&](Layout<QubitIndex> layout) {
-        auto& trial = trials.emplace_back(std::move(layout));
-        if (!starts.insert(trial.layout.getProgramToHardware()).second) {
+        auto& trial = trials.emplace_back(Candidate{std::move(layout), {}, {}});
+        if (!starts.insert(trial.best.layout.getProgramToHardware()).second) {
           trials.pop_back();
         }
       };
@@ -1611,32 +1714,42 @@ private:
           // Replace the last distinct random start, preserving the trial budget
           // and the precedence of the other layouts on ties.
           starts.clear();
-          trials.back().layout = std::move(*alternative);
+          trials.back().best.layout = std::move(*alternative);
         }
       }
     }
 
     if (trials.size() == 1 && niterations == 0) {
-      return {std::move(trials.front().layout), std::nullopt};
+      return {std::move(trials.front().best.layout), std::nullopt};
     }
 
     Block& block = func.getFunctionBody().front();
     parallelForEach(&getContext(), trials, [&, this](Trial& t) {
       Arena arena(env.target.numSites(), searchMemoryLimit);
-      std::optional<Trial> best;
+      std::optional<Candidate> best;
       const auto retain = [&](const Layout<QubitIndex>& layout,
                               RoutingState& state, const Statistics& stats) {
-        const auto score =
-            (state.costs ? state.costs->score() : std::nullopt)
-                .value_or(
-                    Score{std::numeric_limits<size_t>::max(), stats.nswaps});
-        if (!best || score <= best->score) {
-          best = Trial{layout, score};
+        const Score fallback{std::numeric_limits<size_t>::max(), stats.nswaps};
+        const auto [physicalScore, projectedScore] =
+            state.costs ? state.costs->scores()
+                        : std::pair{std::nullopt, std::nullopt};
+        const auto observed = physicalScore.value_or(fallback);
+        const auto projected = projectedScore.value_or(fallback);
+        // A trial shares its incumbent until the two rankings first differ.
+        if (!t.projectedBest && best &&
+            ((observed <= best->observed) != (projected <= best->projected))) {
+          t.projectedBest = best;
+        }
+        if (t.projectedBest && projected <= t.projectedBest->projected) {
+          t.projectedBest.emplace(layout, observed, projected);
+        }
+        if (!best || observed <= best->observed) {
+          best.emplace(layout, observed, projected);
         }
       };
 
       {
-        auto state = RoutingState::fromLayout(wires, t.layout, env);
+        auto state = RoutingState::fromLayout(wires, t.best.layout, env);
         for (size_t i = 0; i < niterations; ++i) {
           const auto start = state.layout;
           const bool canRefineAgain = i + 1 < niterations;
@@ -1651,24 +1764,42 @@ private:
             break;
           }
         }
-        t.layout = std::move(state.layout);
+        t.best.layout = std::move(state.layout);
       }
 
       // Refinement may permute wire cursors. Score from the original roots,
       // preserving only the initial layout selected for final placement.
-      auto state = RoutingState::fromLayout(wires, t.layout, env);
+      auto state = RoutingState::fromLayout(wires, t.best.layout, env);
 
       const auto score =
           route<WireDirection::Forward>(block, state, arena, env);
-      retain(t.layout, state, score);
-      t = std::move(*best);
+      retain(t.best.layout, state, score);
+      t.best = std::move(*best);
     });
 
-    Trial* const best = min_element(trials, [](const Trial& a, const Trial& b) {
-      return a.score < b.score;
-    });
-
-    return {best->layout, best->score};
+    const Candidate* best = &trials.front().best;
+    const Candidate* projectedBest = &trials.front().projectedWinner();
+    for (const auto& trial : drop_begin(trials)) {
+      if (trial.best.observed < best->observed) {
+        best = &trial.best;
+      }
+      const auto& projected = trial.projectedWinner();
+      if (projected.projected < projectedBest->projected) {
+        projectedBest = &projected;
+      }
+    }
+    if (best->layout != projectedBest->layout) {
+      // Keep the projected winner on ties and on tradeoffs between native
+      // entanglers, such as a reduction in CZ that would add CX gates.
+      auto moduleOp = func->getParentOfType<ModuleOp>();
+      const auto incumbent =
+          emittedEntanglers(moduleOp, projectedBest->layout, env);
+      const auto challenger = emittedEntanglers(moduleOp, best->layout, env);
+      if (!challenger || (incumbent && !challenger->improves(*incumbent))) {
+        best = projectedBest;
+      }
+    }
+    return {best->layout, best->observed};
   }
 
   /// Route the leading interaction with bounded A* node storage.
@@ -2410,5 +2541,11 @@ private:
 };
 
 } // namespace
+
+std::unique_ptr<Pass>
+detail::createMappingForTargetCompilation(const MappingPassOptions& options) {
+  return std::make_unique<MappingPass>(options,
+                                       populateTargetNativeSynthesisPipeline);
+}
 
 } // namespace mlir::qco

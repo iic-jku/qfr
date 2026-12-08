@@ -61,6 +61,13 @@ createFuseTwoQubitGates(const CompilerTarget& target);
 createDecomposeMultiControlled(const CompilerTarget& target,
                                uint64_t minQubits = 3);
 
+namespace detail {
+/// Score mapped finalists with the synthesis pipeline used by target
+/// compilation.
+[[nodiscard]] std::unique_ptr<Pass>
+createMappingForTargetCompilation(const MappingPassOptions& options);
+} // namespace detail
+
 /// Normalize placed QCO, synthesize native gates, and verify target support.
 ///
 /// Requires a valid target environment and placed qubits.

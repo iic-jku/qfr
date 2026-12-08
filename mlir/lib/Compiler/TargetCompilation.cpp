@@ -618,7 +618,7 @@ static void populateTargetCompilationPipeline(
     mappingOptions.niterations = mapping.iterations;
     mappingOptions.nlookahead = mapping.lookahead;
     mappingOptions.searchMemoryLimit = mapping.searchMemoryLimit;
-    pm.addPass(qco::createMappingPass(mappingOptions));
+    pm.addPass(qco::detail::createMappingForTargetCompilation(mappingOptions));
     break;
   }
   case CompilerTarget::Connectivity::Kind::AllToAll:

@@ -4464,6 +4464,88 @@ TEST_F(MappingPassFixture, NativeGuidancePreservesAlternatingPairs) {
   }
 }
 
+TEST_F(MappingPassFixture, KeepsLowerNativeCXCountAcrossBranch) {
+  using Capability = CompilerTarget::OperationCapability;
+  for (const bool nativeCZ : {false, true}) {
+    SCOPED_TRACE(nativeCZ);
+    std::vector operations{
+        llvm::cantFail(Capability::create("u", 1, 3)),
+        llvm::cantFail(Capability::create("cx", 2, 0)),
+        llvm::cantFail(Capability::create("measure", 1, 0)),
+        llvm::cantFail(Capability::create("gphase", 0, 1)),
+    };
+    if (nativeCZ) {
+      operations.push_back(llvm::cantFail(Capability::create("cz", 2, 0)));
+    }
+    const auto target = llvm::cantFail(CompilerTarget::create(
+        5, Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}, {3, 4}}),
+        NativeOperations::fromOperations(operations)));
+    auto program = QCOProgramBuilder::build(
+        context.get(), [nativeCZ](QCOProgramBuilder& builder) {
+          SmallVector<Value> q(5);
+          for (auto& wire : q) {
+            wire = builder.allocQubit();
+          }
+          const auto swap = [&](size_t i, size_t j) {
+            std::tie(q[i], q[j]) = builder.swap(q[i], q[j]);
+          };
+          const auto cx = [&](size_t i, size_t j) {
+            std::tie(q[i], q[j]) = builder.cx(q[i], q[j]);
+          };
+          Value condition;
+          std::tie(q[0], condition) = builder.measure(builder.h(q[0]));
+          q[4] = builder.h(q[4]);
+          const auto conditionalH = [&](size_t i) {
+            q[i] = builder.qcoIf(condition, q[i],
+                                 [&](Value wire) { return builder.h(wire); });
+          };
+          if (nativeCZ) {
+            swap(0, 4);
+            conditionalH(1);
+            swap(0, 4);
+            cx(2, 1);
+            cx(4, 3);
+            swap(1, 3);
+          } else {
+            swap(4, 3);
+            swap(3, 2);
+            swap(2, 3);
+            cx(3, 1);
+            conditionalH(0);
+            cx(3, 1);
+            cx(2, 3);
+            swap(1, 4);
+            swap(3, 4);
+          }
+          return llvm::map_to_vector(q, [&](Value wire) {
+            auto [out, bit] = builder.measure(wire);
+            builder.sink(out);
+            return bit;
+          });
+        });
+    attachTestEnvironment(*program, target);
+    PassManager manager(context.get());
+    manager.addPass(createMappingPass(
+        MappingPassOptions{.niterations = 2, .ntrials = 4, .seed = 12345}));
+    manager.addPass(createTargetNativeSynthesis());
+    manager.addPass(createVerifyTargetConformance());
+    ASSERT_TRUE(succeeded(manager.run(*program)));
+    size_t cxCount = 0;
+    size_t czCount = 0;
+    program->walk([&](CtrlOp op) {
+      if (isa<XOp>(op.getBodyUnitary(0).getOperation())) {
+        ++cxCount;
+      } else {
+        ++czCount;
+      }
+    });
+    // The competing layouts emit ten CX, or two CX and twelve CZ on the mixed
+    // target.
+    EXPECT_LE(cxCount, nativeCZ ? 1U : 6U);
+    EXPECT_LE(czCount, nativeCZ ? 14U : 0U);
+  }
+}
+
 TEST_F(MappingPassFixture, NativeScoringChecksTerminalMeasurementSites) {
   using Capability = CompilerTarget::OperationCapability;
   using SiteTuple = CompilerTarget::SiteTuple;

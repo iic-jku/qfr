@@ -870,7 +870,7 @@ NativeCostTracker::NativeCostTracker(const CompilerTarget& target,
                                      const NativeCostTable* shared)
     : target_(target), analysis_(seed, shared), runs_(target.numSites()),
       partners_(target.numSites(), target.numSites()),
-      depths_(target.numSites()) {}
+      depths_(target.numSites()), inverseAt_(target.numSites(), nullptr) {}
 
 void NativeCostTracker::reset(WireDirection direction) {
   direction_ = direction;
@@ -880,7 +880,8 @@ void NativeCostTracker::reset(WireDirection direction) {
   if (direction == WireDirection::Backward) {
     trailingGates_.resize(partners_.size());
   }
-  cancellations_.clear();
+  deferred_.clear();
+  std::ranges::fill(inverseAt_, nullptr);
   count_ = depth_ = 0;
   available_ = true;
 }
@@ -903,8 +904,7 @@ void NativeCostTracker::charge(size_t cost, size_t a, size_t b) {
   }
 }
 
-size_t NativeCostTracker::pendingCost(size_t a, size_t b) {
-  const auto& run = runs_[a];
+size_t NativeCostTracker::pendingCost(const Run& run, size_t a, size_t b) {
   // Emission preserves a lone native gate, even if its matrix is local.
   return run.canFuse ? analysis_.runCost(run.matrix, run.separateCost, target_,
                                          std::array{
@@ -920,50 +920,143 @@ void NativeCostTracker::flush(size_t vertex) {
   }
   const size_t partner = partners_[vertex];
   const auto [a, b] = std::minmax(vertex, partner);
-  charge(pendingCost(a, b), a, b);
+  charge(pendingCost(runs_[a], a, b), a, b);
   partners_[a] = partners_[b] = partners_.size();
 }
 
+void NativeCostTracker::resolveInverse(Operation* inverse, bool cancel) {
+  if (inverse == nullptr) {
+    return;
+  }
+  auto it = deferred_.find(inverse);
+  auto& [vertices, gate] = it->second;
+  if (!cancel) {
+    if (gate) {
+      appendOrderedGate(*gate, vertices[0], vertices[1]);
+    } else {
+      available_ = false;
+    }
+  }
+  inverseAt_[vertices[0]] = inverseAt_[vertices[1]] = nullptr;
+  deferred_.erase(it);
+}
+
+void NativeCostTracker::commitOverlapping(size_t vertex) {
+  // A deferred gate would also commit the current run on its former partner.
+  // Keep later operations on that partner from extending the earlier run.
+  if (const auto partner = partners_[vertex]; partner != partners_.size()) {
+    resolveInverse(inverseAt_[partner], false);
+  }
+  resolveInverse(inverseAt_[vertex], false);
+}
+
 void NativeCostTracker::flush() {
+  if (!deferred_.empty()) {
+    for (auto* inverse : inverseAt_) {
+      resolveInverse(inverse, false);
+    }
+  }
   for (size_t vertex = 0; vertex < partners_.size(); ++vertex) {
     flush(vertex);
   }
   std::ranges::fill(trailingGates_, std::nullopt);
 }
 
-void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
-                                   size_t a, size_t b) {
-  const auto [first, second] = std::minmax(a, b);
+NativeCostTracker::Run NativeCostTracker::orderedGate(const Matrix4x4& matrix,
+                                                      size_t cost, size_t a,
+                                                      size_t b) const {
   auto ordered = a < b ? matrix : matrix.reorderForQubits(1, 0);
-  bool hasTrailingGates = false;
-  if (direction_ == WireDirection::Backward) {
-    hasTrailingGates = trailingGates_[a] || trailingGates_[b];
+  const bool hasTrailing = direction_ == WireDirection::Backward &&
+                           (trailingGates_[a] || trailingGates_[b]);
+  if (hasTrailing) {
+    const auto [first, second] = std::minmax(a, b);
     ordered = withTrailingGates(ordered, first, second);
+  }
+  return {.matrix = ordered, .separateCost = cost, .canFuse = hasTrailing};
+}
+
+void NativeCostTracker::appendOrderedGate(const Run& gate, size_t a, size_t b) {
+  if (direction_ == WireDirection::Backward) {
     trailingGates_[a].reset();
     trailingGates_[b].reset();
   }
+  const auto first = std::min(a, b);
   if (partners_[a] != b) {
     flush(a);
     flush(b);
-    runs_[first] = {
-        .matrix = ordered,
-        .separateCost = cost,
-        .canFuse = hasTrailingGates,
-    };
+    runs_[first] = gate;
     partners_[a] = b;
     partners_[b] = a;
     return;
   }
   auto& run = runs_[first];
-  run.matrix = direction_ == WireDirection::Forward ? ordered * run.matrix
-                                                    : run.matrix * ordered;
-  run.separateCost += cost;
+  run.matrix = direction_ == WireDirection::Forward ? gate.matrix * run.matrix
+                                                    : run.matrix * gate.matrix;
+  run.separateCost += gate.separateCost;
   run.canFuse = true;
+}
+
+void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
+                                   size_t a, size_t b) {
+  appendOrderedGate(orderedGate(matrix, cost, a, b), a, b);
+}
+
+NativeCostTracker::Inverse
+NativeCostTracker::findInverse(UnitaryOpInterface gate, const Matrix4x4& matrix,
+                               WireDirection direction) {
+  const auto neighbor = [&](unsigned index) {
+    return direction == WireDirection::Forward
+               ? uniqueUnitaryUser(gate.getOutputQubit(index))
+               : dyn_cast_if_present<UnitaryOpInterface>(
+                     gate.getInputQubit(index).getDefiningOp());
+  };
+  auto next = neighbor(0);
+  if (!next || next->getBlock() != gate->getBlock() || next != neighbor(1)) {
+    return {};
+  }
+  auto inverse = twoQubitRunMemberMatrix(next);
+  if (!inverse) {
+    return {};
+  }
+  const bool reversed = direction == WireDirection::Forward
+                            ? next.getInputQubit(0) != gate.getOutputQubit(0)
+                            : next.getOutputQubit(0) != gate.getInputQubit(0);
+  if (reversed) {
+    inverse = inverse->reorderForQubits(1, 0);
+  }
+  const auto product = direction == WireDirection::Forward ? *inverse * matrix
+                                                           : matrix * *inverse;
+  return product.isApprox(Matrix4x4::identity())
+             ? Inverse{next.getOperation(), reversed}
+             : Inverse{};
 }
 
 void NativeCostTracker::append(Operation* operation,
                                ArrayRef<size_t> vertices) {
-  if (!available_ || cancellations_.erase(operation)) {
+  if (!available_) {
+    return;
+  }
+  append(operation, vertices,
+         twoQubitRunMemberMatrix(dyn_cast<UnitaryOpInterface>(operation)),
+         nullptr);
+}
+
+void NativeCostTracker::append(Operation* operation, ArrayRef<size_t> vertices,
+                               const std::optional<Matrix4x4>& twoQubitMatrix,
+                               const Inverse* knownInverse) {
+  if (!deferred_.empty()) {
+    if (auto it = deferred_.find(operation); it != deferred_.end()) {
+      const bool cancel = vertices == ArrayRef<size_t>(it->second.vertices);
+      resolveInverse(operation, cancel);
+      if (cancel) {
+        return;
+      }
+    }
+    for (size_t vertex : vertices) {
+      commitOverlapping(vertex);
+    }
+  }
+  if (!available_) {
     return;
   }
   SmallVector<CompilerTarget::SiteId, 2> sites;
@@ -989,37 +1082,33 @@ void NativeCostTracker::append(Operation* operation,
     }
     return;
   }
-  // Adjacent inverses must not split an earlier pending run on another pair.
-  // Their shared wires keep both gates together in either traversal direction.
-  const auto twoQubitMatrix = twoQubitRunMemberMatrix(unitary);
-  if (twoQubitMatrix) {
-    const auto neighbour = [&](unsigned index) {
-      return direction_ == WireDirection::Forward
-                 ? uniqueUnitaryUser(unitary.getOutputQubit(index))
-                 : dyn_cast_if_present<UnitaryOpInterface>(
-                       unitary.getInputQubit(index).getDefiningOp());
-    };
-    auto next = neighbour(0);
-    if (next && next == neighbour(1)) {
-      if (auto inverse = twoQubitRunMemberMatrix(next)) {
-        const bool reversed =
-            direction_ == WireDirection::Forward
-                ? next.getInputQubit(0) != unitary.getOutputQubit(0)
-                : next.getOutputQubit(0) != unitary.getInputQubit(0);
-        if (reversed) {
-          inverse = inverse->reorderForQubits(1, 0);
-        }
-        const auto product = direction_ == WireDirection::Forward
-                                 ? *inverse * *twoQubitMatrix
-                                 : *twoQubitMatrix * *inverse;
-        if (product.isApprox(Matrix4x4::identity())) {
-          cancellations_.insert(next.getOperation());
-          return;
-        }
-      }
+  // Same-pair runs compose inverses directly. Defer a gate that would split
+  // a different pair's run or cannot be lowered on its own.
+  const auto cost = analysis_.operationCost(unitary, target_, sites);
+  if (twoQubitMatrix &&
+      (!cost || (partners_[vertices[0]] != vertices[1] &&
+                 (partners_[vertices[0]] != partners_.size() ||
+                  partners_[vertices[1]] != partners_.size())))) {
+    const auto inverse =
+        (knownInverse != nullptr)
+            ? *knownInverse
+            : findInverse(unitary, *twoQubitMatrix, direction_);
+    if (inverse.operation != nullptr) {
+      const auto a = vertices[0];
+      const auto b = vertices[1];
+      const auto expected =
+          inverse.reversed ? std::array{b, a} : std::array{a, b};
+      deferred_.try_emplace(
+          inverse.operation,
+          DeferredGate{
+              expected,
+              cost ? std::optional{orderedGate(*twoQubitMatrix, *cost, a, b)}
+                   : std::nullopt,
+          });
+      inverseAt_[a] = inverseAt_[b] = inverse.operation;
+      return;
     }
   }
-  const auto cost = analysis_.operationCost(unitary, target_, sites);
   if (!cost) {
     available_ = false;
     return;
@@ -1060,6 +1149,10 @@ void NativeCostTracker::append(Operation* operation,
 }
 
 void NativeCostTracker::appendSwap(size_t first, size_t second) {
+  if (!deferred_.empty()) {
+    commitOverlapping(first);
+    commitOverlapping(second);
+  }
   if (!available_) {
     return;
   }
@@ -1091,7 +1184,23 @@ std::optional<std::pair<size_t, size_t>> NativeCostTracker::score() {
 
 int64_t NativeCostTracker::swapCostAdjustment(size_t first, size_t second,
                                               size_t standaloneCost) {
-  if (!available_ || partners_[first] != second) {
+  if (!available_) {
+    return 0;
+  }
+  const Run* run = &runs_[first];
+  const bool deferred =
+      (inverseAt_[first] != nullptr) || (inverseAt_[second] != nullptr);
+  if (deferred) {
+    // A real SWAP would commit any deferred gate touching either vertex.
+    if (inverseAt_[first] != inverseAt_[second]) {
+      return 0;
+    }
+    const auto& gate = deferred_.find(inverseAt_[first])->second.gate;
+    if (!gate) {
+      return 0;
+    }
+    run = &*gate;
+  } else if (partners_[first] != second) {
     return 0;
   }
 
@@ -1099,16 +1208,82 @@ int64_t NativeCostTracker::swapCostAdjustment(size_t first, size_t second,
       target_.siteForVertex(first),
       target_.siteForVertex(second),
   };
-  const auto& run = runs_[first];
-  const size_t before = pendingCost(first, second);
+  const size_t before = pendingCost(*run, first, second);
   const auto swap = SWAPOp::getUnitaryMatrix();
-  const auto matrix = direction_ == WireDirection::Forward
-                          ? swap * run.matrix
-                          : run.matrix * withTrailingGates(swap, first, second);
+  const auto matrix =
+      direction_ == WireDirection::Forward
+          ? swap * run->matrix
+          : run->matrix *
+                (deferred ? swap : withTrailingGates(swap, first, second));
   const size_t after = analysis_.runCost(
-      matrix, run.separateCost + standaloneCost, target_, sites);
+      matrix, run->separateCost + standaloneCost, target_, sites);
   return static_cast<int64_t>(after) - static_cast<int64_t>(before) -
          static_cast<int64_t>(standaloneCost);
+}
+
+void RoutingCosts::forkProjection() {
+  if (projected_) {
+    return;
+  }
+  projected_ = std::make_unique<NativeCostTracker>(physical_);
+}
+
+void RoutingCosts::reset(WireDirection direction) {
+  projectedInverses_.clear();
+  projected_.reset();
+  physical_.reset(direction);
+}
+
+void RoutingCosts::append(Operation* operation, ArrayRef<size_t> vertices) {
+  if (!projection().available_) {
+    if (projected_) {
+      physical_.append(operation, vertices);
+    }
+    return;
+  }
+  auto gate = dyn_cast<UnitaryOpInterface>(operation);
+  const auto matrix = twoQubitRunMemberMatrix(gate);
+  const bool skip = projectedInverses_.erase(operation);
+  const auto inverse =
+      !skip && matrix
+          ? NativeCostTracker::findInverse(gate, *matrix, physical_.direction_)
+          : NativeCostTracker::Inverse{};
+  if (inverse.operation != nullptr) {
+    // The logical projection can remove both gates even when routing later
+    // separates their physical sites. Fork before accepting the first gate.
+    forkProjection();
+    projectedInverses_.insert(inverse.operation);
+  } else if (projected_ && !skip) {
+    projected_->append(operation, vertices, matrix, &inverse);
+  }
+  // A gate skipped by the projection may start a new physical inverse pair.
+  if (physical_.available_) {
+    physical_.append(operation, vertices, matrix, skip ? nullptr : &inverse);
+  }
+}
+
+void RoutingCosts::appendSwap(size_t first, size_t second) {
+  physical_.appendSwap(first, second);
+  if (projected_) {
+    projected_->appendSwap(first, second);
+  }
+}
+
+void RoutingCosts::flush() {
+  physical_.flush();
+  if (projected_) {
+    projected_->flush();
+  }
+}
+
+void RoutingCosts::merge(RoutingCosts& child) {
+  if (child.projected_) {
+    forkProjection();
+  }
+  if (projected_) {
+    projected_->merge(child.projection());
+  }
+  physical_.merge(child.physical_);
 }
 
 static LogicalResult synthesizeTargetOperation(

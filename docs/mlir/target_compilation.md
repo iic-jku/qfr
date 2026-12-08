@@ -303,8 +303,11 @@ control flow.
 
 When placement needs routing trials, the mapper ranks layouts by estimated
 native two-qubit gate count and then by estimated depth. If it cannot estimate a
-route, it uses the number of inserted SWAPs. Final synthesis can change the gate
-count. Set `MappingOptions.trials` and `CompilationOptions.seed` for
+route, it uses the number of inserted SWAPs. The search can cancel inverse gates
+adjacent on the original wires. If that estimate and the estimate on the routed
+wires select different layouts, the mapper synthesizes both finalists and
+switches layouts only if the total falls and no individual native two-qubit gate
+count increases. Set `MappingOptions.trials` and `CompilationOptions.seed` for
 reproducible choices. `MappingOptions.search_memory_limit` bounds node storage
 for each routing search. See {doc}`QCO` for details.
 
