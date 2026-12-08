@@ -37,6 +37,11 @@ keep it available for another use. The same rule applies to conversions between
 typed MLIR programs. Strings, paths, Qiskit circuits, and OpenQASM text programs
 remain reusable.
 
+When writing QC or QCO MLIR, mark one public, top-level function definition with
+`mqt.entry_point`. This identifies where execution starts. Every other function
+in the module must be private. The same requirements apply to text and bytecode.
+Circuit and OpenQASM importers set the attribute and visibility for you.
+
 Install {doc}`MQT Core <../installation>` and import the compiler interface:
 
 ```{code-cell} ipython3
@@ -77,6 +82,21 @@ For versionless OpenQASM text, use
 detection uses the `OPENQASM` header; see {doc}`OpenQASM` for supported input
 syntax.
 
+To compile Quake MLIR emitted by CUDA-Q, pass generic assembly or MLIR bytecode
+to {py:meth}`~mqt.core.mlir.QCProgram.from_quake` before calling
+`compile_program`. Import works without the CUDA-Q runtime and requires one
+fully specialized, straight-line entry point with static qubit allocations and
+terminal measurements. A measurement may precede operations on other qubits. The
+returned bit register orders measured qubits by allocation. Save the same
+generic MLIR text as a `.qke` file to pass its path to `compile_program`,
+`mqt-core compile`, or `mqt-core run`. Use
+`mqt-core compile --input-format=quake` when the filename uses another
+extension. In CUDA-Q 0.17, `cudaq.synthesize(kernel, *args).qkeModule` provides
+the specialized module. Call
+`module.operation.get_asm(print_generic_op_form=True)` for text or
+`module.operation.write_bytecode(buffer, desired_version=4)` for bytecode, where
+`buffer` is a binary stream.
+
 ## Inspect a quantum program
 
 Use `inspect()` on a {py:class}`~mqt.core.mlir.QCProgram` or
@@ -104,18 +124,18 @@ For an individual count, use `num_gates()`, `num_single_qubit_gates()`,
 `operation_counts()` directly on the program. These methods compute only the
 requested count. `operation_counts()` is available on every MLIR program type.
 
-Core's static gate count describes the entry-point IR. Each gate in a structured
-control-flow region counts once, regardless of runtime paths or loop iterations.
-This metric counts unitary operations, measurements, and resets. Measurements
-and resets count as single-qubit gates. Barriers are excluded from gate counts
-and appear in `operation_counts`. Each modifier or unitary call counts as one
-gate. Controls on a single primitive gate add a `c` per control: `cx`, `cz`,
-`crx`, `cswap`, or `ccx`. Other single-gate modifiers retain their structure:
-`inv(h)`, `pow(rx)`, `ctrl(inv(x))`, or `ctrl(2,inv(x))` for two controls.
-Parameters, including power exponents, do not split histogram buckets. Modifiers
-with multiple body gates or unused target operands use `ctrl`, `inv`, or `pow`.
-Calls use the callee name. Explicit global-phase operations count under
-`gphase`.
+MQT Core's static gate count describes the entry-point IR. Each gate in a
+structured control-flow region counts once, regardless of runtime paths or loop
+iterations. This metric counts unitary operations, measurements, and resets.
+Measurements and resets count as single-qubit gates. Barriers are excluded from
+gate counts and appear in `operation_counts`. Each modifier or unitary call
+counts as one gate. Controls on a single primitive gate add a `c` per control:
+`cx`, `cz`, `crx`, `cswap`, or `ccx`. Other single-gate modifiers retain their
+structure: `inv(h)`, `pow(rx)`, `ctrl(inv(x))`, or `ctrl(2,inv(x))` for two
+controls. Parameters, including power exponents, do not split histogram buckets.
+Modifiers with multiple body gates or unused target operands use `ctrl`, `inv`,
+or `pow`. Calls use the callee name. Explicit global-phase operations count
+under `gphase`.
 
 `control_flow_counts` counts entry-point branch and region-control operations by
 their full MLIR names, such as `scf.for`, `scf.while`, `scf.if`, or `qco.if`.
@@ -130,13 +150,12 @@ matches MLIR's
 [`print-op-stats` pass](https://mlir.llvm.org/docs/Passes/#-print-op-stats).
 
 `num_qubits` counts allocated qubits, or distinct static device site IDs. It is
-`None` when there is no entry point, the width is unknown, or a size calculation
-overflows. Runtime-sized allocations and quantum entry-point inputs have unknown
-width. Site IDs need not be contiguous: a program using only site 5 has one
-qubit and `static_qubits == [5]`. Resource inspection and `has_control_flow`
-include helper functions and exclude nested modules. These resource counts
-describe declared capacity rather than peak live width or the original layout
-width.
+`None` when the width is unknown or a size calculation overflows. Runtime-sized
+allocations and quantum entry-point inputs have unknown width. Site IDs need not
+be contiguous: a program using only site 5 has one qubit and
+`static_qubits == [5]`. Resource inspection and `has_control_flow` include
+helper functions and exclude nested modules. These resource counts describe
+declared capacity rather than peak live width or the original layout width.
 
 ### C++ API
 
@@ -189,8 +208,8 @@ input's program family:
 | Input                                             | Default result         |
 | ------------------------------------------------- | ---------------------- |
 | Qiskit `QuantumCircuit`                           | `QuantumCircuit`       |
-| `QCProgram`, QC MLIR text, or `.mlir` file        | `QCProgram`            |
-| `QCOProgram`                                      | Optimized `QCOProgram` |
+| `QCProgram`, QC MLIR text, or QC `.mlir` file     | `QCProgram`            |
+| `QCOProgram` or QCO `.mlir` file                  | Optimized `QCOProgram` |
 | `JeffProgram` or `.jeff` file                     | `JeffProgram`          |
 | `OpenQASMProgram`, OpenQASM text, or `.qasm` file | `OpenQASMProgram`      |
 
@@ -253,9 +272,9 @@ with TemporaryDirectory() as directory:
 assert reparsed.is_valid
 ```
 
-Use {py:meth}`~mqt.core.mlir.QCProgram.to_openqasm3` to clean up and export the
-current QC program without QCO optimization. It consumes the program even on
-failure; set `copy=True` to preserve it. The resulting
+For direct export, {py:meth}`~mqt.core.mlir.QCProgram.to_openqasm3` preserves
+the qubit layout and output registers of the QC program. It consumes the program
+even on failure. Set `copy=True` to keep the original. The resulting
 {py:class}`~mqt.core.mlir.OpenQASMProgram` can be passed directly to
 {py:func}`~mqt.core.mlir.compile_program`:
 

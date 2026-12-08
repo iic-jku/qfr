@@ -71,11 +71,16 @@ barrier $0; h $0; barrier $0; h $0;
 TEST(Cleanup, PreservesOverlappingBarrierDependencies) {
   auto qco = mlir::QCOProgram::fromMLIRString(R"(
     module {
-      func.func @test(%a: !qco.qubit, %b: !qco.qubit, %c: !qco.qubit)
-          -> (!qco.qubit, !qco.qubit, !qco.qubit) {
+      func.func @test() attributes {mqt.entry_point} {
+        %a = qco.alloc : !qco.qubit
+        %b = qco.alloc : !qco.qubit
+        %c = qco.alloc : !qco.qubit
         %x, %y = qco.barrier %a, %b : !qco.qubit, !qco.qubit
         %z, %w = qco.barrier %y, %c : !qco.qubit, !qco.qubit
-        return %x, %z, %w : !qco.qubit, !qco.qubit, !qco.qubit
+        qco.sink %x : !qco.qubit
+        qco.sink %z : !qco.qubit
+        qco.sink %w : !qco.qubit
+        return
       }
     }
   )");
@@ -103,7 +108,7 @@ TEST(Cleanup, LeavesGateOnlyProgramUnchanged) {
 TEST(Cleanup, PreservesRuntimeBranchAndGateOrder) {
   auto qc = mlir::QCProgram::fromMLIRString(R"(
     module {
-      func.func @test(%condition: i1) {
+      func.func @test(%condition: i1) attributes {mqt.entry_point} {
         %q = qc.static 0 : !qc.qubit
         %a = arith.constant 0.25 : f64
         %b = arith.constant 0.5 : f64
@@ -160,7 +165,7 @@ TEST(Cleanup, FoldsConstantQuantumHandleSelection) {
 TEST(Cleanup, FoldsArraysAndCastsWhileRetainingRuntimeValues) {
   auto qc = mlir::QCProgram::fromMLIRString(R"(
     module {
-      func.func @test(%runtime: f64) -> (f64, f64) {
+      func.func @test(%runtime: f64) -> (f64, f64) attributes {mqt.entry_point} {
         %array = arith.constant dense<[0.25, -0.5]> : tensor<2xf64>
         %index = arith.constant 0 : index
         %element = tensor.extract %array[%index] : tensor<2xf64>
@@ -201,7 +206,9 @@ TEST(Cleanup, PreservesDeferredPhaseDiagnostics) {
       SCOPED_TRACE(reachable);
       const auto source = std::string(R"(
         module {
-          func.func @test(%c: !qc.qubit, %q: !qc.qubit) {
+          func.func @test() attributes {mqt.entry_point} {
+            %c = qc.alloc : !qc.qubit
+            %q = qc.alloc : !qc.qubit
             %one = arith.constant 1.0 : f64
             %zero = arith.constant 0.0 : f64
             %large = arith.constant 9000.0 : f64
@@ -346,7 +353,8 @@ TEST(Cleanup, QuantumPassesLowerModifiersInsideRuntimeBranches) {
     SCOPED_TRACE(pipeline);
     auto program = mlir::QCOProgram::fromMLIRString(R"(
       module {
-        func.func @test(%condition: i1, %q: !qco.qubit) -> !qco.qubit {
+        func.func @test(%condition: i1) attributes {mqt.entry_point} {
+          %q = qco.alloc : !qco.qubit
           %a = arith.constant 0.25 : f64
           %b = arith.constant 0.5 : f64
           %r = qco.if %condition args(%t = %q) -> (!qco.qubit) {
@@ -360,7 +368,8 @@ TEST(Cleanup, QuantumPassesLowerModifiersInsideRuntimeBranches) {
             %v = qco.x %t : !qco.qubit
             qco.yield %v : !qco.qubit
           }
-          return %r : !qco.qubit
+          qco.sink %r : !qco.qubit
+          return
         }
       }
     )");

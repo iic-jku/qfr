@@ -48,13 +48,17 @@ behavior. The {doc}`register tutorial <../tutorials/control_flow>` introduces
 these rules with an executable example.
 
 Quantum SSA representations have prior examples such as
-[QSSA](https://arxiv.org/abs/2109.02409). The rules below specify Core's
+[QSSA](https://arxiv.org/abs/2109.02409). The rules below specify MQT Core's
 representation: exactly-one-use and positional wire correspondence are distinct
 requirements. `WireOpInterface` pairs the first quantum input with the first
 quantum output, and so on; use counts alone do not establish that relation.
 
 When writing IR or a transformation, observe these requirements:
 
+- A program with an entry point may allocate scratch qubits in a helper or a
+  nested block. Release them in the block that allocates them. Allocations in
+  the entry block of the entry point may live until the program ends. Mapping
+  and QIR lowering require all dynamic allocations in that entry block.
 - Quantum operands of a gate or helper call denote disjoint resources. A
   register and one of its elements cannot be separate operands of the same call.
   Multiple references to a qubit are allowed when used sequentially.
@@ -62,18 +66,26 @@ When writing IR or a transformation, observe these requirements:
   `qtensor.extract` borrows that qubit; `qtensor.insert` restores it to the same
   slot. Gates change quantum states, including `swap`, which exchanges states
   without changing the identities stored in the register. QC register stores may
-  initialize a physical reference buffer or write back the same reference; they
-  cannot move, replace, or copy qubits between slots.
-- A register passed to a helper, carried through a structured region boundary,
-  returned, or dynamically deallocated must be complete: every extracted qubit
-  has been restored. A scalar helper may use an extracted qubit while the
-  remaining tensor stays in its caller.
+  initialize a slot in a reference buffer or write the same reference back to
+  its slot.
+- Restore every extracted qubit before passing a register to a helper, carrying
+  it through a structured region, or returning it. QCO allows a tensor and its
+  extracted qubits to be released separately. Conversion to QC requires a
+  complete tensor at deallocation.
 - Quantum results of helpers and structured control flow correspond to quantum
   inputs in the same order. Updated quantum arguments form a suffix after the
-  ordinary function results. Quantum values in QCO have exactly one use.
-  `qco::verifyLinearity` checks both use counts and positional correspondence
-  after ordinary MLIR verification. Public QCO program APIs run this check;
-  parsing MLIR alone does not establish it.
+  ordinary function results. Quantum values in QCO have exactly one use. Public
+  QCO program APIs run `qco::verifyLinearity` after ordinary MLIR verification
+  to check use counts, positional correspondence, and complete registers at
+  function and region boundaries.
+
+A QC reference buffer can group qubits that already exist. Its QCO counterpart
+is `qtensor.from_elements`. After placement, the buffer holds references to
+physical sites. Releasing it leaves the physical qubits available. During
+[gate-set synthesis](target_compilation.md#gate-set-synthesis), the register can
+own individually allocated program qubits, including idle qubits. A program can
+prepare these qubits before assembling the register. Deallocating the complete
+register releases each owned qubit once.
 
 Indices must be in bounds. Distinct runtime indices used together must select
 non-overlapping resources; extraction and reinsertion indices must select the

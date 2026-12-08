@@ -6,10 +6,25 @@
 #
 # Licensed under the MIT License
 
-"""Native QDMI readout for Qiskit."""
+"""Qiskit backend integration."""
+
+import qiskit.transpiler
 
 import mqt.core.mlir
 import mqt.core.qdmi
+
+def backend_target(environment: mqt.core.mlir.TargetEnvironment, description: str) -> qiskit.transpiler.Target | None:
+    """Build the Qiskit transpiler target of a device environment.
+
+    Args:
+        environment: Device target and payload capabilities.
+        description: Description of the Qiskit target.
+
+    Returns:
+        The native operations on computational sites with their calibration, and
+        the supported control flow, or None if no site supports single-qubit gates
+        and measurement.
+    """
 
 class ResultDecodingError(ValueError):
     """The provider result violates its declared shot count or output layout."""
@@ -27,7 +42,7 @@ def readout(
 
     Args:
         job: Completed provider job whose results are read.
-        width: Number of logical classical output bits.
+        width: Number of classical output bits. Zero yields empty counts and memory.
         shots: Expected number of shots.
         program_index: Program within a multi-program job.
         layout: Projection from provider output to logical classical bits.
@@ -40,6 +55,5 @@ def readout(
 
     Raises:
         ResultDecodingError: Results violate the declared shot count or layout.
-        RuntimeError: Provider result retrieval fails. Ordered memory requires
-            SHOTS support and never falls back to a histogram.
+        RuntimeError: The device cannot return the requested counts or shots.
     """

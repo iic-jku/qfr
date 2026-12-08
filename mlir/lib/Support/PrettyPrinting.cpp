@@ -10,7 +10,6 @@
 
 #include "mqt/Support/PrettyPrinting.h"
 
-#include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/SmallString.h"
@@ -46,7 +45,8 @@ static StringRef getSpaces() {
   return SPACES;
 }
 
-int calculateDisplayWidth(StringRef str) {
+/// Estimate the display width of a UTF-8 string in columns.
+static int calculateDisplayWidth(StringRef str) {
   auto displayWidth = 0;
   for (size_t i = 0; i < str.size();) {
     if (const unsigned char c = str[i]; (c & 0x80U) == 0U) {
@@ -73,8 +73,10 @@ int calculateDisplayWidth(StringRef str) {
   return displayWidth;
 }
 
-void wrapLine(StringRef line, const int maxWidth,
-              SmallVectorImpl<SmallString<128>>& result, const int indent) {
+/// Wrap a line to @p maxWidth columns, preferring whitespace breaks.
+static void wrapLine(StringRef line, const int maxWidth,
+                     SmallVectorImpl<SmallString<128>>& result,
+                     const int indent) {
   if (line.empty()) {
     result.emplace_back("");
     return;
@@ -245,22 +247,6 @@ void printBoxText(StringRef text, const int indent, raw_ostream& os) {
     remaining = rest;
     printBoxLine(lineStr, indent, os);
   }
-}
-
-void printProgram(ModuleOp module, const StringRef header, raw_ostream& os) {
-  printBoxTop(os);
-  printBoxLine(header, 0, os);
-  printBoxMiddle(os);
-
-  // Capture the IR to a string so we can wrap it in box lines.
-  SmallString<4096> irString;
-  llvm::raw_svector_ostream irStream(irString);
-  module.print(irStream);
-
-  printBoxText(irString, 0, os);
-
-  printBoxBottom(os);
-  os.flush();
 }
 
 } // namespace mlir

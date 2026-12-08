@@ -13,6 +13,7 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Utils/DelayUnit.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 
 #include "nanobind/nanobind.h"
@@ -20,6 +21,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSet.h"
 
 #include <complex>
 #include <cstddef>
@@ -52,6 +54,9 @@ struct Register {
   std::string name;
   std::vector<uint32_t> bits;
 };
+
+void validateRegisterName(llvm::StringRef name, llvm::StringSet<>& names,
+                          std::string_view kind);
 
 /// Validate canonical register membership and return the leading loose bits.
 [[nodiscard]] uint32_t
@@ -168,6 +173,13 @@ public:
     return std::get_if<Number>(&storage_);
   }
 
+  [[nodiscard]] std::optional<double> numericValue() const {
+    if (const auto* number = getNumber()) {
+      return number->value;
+    }
+    return std::nullopt;
+  }
+
   [[nodiscard]] const Symbol* getSymbol() const {
     return std::get_if<Symbol>(&storage_);
   }
@@ -212,6 +224,11 @@ struct StandardGateMapping {
   [[nodiscard]] bool operator==(const StandardGateMapping&) const = default;
 };
 
+struct DelayDuration {
+  std::variant<uint64_t, double> value;
+  mlir::mqt::DelayUnit unit;
+};
+
 struct Instruction {
   OperationKind kind = OperationKind::Unknown;
   std::string name;
@@ -223,6 +240,7 @@ struct Instruction {
   /// Output position i carries input position permutation[i].
   std::optional<std::vector<uint32_t>> permutation = std::nullopt;
   std::optional<std::string> barrierLabel = std::nullopt;
+  std::unique_ptr<DelayDuration> delay;
 };
 
 enum class ClassicalType : uint8_t {
@@ -420,6 +438,7 @@ public:
                              const std::vector<GateModifier>& modifiers) = 0;
   virtual void addMeasure(uint32_t qubit, uint32_t clbit) = 0;
   virtual void addReset(uint32_t qubit) = 0;
+  virtual void addDelay(uint32_t qubit, const DelayDuration& duration) = 0;
   virtual void addBarrier(const std::vector<uint32_t>& qubits,
                           const std::optional<std::string>& label) = 0;
   virtual void addStore(ClassicalTarget target,

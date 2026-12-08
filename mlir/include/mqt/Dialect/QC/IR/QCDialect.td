@@ -27,9 +27,9 @@ def QCDialect : Dialect {
     qc.swap %q0, %q1
     ```
 
-    Allocation operations for qubits and registers must appear in the entry block of the
-    `mqt.entry_point` function. Helper functions receive their qubits as
-    arguments; the entry-point verifier checks this allocation rule.
+    Quantum allocations outside the entry block of `mqt.entry_point` must be
+    released in their allocating block. The entry-point verifier checks this
+    rule; see the [MQT dialect](MQT.md) for allocation and lowering restrictions.
 
     Each register slot continues to refer to the same qubit. A gate or call
     must receive distinct qubits, even when its operands include registers or

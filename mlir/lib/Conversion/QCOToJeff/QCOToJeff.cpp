@@ -13,6 +13,7 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Utils/GatePowering.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
@@ -68,6 +69,8 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <cassert>
 #include <cstddef>
@@ -108,9 +111,76 @@ static std::optional<int64_t> arraySize(MemRefType type) {
   return size;
 }
 
+/// Create a named `jeff` text metadata entry.
+static FailureOr<DictionaryAttr>
+createTextMetadata(Location loc, StringRef name, StringRef text) {
+  auto payload = jeff::serializeTextMetadata(loc, text);
+  if (failed(payload)) {
+    return failure();
+  }
+  Builder builder(loc.getContext());
+  return builder.getDictionaryAttr({
+      builder.getNamedAttr("name", builder.getStringAttr(name)),
+      builder.getNamedAttr("value", *payload),
+  });
+}
+
+/// Preserve unrelated metadata when replacing a named text entry.
+template <typename Owner>
+static LogicalResult setTextMetadata(Owner owner, Location loc, StringRef key,
+                                     StringRef text) {
+  auto existing = jeff::getMetadata(owner);
+  if (failed(existing)) {
+    return failure();
+  }
+  auto replacement = createTextMetadata(loc, key, text);
+  if (failed(replacement)) {
+    return failure();
+  }
+  SmallVector<Attribute> entries;
+  if (*existing) {
+    llvm::copy_if(*existing, std::back_inserter(entries), [&](Attribute entry) {
+      return cast<DictionaryAttr>(entry).getAs<StringAttr>("name").getValue() !=
+             key;
+    });
+  }
+  entries.push_back(*replacement);
+  return jeff::setMetadata(owner, ArrayAttr::get(loc.getContext(), entries));
+}
+
+/// Store the module layout as JSON in a Cap'n Proto Text payload.
+static LogicalResult serializeLayout(ModuleOp moduleOp) {
+  auto attr = moduleOp->getAttr(mqt::kLayoutAttr);
+  if (!attr) {
+    return success();
+  }
+  auto layout =
+      mqt::QubitLayout::fromAttr(attr, [&] { return moduleOp.emitError(); });
+  if (failed(layout)) {
+    return failure();
+  }
+  llvm::json::Object object{
+      {"initial", layout->initial},
+      {"input_count", layout->inputCount},
+  };
+  if (layout->routing) {
+    object["routing"] = *layout->routing;
+  }
+  if (layout->sites) {
+    object["sites"] = *layout->sites;
+  }
+  std::string text;
+  llvm::raw_string_ostream(text) << llvm::json::Value(std::move(object));
+  if (failed(setTextMetadata(moduleOp.getOperation(), moduleOp.getLoc(),
+                             mqt::kLayoutAttr, text))) {
+    return failure();
+  }
+  moduleOp->removeAttr(mqt::kLayoutAttr);
+  return success();
+}
+
 /// Encode input names as jeff text metadata.
 static LogicalResult serializeInputNames(func::FuncOp function) {
-  auto* context = function.getContext();
   const auto key = mqt::MQTDialect::InputNameAttrHelper::getNameStr();
   for (auto argument : function.getArguments()) {
     auto name =
@@ -118,32 +188,8 @@ static LogicalResult serializeInputNames(func::FuncOp function) {
     if (!name) {
       continue;
     }
-    auto existing = jeff::getMetadata(argument);
-    if (failed(existing)) {
-      return failure();
-    }
-    auto payload =
-        jeff::serializeTextMetadata(argument.getLoc(), name.getValue());
-    if (failed(payload)) {
-      return failure();
-    }
-    SmallVector<Attribute> metadata;
-    if (*existing) {
-      for (auto entry : *existing) {
-        if (cast<DictionaryAttr>(entry).getAs<StringAttr>("name").getValue() !=
-            key) {
-          metadata.push_back(entry);
-        }
-      }
-    }
-    metadata.push_back(DictionaryAttr::get(
-        context,
-        {
-            {StringAttr::get(context, "name"), StringAttr::get(context, key)},
-            {StringAttr::get(context, "value"), *payload},
-        }));
-    if (failed(
-            jeff::setMetadata(argument, ArrayAttr::get(context, metadata)))) {
+    if (failed(setTextMetadata(argument, argument.getLoc(), key,
+                               name.getValue()))) {
       return failure();
     }
   }
@@ -1267,10 +1313,7 @@ struct ConvertQCOAllocOpToJeff final : StatefulOpConversionPattern<AllocOp> {
   }
 };
 
-/// Converts qco.static to jeff.qubit_alloc
-///
-/// jeff has no static-qubit representation. This conversion allocates a
-/// dynamic qubit and discards the static index, so hardware placement is lost.
+/// Preserve the physical site on the scalar jeff allocation.
 struct ConvertQCOStaticOpToJeff final : StatefulOpConversionPattern<StaticOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
@@ -1281,7 +1324,17 @@ struct ConvertQCOStaticOpToJeff final : StatefulOpConversionPattern<StaticOp> {
                                                op.getOperation()))) {
       return failure();
     }
-    rewriter.replaceOpWithNewOp<jeff::QubitAllocOp>(op);
+    auto marker = createTextMetadata(op.getLoc(), "mqt.static_site",
+                                     std::to_string(op.getIndex()));
+    if (failed(marker)) {
+      return failure();
+    }
+    auto alloc = jeff::QubitAllocOp::create(rewriter, op.getLoc());
+    if (failed(jeff::setMetadata(alloc.getOperation(),
+                                 rewriter.getArrayAttr({*marker})))) {
+      return failure();
+    }
+    rewriter.replaceOp(op, alloc.getOutQubit());
     return success();
   }
 };
@@ -2180,6 +2233,10 @@ protected:
   void runOnOperation() override {
     MLIRContext* context = &getContext();
     auto moduleOp = getOperation();
+    if (failed(serializeLayout(moduleOp))) {
+      signalPassFailure();
+      return;
+    }
     const auto modifiers = moduleOp.walk([](Operation* op) {
       if (!isa<CtrlOp, InvOp, PowOp>(op)) {
         return WalkResult::advance();

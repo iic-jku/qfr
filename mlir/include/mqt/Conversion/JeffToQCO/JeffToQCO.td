@@ -25,17 +25,22 @@ def JeffToQCO : Pass<"jeff-to-qco", "mlir::ModuleOp"> {
     - Mutable classical-register arguments in helper functions are not supported
     - Live old or duplicate array operands across mutating control-flow regions require numeric literals or zero arrays
 
-    Static classical arrays use internal reference storage. Non-Boolean arrays
-    become stack memrefs in programs without non-Boolean array arguments or
-    results. Programs with these interfaces retain tensor value semantics;
-    positive-width Boolean arrays use CBit registers.
-    Updates reuse storage unless an earlier array value remains live.
-    Loop-carried stack arrays must keep their incoming storage.
+    Only the entry point remains public. Calls use `func.call`, since `jeff`
+    does not declare unitarity.
 
-    Function definitions, results, and calls are preserved. Only the designated
-    entry point remains public; helper functions become private. Calls remain generic
-    `func.call` operations because jeff does not specify function unitarity.
+    Positive-width Boolean arrays become CBit registers. Other static arrays
+    use stack memrefs, except that programs with other array arguments or
+    results retain tensors. Copies preserve older live values; loop-carried
+    memrefs must keep their incoming storage.
+
+    A `jeff.qubit_alloc` with `mqt.static_site` metadata becomes a static qubit
+    with the given site ID. Static sites must be distinct and allocated in the
+    entry block. Module `mqt.layout` metadata restores placement and routing.
   }];
+
+  let options = [Option<
+      "discardLayout", "discard-layout", "bool", "false",
+      "Validate and discard the layout before layout-invalidating transforms">];
 
   let dependentDialects = ["mlir::arith::ArithDialect",
                            "mlir::func::FuncDialect", "mlir::cbit::CBitDialect",

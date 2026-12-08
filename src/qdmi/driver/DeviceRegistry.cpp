@@ -19,6 +19,7 @@
 #include "qdmi/constants.h"
 
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/Error.h"
@@ -27,6 +28,7 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/Program.h"
 
 #include <algorithm>
 #include <array>
@@ -144,12 +146,14 @@ parseSessionPatch(const Json& value, const std::string_view source,
   }
   if (auto error = rejectUnknownKeys(value,
                                      {
+                                         "request-timeout-ms",
                                          "base-url",
                                          "token",
                                          "auth-file",
                                          "auth-url",
                                          "username",
                                          "password",
+                                         "project-id",
                                          "custom1",
                                          "custom2",
                                          "custom3",
@@ -161,7 +165,15 @@ parseSessionPatch(const Json& value, const std::string_view source,
     return error;
   }
   DeviceSessionConfig patch;
-  const std::array<std::pair<const char*, std::optional<std::string>*>, 10>
+  if (const auto* timeout = value.getAsObject()->get("request-timeout-ms")) {
+    patch.requestTimeoutMs = timeout->getAsUINT64();
+    if (!patch.requestTimeoutMs || *patch.requestTimeoutMs == 0) {
+      return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                             sourceLabel(source, path + ".request-timeout-ms") +
+                                 " must be a positive integer");
+    }
+  }
+  const std::array<std::pair<const char*, std::optional<std::string>*>, 11>
       fields = {
           {
               {"base-url", &patch.baseUrl},
@@ -169,6 +181,7 @@ parseSessionPatch(const Json& value, const std::string_view source,
               {"auth-url", &patch.authUrl},
               {"username", &patch.username},
               {"password", &patch.password},
+              {"project-id", &patch.projectId},
               {"custom1", &patch.custom1},
               {"custom2", &patch.custom2},
               {"custom3", &patch.custom3},
@@ -515,6 +528,22 @@ discoverFiles(const std::filesystem::path& cwd) {
        }) {
     if (auto error = appendFragments(files, directory)) {
       return error;
+    }
+  }
+
+  if (auto value = llvm::sys::Process::GetEnv("MQT_CORE_QDMI_MANIFEST_DIRS")) {
+    llvm::SmallVector<llvm::StringRef> directories;
+    llvm::StringRef(*value).split(directories, llvm::sys::EnvPathSeparator,
+                                  /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+    for (const auto directory : directories) {
+      auto path = pathFromString(directory);
+      if (!path) {
+        return path.takeError();
+      }
+      if (auto error =
+              appendFragments(files, resolvePath(std::move(*path), cwd))) {
+        return error;
+      }
     }
   }
 

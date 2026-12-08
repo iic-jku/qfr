@@ -10,12 +10,17 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 from mqt.core.mlir import CompilerTarget, OutputFormat, QIRProfile, QIRProgram, compile_program
-from mqt.core.qdmi import CustomProperty, ProgramFormat, open_device
+from mqt.core.qdmi import CustomProperty, ProgramFormat, open_ddsim_device
 
-qirrunner = pytest.importorskip("qirrunner")
+if TYPE_CHECKING:
+    import qirrunner
+else:
+    qirrunner = pytest.importorskip("qirrunner")
 
 
 def _compile(qasm: str, *, target: CompilerTarget | None = None) -> QIRProgram:
@@ -147,7 +152,7 @@ def test_ddsim_and_qirrunner_record_equivalent_outputs(flipped: int) -> None:
     )
     bitcode = qir.to_bitcode()
     reference = _run(bitcode, shots=3)
-    device = open_device("mqt.ddsim.default")
+    device = open_ddsim_device(2)
     job = device.submit_job(bitcode, ProgramFormat.QIR_BASE_MODULE, 3, custom2=True)
     assert job.wait()
     output = job.get_custom_result(CustomProperty.CUSTOM1, str)

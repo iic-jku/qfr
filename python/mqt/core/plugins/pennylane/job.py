@@ -12,6 +12,7 @@ from __future__ import annotations
 
 __lazy_modules__ = {
     "mqt.core.mlir._pennylane",
+    "mqt.core.mlir._qdmi",
     "mqt.core.plugins.pennylane.exceptions",
     "mqt.core.plugins.qdmi_batch",
     "mqt.core.qdmi",
@@ -28,17 +29,19 @@ import numpy as np
 from pennylane import math
 from pennylane.measurements import CountsMP, ExpectationMP, ProbabilityMP, VarianceMP
 
-from mqt.core.mlir._pennylane import aggregate, samples
+from mqt.core.mlir._pennylane import samples
+from mqt.core.mlir._qdmi import Readout
 from mqt.core.plugins.pennylane.exceptions import PennyLaneExecutionError
 from mqt.core.plugins.qdmi_batch import Batch, BatchEntry, JobAttempt
 from mqt.core.qdmi import Job
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Sequence
+    from collections.abc import Generator, Sequence
 
     from pennylane.measurements import SampleMeasurement
     from pennylane.tape import QuantumScript
     from pennylane.typing import Result, ResultBatch
+    from pennylane.wires import Wires
 
     from mqt.core.mlir import CompiledProgram
     from mqt.core.plugins.pennylane.device import QDMIDevice
@@ -64,11 +67,11 @@ class PennyLaneJob:
         *,
         single: bool,
         max_retries: int,
-        submit_programs: Callable[[Sequence[int], Sequence[CompiledProgram], int], Job | None],
     ) -> None:
         """Snapshot prepared programs and shot partitions before the first submission."""
         self._device = device
-        self._submit_group = submit_programs
+        self._context = device._context  # ruff:ignore[private-member-access] Use the device context that prepared the programs.
+        self._job_parameters = device._job_parameters  # ruff:ignore[private-member-access] The device snapshots provider options at construction.
         self._tapes = tuple(tapes)
         self._wires = tuple(device._tape_wires(tape) for tape in tapes)  # ruff:ignore[private-member-access] Match the compiled tape wire order.
         self._single = single
@@ -83,24 +86,17 @@ class PennyLaneJob:
                 BatchEntry(
                     index,
                     copy,
-                    attempts=(
-                        JobAttempt(
-                            status=Job.Status.DONE,
-                            result=self._process_samples(
-                                index, np.zeros((shots, len(self._wires[index])), dtype=np.int8)
-                            ),
-                        ),
-                    )
+                    attempts=(JobAttempt(status=Job.Status.DONE, result=self._local_result(index, shots)),)
                     if program is None
                     else (),
                 )
                 for index, (program, copies) in enumerate(prepared)
                 for copy, shots in enumerate(copies)
             ],
-            submit=PennyLaneJob._submit,
+            submit=PennyLaneJob._submit_programs,
             decode=PennyLaneJob._readout,
-            submit_programs=PennyLaneJob._submit_programs,
             supports_programs=PennyLaneJob._supports_programs,
+            seed=self._context.reserve_seeds(len(self._prepared)),
             group_by=[(program.program_format if program else None, shots) for program, shots, _, _ in self._prepared],
             submission_error=lambda job, msg: PennyLaneExecutionError(msg, job=job),
             execution_error=lambda job, msg: PennyLaneExecutionError(msg, job=job),
@@ -118,21 +114,53 @@ class PennyLaneJob:
         assert program is not None
         return program
 
-    def _submit(self, index: int) -> Job:
-        job = self._submit_programs([index])
-        if job is None:
-            msg = "Device declined the compiled program before submission."
-            raise RuntimeError(msg)
-        return job
-
     def _submit_programs(self, indices: Sequence[int]) -> Job | None:
         _, shots, _, _ = self._prepared[indices[0]]
-        return self._submit_group(indices, [self._program(index) for index in indices], shots)
+        return self._context.try_submit(
+            [self._program(index) for index in indices],
+            shots,
+            seed=self._batch.seed_for(indices[0]),
+            **self._job_parameters,
+        )
 
     def _supports_programs(self, indices: Sequence[int]) -> bool:
         _, shots, _, _ = self._prepared[indices[0]]
-        context = self._device._context  # ruff:ignore[private-member-access] Check the device that submits the batch.
-        return context.supports(self._program(indices[0]).program_format, len(indices), shots)
+        return self._context.supports(
+            self._program(indices[0]).program_format,
+            len(indices),
+            shots,
+            seed=self._batch.seed_for(indices[0]),
+            **self._job_parameters,
+        )
+
+    def _local_result(self, tape_index: int, shots: int) -> object:
+        wires = self._wires[tape_index]
+        measured = []
+        samples = None
+        for measurement in self._tapes[tape_index].measurements:
+            if type(measurement) is CountsMP:
+                selected = measurement.wires or wires
+                measured.append(self._counts(measurement, selected, {"0" * len(selected): shots}))
+            elif type(measurement) in {ProbabilityMP, ExpectationMP, VarianceMP}:
+                # Repeating one outcome leaves its probabilities and moments unchanged.
+                measured.append(
+                    cast("SampleMeasurement", measurement).process_samples(
+                        np.zeros((1, len(wires)), dtype=np.int8), wires
+                    )
+                )
+            else:
+                if samples is None:
+                    samples = np.zeros((shots, len(wires)), dtype=np.int8)
+                measured.append(cast("SampleMeasurement", measurement).process_samples(samples, wires))
+        return measured[0] if len(measured) == 1 else tuple(measured)
+
+    @staticmethod
+    def _counts(measurement: CountsMP, wires: Wires, counts: dict[str, int]) -> object:
+        if not measurement.all_outcomes and measurement.obs is None and measurement.eigvals() is None:
+            return counts
+        # PennyLane needs explicit wires to include unobserved outcomes.
+        processor = measurement if measurement.wires else CountsMP(wires=wires, all_outcomes=measurement.all_outcomes)
+        return processor.process_counts(counts, wires)
 
     def _process_samples(self, tape_index: int, values: np.ndarray) -> object:
         measured = tuple(
@@ -144,36 +172,23 @@ class PennyLaneJob:
     def _readout(self, index: int, job: Job, program_index: int) -> object:
         _, shots, width, tape_index = self._prepared[index]
         tape = self._tapes[tape_index]
+        wires = self._wires[tape_index]
+        layout = self._program(index).result_layout
         if not all(
             type(m) in {CountsMP, ProbabilityMP} or (type(m) in {ExpectationMP, VarianceMP} and bool(m.wires))
             for m in tape.measurements
         ):
-            return self._process_samples(
-                tape_index, samples(job, width, shots, program_index, self._program(index).result_layout)
-            )
-        wires = self._wires[tape_index]
-        selected = [measurement.wires or wires for measurement in tape.measurements]
-        marginals = aggregate(
-            job,
-            width,
-            shots,
-            [
-                ([wires.index(wire) for wire in selection], type(measurement) is CountsMP)
-                for measurement, selection in zip(tape.measurements, selected, strict=True)
-            ],
-            program_index,
-            self._program(index).result_layout,
-        )
+            return self._process_samples(tape_index, samples(job, width, shots, program_index, layout))
+        readout = Readout(job, width, shots, program_index, layout)
         measured = []
-        for measurement, selection, value in zip(tape.measurements, selected, marginals, strict=True):
+        for measurement in tape.measurements:
+            selection = measurement.wires or wires
             if type(measurement) is CountsMP:
-                processor = (
-                    measurement
-                    if measurement.wires
-                    else CountsMP(wires=selection, all_outcomes=measurement.all_outcomes)
-                )
-                measured.append(processor.process_counts(cast("dict[str, int]", value), selection))
-            elif type(measurement) is ProbabilityMP:
+                counts = readout.counts() if selection == wires else readout.counts(wires.indices(selection))
+                measured.append(self._counts(measurement, selection, counts))
+                continue
+            value = readout.probabilities(wires.indices(selection))
+            if type(measurement) is ProbabilityMP:
                 measured.append(value)
             else:
                 eigvals = measurement.eigvals()
@@ -238,7 +253,7 @@ class PennyLaneJob:
             )
             if self._single:
                 return cast("Result", results[0])
-            return cast("ResultBatch", results)
+            return results
 
     def resubmit(self, indices: Sequence[int], *, allow_unknown: bool = False) -> PennyLaneJob:
         """Replace selected failed or cancelled entries, retaining earlier attempts.

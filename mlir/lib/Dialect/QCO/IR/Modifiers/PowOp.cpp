@@ -8,9 +8,9 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/GatePowering.h"
+#include "mqt/Dialect/MQT/Utils/ModifierPatterns.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
@@ -21,10 +21,7 @@
 
 #include "ModifierUtils.h"
 
-#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Builders.h"
-#include "mlir/IR/BuiltinAttributes.h"
-#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
@@ -35,13 +32,11 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
-#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <numbers>
 #include <optional>
 #include <variant>
 
@@ -49,257 +44,7 @@ using namespace mlir;
 using namespace mlir::qco;
 using namespace mlir::mqt;
 
-static void replacePowResults(PowOp powOp, UnitaryOpInterface bodyUnitary,
-                              ValueRange replacementOutputs,
-                              PatternRewriter& rewriter) {
-  IRMapping mapping;
-  mapping.map(powOp.getBody()->getArguments(), powOp.getQubitsIn());
-  mapping.map(bodyUnitary.getOutputQubits(), replacementOutputs);
-  rewriter.replaceOp(
-      powOp, llvm::map_to_vector(
-                 powOp.getBody()->getTerminator()->getOperands(),
-                 [&](Value yielded) { return mapping.lookup(yielded); }));
-}
-
-/// Replace a power of a fixed phase gate with a named gate or a P gate.
-static void replaceWithPhaseGate(double angle, PowOp op, Value target,
-                                 PatternRewriter& rewriter) {
-  const auto phaseGate = classifyPhaseGate(angle);
-  if (!phaseGate) {
-    rewriter.replaceOpWithNewOp<POp>(op, target, angle);
-    return;
-  }
-  switch (*phaseGate) {
-  case PhaseGate::Identity:
-    rewriter.replaceOp(op, op.getQubitsIn());
-    return;
-  case PhaseGate::Z:
-    rewriter.replaceOpWithNewOp<ZOp>(op, target);
-    return;
-  case PhaseGate::S:
-    rewriter.replaceOpWithNewOp<SOp>(op, target);
-    return;
-  case PhaseGate::Sdg:
-    rewriter.replaceOpWithNewOp<SdgOp>(op, target);
-    return;
-  case PhaseGate::T:
-    rewriter.replaceOpWithNewOp<TOp>(op, target);
-    return;
-  case PhaseGate::Tdg:
-    rewriter.replaceOpWithNewOp<TdgOp>(op, target);
-    return;
-  }
-}
-
 namespace {
-
-/// Fixed one-qubit gates have exact periods and a known rotation axis.
-struct FoldFixedGatePow final : OpRewritePattern<PowOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(PowOp op,
-                                PatternRewriter& rewriter) const override {
-    auto gate = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (!gate || op.getNumQubits() != 1 || gate.getNumQubits() != 1 ||
-        !isa<XOp, YOp, ZOp, HOp, SOp, SdgOp, TOp, TdgOp, SXOp, SXdgOp>(
-            gate.getOperation())) {
-      return failure();
-    }
-    const auto period = getFixedGatePowerPeriod(gate.getBaseSymbol());
-    const auto loc = op.getLoc();
-    mqt::hoistSupportingOpsBefore(*op.getBody(), gate.getOperation(), op,
-                                  rewriter);
-    auto qubit = mqt::getValueFromBlockArgument(gate.getInputTarget(0),
-                                                op.getQubitsIn());
-    const auto sign = isa<SdgOp, TdgOp, SXdgOp>(gate.getOperation()) ? -1. : 1.;
-    const auto scale = sign * 2. * std::numbers::pi / period;
-    Value exponent;
-    if (const auto constant = op.getExponentValue()) {
-      const auto r = std::remainder(*constant, static_cast<double>(period));
-      if (r == 0.) {
-        replacePowResults(op, gate, qubit, rewriter);
-        return success();
-      }
-      if (r == 1. || (period == 2 && r == -1.)) {
-        mqt::inlineModifierBody(op, *op.getBody(), op.getQubitsIn(), rewriter);
-        return success();
-      }
-      if (isa<XOp>(gate.getOperation()) &&
-          std::abs(std::abs(r) - 0.5) < PARAMETER_COMPARISON_TOLERANCE) {
-        Value result = r > 0. ? Value(SXOp::create(rewriter, loc, qubit))
-                              : Value(SXdgOp::create(rewriter, loc, qubit));
-        replacePowResults(op, gate, result, rewriter);
-        return success();
-      }
-      if (isa<SXOp, SXdgOp>(gate.getOperation()) &&
-          std::abs(std::abs(r) - 2.) < PARAMETER_COMPARISON_TOLERANCE) {
-        replacePowResults(op, gate,
-                          XOp::create(rewriter, loc, qubit)->getResults(),
-                          rewriter);
-        return success();
-      }
-      if (isa<ZOp, SOp, SdgOp, TOp, TdgOp>(gate.getOperation())) {
-        replaceWithPhaseGate(r * scale, op, qubit, rewriter);
-        return success();
-      }
-      exponent = constantFromScalar(rewriter, loc, r);
-    } else {
-      exponent = arith::RemFOp::create(
-          rewriter, loc, op.getExponent(),
-          constantFromScalar(rewriter, loc, static_cast<double>(period)));
-    }
-    Value angle = rewriter.createOrFold<arith::MulFOp>(
-        loc, exponent, constantFromScalar(rewriter, loc, scale));
-    Value result;
-    if (isa<XOp, YOp, HOp, SXOp, SXdgOp>(gate.getOperation())) {
-      Value phase = rewriter.createOrFold<arith::MulFOp>(
-          loc, angle, constantFromScalar(rewriter, loc, 0.5));
-      GPhaseOp::create(rewriter, loc, phase);
-      if (isa<HOp>(gate.getOperation())) {
-        qubit = RYOp::create(rewriter, loc, qubit, -std::numbers::pi / 4.);
-        qubit = RZOp::create(rewriter, loc, qubit, angle);
-        result = RYOp::create(rewriter, loc, qubit, std::numbers::pi / 4.);
-      } else if (isa<YOp>(gate.getOperation())) {
-        result = RYOp::create(rewriter, loc, qubit, angle);
-      } else {
-        result = RXOp::create(rewriter, loc, qubit, angle);
-      }
-    } else {
-      result = POp::create(rewriter, loc, qubit, angle);
-    }
-    replacePowResults(op, gate, result, rewriter);
-    return success();
-  }
-};
-
-/// pow(1.0) { U } → inline U
-struct InlinePow1 final : OpRewritePattern<PowOp> {
-  using OpRewritePattern::OpRewritePattern;
-  LogicalResult matchAndRewrite(PowOp op,
-                                PatternRewriter& rewriter) const override {
-    const auto exponent = op.getExponentValue();
-    if (!exponent ||
-        std::abs(*exponent - 1.0) > PARAMETER_COMPARISON_TOLERANCE) {
-      return failure();
-    }
-
-    mqt::inlineModifierBody(op, *op.getBody(), op.getInputQubits(), rewriter);
-    return success();
-  }
-};
-
-/// pow(0.0) { U } → identity (pass-through)
-struct ErasePow0 final : OpRewritePattern<PowOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(PowOp op,
-                                PatternRewriter& rewriter) const override {
-    const auto exponent = op.getExponentValue();
-    if (!exponent || std::abs(*exponent) > PARAMETER_COMPARISON_TOLERANCE) {
-      return failure();
-    }
-
-    // pow(0) is the identity: thread the input qubits straight to the results.
-    rewriter.replaceOp(op, op.getQubitsIn());
-    return success();
-  }
-};
-
-/// pow(p) with p < 0 → pow(-p) { inv { U } }
-struct NegPowToInvPow final : OpRewritePattern<PowOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(PowOp op,
-                                PatternRewriter& rewriter) const override {
-    const auto exponent = op.getExponentValue();
-    // U^{-r} = (U^{-1})^r only when r is an integer: for fractional r,
-    // eigenvalue -1 yields (-1)^{-r} ≠ (-1)^r (conjugated phase factors).
-    if (!exponent || *exponent >= 0.0 || !mqt::isIntegerExponent(-*exponent)) {
-      return failure();
-    }
-    const double exp = *exponent;
-
-    rewriter.replaceOpWithNewOp<PowOp>(
-        op, op.getQubitsIn(), -exp,
-        [&](ValueRange powArgs) -> SmallVector<Value> {
-          return InvOp::create(rewriter, op.getLoc(), powArgs,
-                               [&](ValueRange invArgs) -> SmallVector<Value> {
-                                 return mqt::inlineBodyReturningYields(
-                                     *op.getBody(), invArgs, rewriter);
-                               })
-              .getResults();
-        });
-
-    return success();
-  }
-};
-
-/// pow(a) { pow(b) { U } } → pow(a*b) { U }
-struct MergeNestedPow final : OpRewritePattern<PowOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(PowOp op,
-                                PatternRewriter& rewriter) const override {
-    const auto outerExponent = op.getExponentValue();
-    // Principal matrix powers do not generally satisfy (U^b)^a = U^(a*b)
-    // across branch cuts. The rewrite is valid for integral outer powers,
-    // where any branch phase is raised to an integer and cancels.
-    if (!outerExponent || !mqt::isIntegerExponent(*outerExponent)) {
-      return failure();
-    }
-    auto bodyUnitary =
-        mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (!bodyUnitary) {
-      return failure();
-    }
-    auto innerPow = dyn_cast<PowOp>(bodyUnitary.getOperation());
-    if (!innerPow) {
-      return failure();
-    }
-    const auto innerExponent = innerPow.getExponentValue();
-    if (!innerExponent) {
-      return failure();
-    }
-    const auto mergedExponent =
-        scaleConstantAngle(*innerExponent, *outerExponent);
-    if (!mergedExponent) {
-      return failure();
-    }
-
-    // The rewrite hands the qubits of the modifier to the inner operation, so
-    // it must act on all of them.
-    if (innerPow.getNumQubits() != op.getNumQubits()) {
-      return failure();
-    }
-
-    // The inner pow's operands alias the outer pow's block args, possibly in a
-    // different order / subset. Translate them back to the outer pow's operands
-    // so the merged pow's footprint matches the inner pow positionally.
-    auto outerQubits = op.getQubitsIn();
-    const auto qubits =
-        llvm::map_to_vector(innerPow.getInputQubits(), [&](Value v) {
-          return mqt::getValueFromBlockArgument(v, outerQubits);
-        });
-    // Move supporting ops (constants, arithmetic) out of the body so their
-    // Values are accessible from outside and survive PowOp erasure.
-    mqt::hoistSupportingOpsBefore(*op.getBody(), innerPow.getOperation(), op,
-                                  rewriter);
-    auto newPow =
-        PowOp::create(rewriter, op.getLoc(), qubits, *mergedExponent,
-                      [&](ValueRange powArgs) -> llvm::SmallVector<Value> {
-                        // Inner pow body args now match the new pow's args
-                        // positionally.
-                        return mqt::inlineBodyReturningYields(
-                            *innerPow.getBody(), powArgs, rewriter);
-                      });
-
-    // The merged pow's operands may be a permutation of the outer pow's, so map
-    // each original qubit output to the merged pow's output for the same input
-    // rather than replacing positionally.
-    qco::detail::replacePermutedModifier(op, newPow, rewriter);
-    return success();
-  }
-};
 
 /// pow(p) { ctrl(q) { U } } → ctrl(q) { pow(p) { U } }
 struct MoveCtrlOutsidePow final : OpRewritePattern<PowOp> {
@@ -354,232 +99,6 @@ struct MoveCtrlOutsidePow final : OpRewritePattern<PowOp> {
     // Each qubit output of the power modifier follows its input qubit to the
     // corresponding output of the new control modifier.
     qco::detail::replacePermutedModifier(op, newCtrl, rewriter);
-    return success();
-  }
-};
-
-/// Fold pow(r) around gates into simpler operations.
-///
-/// - Rotation gates: multiply a constant angle by an integer exponent when
-///   the product meets the constant-angle rounding bound
-/// - Hermitian gates (integer exponent): even → erase, odd → gate
-/// - Constant U gates (positive integer exponent): synthesize as a U gate and
-///   phase
-/// - Identity/barrier: pass through unchanged
-struct FoldPowIntoGate final : OpRewritePattern<PowOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(PowOp op,
-                                PatternRewriter& rewriter) const override {
-    auto bodyUnitary =
-        mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (!bodyUnitary) {
-      return failure();
-    }
-    auto* innerOp = bodyUnitary.getOperation();
-    // The modifier is replaced by a single operation, so it must not act on
-    // more qubits than its body.
-    if (bodyUnitary.getNumQubits() != op.getNumQubits()) {
-      return failure();
-    }
-    const auto exponent = op.getExponentValue();
-    if (!exponent) {
-      return failure();
-    }
-    if (!isa<GPhaseOp, ECROp, RCCXOp, SWAPOp, RXOp, RYOp, RZOp, POp, ROp, RXXOp,
-             RYYOp, RZXOp, RZZOp, XXPlusYYOp, XXMinusYYOp, iSWAPOp, UOp, IdOp,
-             BarrierOp>(innerOp)) {
-      return failure();
-    }
-    double r = *exponent;
-    const auto period = getFixedGatePowerPeriod(bodyUnitary.getBaseSymbol());
-    if (period != 0U) {
-      r = std::remainder(r, static_cast<double>(period));
-    }
-    auto loc = op.getLoc();
-
-    std::optional<UPowerParameters> uPower;
-    if (auto uOp = dyn_cast<UOp>(innerOp)) {
-      const auto theta = valueToDouble(uOp.getTheta());
-      const auto phi = valueToDouble(uOp.getPhi());
-      const auto lambda = valueToDouble(uOp.getLambda());
-      if (!theta || !phi || !lambda) {
-        return failure();
-      }
-      uPower = powerUParameters(*theta, *phi, *lambda, r);
-      if (!uPower) {
-        return failure();
-      }
-    }
-
-    // Scaling a gate parameter represents a principal matrix power only for an
-    // integral exponent unless the parameter is known to remain within the
-    // principal branch. Keep arbitrary parameters inside fractional powers.
-    std::optional<double> scaledParameter;
-    if (isa<GPhaseOp, RXOp, RYOp, RZOp, POp, ROp, RXXOp, RYYOp, RZXOp, RZZOp,
-            XXPlusYYOp, XXMinusYYOp>(innerOp)) {
-      if (!mqt::isIntegerExponent(r)) {
-        return failure();
-      }
-      const auto parameter = valueToDouble(bodyUnitary.getParameter(0));
-      if (!parameter) {
-        return failure();
-      }
-      scaledParameter = scaleConstantAngle(*parameter, r);
-      if (!scaledParameter || (isa<GPhaseOp>(innerOp) &&
-                               !isValidGlobalPhaseAngle(*scaledParameter))) {
-        return failure();
-      }
-    }
-    // These fixed multi-qubit gates only have an integral parity fold.
-    if (isa<ECROp, RCCXOp, SWAPOp>(innerOp) && !mqt::isIntegerExponent(r)) {
-      return failure();
-    }
-
-    // Move supporting ops (constants, arithmetic) out of the body so their
-    // Values are accessible from outside and survive PowOp erasure.
-    mqt::hoistSupportingOpsBefore(*op.getBody(), innerOp, op, rewriter);
-
-    if (period != 0U) {
-      if (r == 0.0) {
-        const auto identityOutputs =
-            llvm::map_to_vector(bodyUnitary.getInputQubits(), [&](Value input) {
-              return mqt::getValueFromBlockArgument(input, op.getQubitsIn());
-            });
-        replacePowResults(op, bodyUnitary, identityOutputs, rewriter);
-        return success();
-      }
-      if (r == 1.0 || (period == 2U && r == -1.0)) {
-        mqt::inlineModifierBody(op, *op.getBody(), op.getQubitsIn(), rewriter);
-        return success();
-      }
-    }
-
-    Value scaledValue;
-    if (scaledParameter) {
-      scaledValue = constantFromScalar(rewriter, loc, *scaledParameter);
-    }
-
-    const LogicalResult result =
-        TypeSwitch<Operation*, LogicalResult>(innerOp)
-            // --- Rotation gates: multiply angle by exponent ---
-            // pow(r) { gphase(θ) } → gphase(r*θ)
-            .Case([&](GPhaseOp) {
-              rewriter.replaceOpWithNewOp<GPhaseOp>(op, scaledValue);
-              return success();
-            })
-            // pow(r) { rx/ry/rz/p(θ) } → rx/ry/rz/p(r*θ)
-            .Case<RXOp, RYOp, RZOp, POp>([&](auto gate) {
-              rewriter.replaceOpWithNewOp<decltype(gate)>(
-                  op,
-                  mqt::getValueFromBlockArgument(gate.getInputTarget(0),
-                                                 op.getQubitsIn()),
-                  scaledValue);
-              return success();
-            })
-            // pow(r) { rxx/ryy/rzx/rzz(θ) } → rxx/ryy/rzx/rzz(r*θ)
-            .Case<RXXOp, RYYOp, RZXOp, RZZOp>([&](auto gate) {
-              auto replacement = decltype(gate)::create(
-                  rewriter, op.getLoc(),
-                  mqt::getValueFromBlockArgument(gate.getInputTarget(0),
-                                                 op.getQubitsIn()),
-                  mqt::getValueFromBlockArgument(gate.getInputTarget(1),
-                                                 op.getQubitsIn()),
-                  scaledValue);
-              replacePowResults(op, gate, replacement.getOutputQubits(),
-                                rewriter);
-              return success();
-            })
-            // pow(r) { r(θ, φ) } → r(r*θ, φ)
-            .Case([&](ROp gate) {
-              rewriter.replaceOpWithNewOp<ROp>(
-                  op,
-                  mqt::getValueFromBlockArgument(gate.getInputTarget(0),
-                                                 op.getQubitsIn()),
-                  scaledValue, gate.getPhi());
-              return success();
-            })
-            // pow(r) { xx±yy(θ, β) } → xx±yy(r*θ, β)
-            .Case<XXPlusYYOp, XXMinusYYOp>([&](auto gate) {
-              auto replacement = decltype(gate)::create(
-                  rewriter, op.getLoc(),
-                  mqt::getValueFromBlockArgument(gate.getInputTarget(0),
-                                                 op.getQubitsIn()),
-                  mqt::getValueFromBlockArgument(gate.getInputTarget(1),
-                                                 op.getQubitsIn()),
-                  scaledValue, gate.getBeta());
-              replacePowResults(op, gate, replacement.getOutputQubits(),
-                                rewriter);
-              return success();
-            })
-            // pow(n) { u(θ, φ, λ) } →
-            // gphase(δ); u(θ', φ', λ')
-            .Case([&](UOp) {
-              if (std::abs(normalizeAngle(uPower->phase)) >
-                  PARAMETER_COMPARISON_TOLERANCE) {
-                GPhaseOp::create(rewriter, loc, uPower->phase);
-              }
-              rewriter.replaceOpWithNewOp<UOp>(op, op.getInputTarget(0),
-                                               uPower->theta, uPower->phi,
-                                               uPower->lambda);
-              return success();
-            })
-            // --- iSWAP: decompose to parametric gate ---
-            // pow(r) { iswap } → xx_plus_yy(-r*π, 0)
-            // β=0: axis is aligned with XX, matching the iSWAP interaction
-            // plane
-            .Case([&](iSWAPOp gate) {
-              auto replacement = XXPlusYYOp::create(
-                  rewriter, op.getLoc(),
-                  mqt::getValueFromBlockArgument(gate.getInputTarget(0),
-                                                 op.getQubitsIn()),
-                  mqt::getValueFromBlockArgument(gate.getInputTarget(1),
-                                                 op.getQubitsIn()),
-                  mqt::constantFromScalar(rewriter, op.getLoc(),
-                                          r * (-std::numbers::pi)),
-                  mqt::constantFromScalar(rewriter, op.getLoc(), 0.0));
-              replacePowResults(op, gate, replacement.getOutputQubits(),
-                                rewriter);
-              return success();
-            })
-            // --- Identity and barrier: pass through unchanged ---
-            // pow(r) { id } → id
-            .Case([&](IdOp gate) {
-              rewriter.replaceOpWithNewOp<IdOp>(
-                  op, mqt::getValueFromBlockArgument(gate.getInputTarget(0),
-                                                     op.getQubitsIn()));
-              return success();
-            })
-            // pow(r) { barrier } → barrier
-            .Case([&](BarrierOp gate) {
-              const auto inputs =
-                  llvm::map_to_vector(gate.getInputQubits(), [&](Value input) {
-                    return mqt::getValueFromBlockArgument(input,
-                                                          op.getQubitsIn());
-                  });
-              auto replacement = BarrierOp::create(rewriter, op.getLoc(),
-                                                   inputs, gate.getLabelAttr());
-              replacePowResults(op, gate, replacement.getOutputQubits(),
-                                rewriter);
-              return success();
-            })
-            .Default([](auto*) -> LogicalResult {
-              llvm_unreachable("unhandled gate type after pre-check");
-            });
-    return result;
-  }
-};
-
-/// Erase power modifiers that do not have any body unitaries.
-struct EraseEmptyPow final : OpRewritePattern<PowOp> {
-  using OpRewritePattern::OpRewritePattern;
-  LogicalResult matchAndRewrite(PowOp op,
-                                PatternRewriter& rewriter) const override {
-    if (!op.getBody()->getOps<UnitaryOpInterface>().empty()) {
-      return failure();
-    }
-
-    rewriter.replaceOp(op, op.getInputQubits());
     return success();
   }
 };
@@ -697,8 +216,10 @@ LogicalResult PowOp::verifyRegions() {
 
 void PowOp::getLoweringPatterns(RewritePatternSet& results,
                                 MLIRContext* context) {
-  results.add<InlinePow1, ErasePow0, FoldPowIntoGate, MergeNestedPow,
-              MoveCtrlOutsidePow, NegPowToInvPow, FoldFixedGatePow>(context);
+  results.add(mqt::foldTrivialPower<UnitaryOpInterface, PowOp>);
+  results.add<FoldPowIntoGate<detail::PatternOps>,
+              mqt::MergeNestedPow<detail::PatternOps>, MoveCtrlOutsidePow,
+              mqt::NegPowToInvPow<detail::PatternOps>>(context);
   getCanonicalizationPatterns(results, context);
 }
 
@@ -707,7 +228,7 @@ void PowOp::getLoweringPatterns(RewritePatternSet& results,
 // computation are known; getUnitaryMatrix() can still fail for unsupported
 // bodies or numerical reasons.
 bool PowOp::hasCompileTimeKnownUnitaryMatrix() {
-  return getExponentValue().has_value() &&
+  return mqt::valueToConstantDouble(getExponent()).has_value() &&
          all_of(getBody()->getOps<UnitaryOpInterface>(),
                 [](UnitaryOpInterface op) {
                   return op.hasCompileTimeKnownUnitaryMatrix();
@@ -715,7 +236,8 @@ bool PowOp::hasCompileTimeKnownUnitaryMatrix() {
 }
 
 std::optional<DynamicMatrix> PowOp::getUnitaryMatrix() {
-  const auto exponent = getExponentValue();
+  // Matrix queries evaluate computed exponents like gate parameters.
+  const auto exponent = mqt::valueToConstantDouble(getExponent());
   return exponent ? getUnitaryMatrix(*exponent) : std::nullopt;
 }
 
@@ -738,12 +260,12 @@ std::optional<DynamicMatrix> PowOp::getUnitaryMatrix(double p) {
   const auto raiseToPow =
       [p](const DynamicMatrix& u) -> std::optional<DynamicMatrix> {
     // U^1 = U (no computation needed)
-    if (std::abs(p - 1.0) < PARAMETER_COMPARISON_TOLERANCE) {
+    if (p == 1.) {
       return u;
     }
 
     // U^0 = I
-    if (std::abs(p) < PARAMETER_COMPARISON_TOLERANCE) {
+    if (p == 0.) {
       return DynamicMatrix::identity(u.cols());
     }
 
@@ -781,5 +303,6 @@ std::optional<DynamicMatrix> PowOp::getUnitaryMatrix(double p) {
 
 void PowOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                         MLIRContext* context) {
-  results.add<EraseEmptyPow, DropUnusedPowQubits>(context);
+  results.add(mqt::eraseEmptyModifier<UnitaryOpInterface, PowOp>);
+  results.add<DropUnusedPowQubits>(context);
 }

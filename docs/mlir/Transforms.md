@@ -25,3 +25,11 @@ module for emission as QIR.
 ```{include} Passes/QIRTransforms.md
 
 ```
+
+## OpenQASM Passes
+
+The following pass prepares a QC program for {doc}`OpenQASM export <OpenQASM>`.
+
+```{include} Passes/OpenQASMTransforms.md
+
+```

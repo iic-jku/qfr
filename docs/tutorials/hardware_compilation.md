@@ -342,7 +342,7 @@ structured programs such as the previous notebook's feedback example.
 Submission is a separate operation that explicitly names the destination:
 
 ```{code-cell} ipython3
-job = submit_program(compiled, target=device, num_shots=shots, custom1=seed)
+job = submit_program(compiled, target=device, num_shots=shots, seed=seed)
 job.wait()
 device_counts = job.get_counts()
 assert set(device_counts) == {"000", "011"}
@@ -351,8 +351,7 @@ assert abs(device_counts["000"] / shots - 0.5) < 0.05
 plot_distribution(device_counts, title="DDSIM logical outputs")
 ```
 
-`job.wait()` waits for completion and reports execution failure. `custom1`
-selects DDSIM's random seed; custom job parameters are device-specific.
+`job.wait()` waits for completion and reports execution failure.
 
 A `CompiledProgram` is tied to the target and execution-format requirements used
 during compilation. Submission checks that the destination meets those

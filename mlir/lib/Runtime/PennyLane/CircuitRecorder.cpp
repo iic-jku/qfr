@@ -18,7 +18,6 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
-#include "mlir/IR/MLIRContext.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
@@ -67,9 +66,9 @@ constexpr std::array GATES{
     NamedGate{.name = "GlobalPhase", .gate = Gate::GPhase},
     NamedGate{.name = "U1", .gate = Gate::P},
     NamedGate{.name = "U2", .gate = Gate::U2},
-    NamedGate{.name = "U3", .gate = Gate::U3},
+    NamedGate{.name = "U3", .gate = Gate::U},
     NamedGate{.name = "SWAP", .gate = Gate::SWAP},
-    NamedGate{.name = "ISWAP", .gate = Gate::ISWAP},
+    NamedGate{.name = "ISWAP", .gate = Gate::iSWAP},
     NamedGate{.name = "ECR", .gate = Gate::ECR},
     NamedGate{.name = "IsingXX", .gate = Gate::RXX},
     NamedGate{.name = "IsingYY", .gate = Gate::RYY},
@@ -204,28 +203,14 @@ void CircuitRecorder::emitOperation(
   for (size_t i = 0; i < indices.size(); ++i) {
     (i < numControls ? controlQubits : targets).push_back(qubits_[indices[i]]);
   }
-  const auto emit = [&](mlir::ValueRange values) {
-    if (inverse) {
-      builder.inv(values, primitive);
-    } else {
-      primitive(values);
-    }
-  };
+  llvm::SmallVector<mlir::Value> openControls;
   for (size_t i = 0; i < controlValues.size(); ++i) {
     if (!controlValues[i]) {
-      builder.x(controlQubits[i]);
+      openControls.push_back(controlQubits[i]);
     }
   }
-  if (controlQubits.empty()) {
-    emit(targets);
-  } else {
-    builder.ctrl(controlQubits, targets, emit);
-  }
-  for (size_t i = 0; i < controlValues.size(); ++i) {
-    if (!controlValues[i]) {
-      builder.x(controlQubits[i]);
-    }
-  }
+  builder.withGateModifiers(controlQubits, targets, openControls, inverse,
+                            primitive);
   initialState_ = false;
 }
 
@@ -299,14 +284,6 @@ bool CircuitRecorder::hasTouchedWires() const {
 
 mlir::QCProgram CircuitRecorder::takeProgram() {
   require(builder_ != nullptr, "No circuit is available for preparation.");
-  std::string diagnostics;
-  mlir::ScopedDiagnosticHandler handler(
-      compiler_.get(), [&](mlir::Diagnostic& diagnostic) {
-        llvm::raw_string_ostream stream(diagnostics);
-        diagnostic.print(stream);
-        stream << '\n';
-        return mlir::success();
-      });
   auto& builder = *builder_;
   auto bits = builder.allocClassicalBitRegister(
       static_cast<int64_t>(qubits_.size()), "c");
@@ -317,9 +294,7 @@ mlir::QCProgram CircuitRecorder::takeProgram() {
   }
   auto moduleOp = builder.finalize({bits});
   builder_.reset();
-  auto program = mlir::QCProgram::fromModule(compiler_, std::move(moduleOp));
-  require(mlir::succeeded(program), "Invalid recorded circuit: " + diagnostics);
-  return std::move(*program);
+  return mlir::QCProgram::fromBuiltModule(compiler_, std::move(moduleOp));
 }
 
 } // namespace mqt::pennylane

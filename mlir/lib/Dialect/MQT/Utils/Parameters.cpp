@@ -11,6 +11,7 @@
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/MQT/Utils/DelayUnit.cpp.inc"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
@@ -34,6 +35,22 @@
 #include <variant>
 
 namespace mlir::mqt {
+
+LogicalResult verifyDelayDuration(Operation* op, Attribute value,
+                                  DelayUnit unit) {
+  if (unit == DelayUnit::dt) {
+    if (!isa<IntegerAttr>(value)) {
+      return op->emitOpError("requires integer clock ticks");
+    }
+    return success();
+  }
+  const auto duration = dyn_cast<FloatAttr>(value);
+  if (!duration || !duration.getValue().isFinite() ||
+      duration.getValueAsDouble() < 0) {
+    return op->emitOpError("requires a finite nonnegative duration");
+  }
+  return success();
+}
 
 std::optional<double>
 parameterToConstantDouble(const FloatParameter& parameter) {

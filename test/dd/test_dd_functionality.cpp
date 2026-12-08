@@ -173,7 +173,7 @@ TEST(DDGateConstruction, VectorKroneckerWithTerminal) {
   auto& package = *packageOwner;
 
   const auto zeroState = value(makeZeroState(nq, package));
-  const auto extendedRoot = package.kronecker(zeroState, root, 0);
+  const auto extendedRoot = value(package.kronecker(zeroState, root, 0));
   EXPECT_EQ(zeroState, extendedRoot);
 
   package.decRef(zeroState);

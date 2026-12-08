@@ -122,13 +122,21 @@ the count with the requested shot count and custom parameters, which are set
 before the programs. Device unavailability and submission errors propagate,
 since retrying an uncertain submission could duplicate execution.
 
+The Qiskit and PennyLane adapters split a declined list into consecutive groups.
+They probe program counts to find an upper limit and divide the list into nearly
+equal groups within that limit. If the limit is unknown or the device still
+declines a group, they halve it until it is accepted or a single program is
+declined.
+
 Use `job.num_programs` and the optional `program_index` argument on result
 methods to retrieve results in input order. Use `job.get_program(index)` for
 text or `job.get_program(bytes, index)` for exact bytes; a retrieved historical
 job may not expose it. `job.get_program_status(index)` reports one outcome when
-supported, or `None` otherwise. A successful program's results remain available
-if another program fails or is cancelled. Cancelling uses the shared native job
-handle.
+supported, or `None` otherwise. If a shared job fails or is cancelled, the
+Qiskit and PennyLane adapters collect programs reported as successful. Only a
+confirmed program failure is eligible for automatic retry. Replacing an entry
+with an unknown outcome requires `resubmit([index], allow_unknown=True)` and can
+repeat an execution. Cancellation applies to the shared native job.
 
 ```{code-cell} ipython3
 from mqt.core.qdmi import ProgramFormat
@@ -143,8 +151,9 @@ for index in range(job.num_programs):
 ## Building the Bundled Devices
 
 All builds include the DDSIM QDMI device and require LLVM/MLIR. DDSIM uses
-`mqt-core simulate --worker-socket <socket>` in a separate process for OpenQASM
-and QIR programs.
+`mqt-core simulate --worker-socket <endpoint>` in a separate process for
+OpenQASM and QIR programs. The device communicates with the worker over a named
+pipe on Windows and a Unix-domain socket on Linux and macOS.
 
 The superconducting device is controlled by
 {code}`BUILD_MQT_CORE_QDMI_SC_DEVICE`. It is enabled by default in standalone
@@ -163,7 +172,7 @@ MQT Core QDMI driver can load external device libraries through
 The C++ QDMI library provides classes for driver sessions, devices, sites,
 operations, and jobs. Each object keeps its driver session alive for as long as
 the object's handle is needed. The library uses the QDMI Client interface and
-does not depend on Core's builtin driver implementation. The Python module
+does not depend on MQT Core's builtin driver implementation. The Python module
 exposes the same entities through {py:mod}`mqt.core.qdmi`.
 
 Native device opening, property queries, job calls, and compiler-target
@@ -172,6 +181,15 @@ waits for a remote response. Python argument and result conversion still holds
 the GIL. Concurrent calls into a shared device or job must satisfy the device
 implementation's thread safety requirements; releasing the GIL does not
 serialize device access.
+
+### Simulator seed
+
+On devices that support seeded execution, pass `seed` to set an unsigned 32-bit
+seed and read it back with `job.seed`. For a program list, the property returns
+the supplied base seed. Reading it on an unseeded job reports
+`QDMI_ERROR_BADSTATE`. Devices without seed support report
+`QDMI_ERROR_NOTSUPPORTED`. A driver or device built against QDMI 1.4.0 may
+report `QDMI_ERROR_INVALIDARGUMENT` for the seed parameter or property.
 
 ### Custom job parameter types
 
@@ -211,6 +229,17 @@ All session keywords map to standard QDMI parameters. They are `token`,
 through `custom5`. The selected driver defines validation, precedence, and the
 meaning of these values.
 
+Use `Device.is_fully_connected()` to check whether every ordered pair of
+distinct sites is coupled. Use `Operation.is_applicable_everywhere()` to check
+whether a local operation applies to every ordered tuple of distinct sites at
+each arity it accepts. Global phase has one valid tuple, the empty tuple. A
+variadic operation can report applicability everywhere even when it has no fixed
+qubit count.
+
+A `True` result lets you skip the corresponding site list. For `False` or
+`None`, query the coupling map or the operation's site list when you need the
+supported tuples. Duration and fidelity can still vary by tuple.
+
 ## Temporary compiler metadata
 
 These versioned properties carry compiler facts until QDMI standardizes them.
@@ -220,7 +249,5 @@ capabilities; hardware-only SC models do not accept programs for execution.
 
 | Property            | Meaning                                              |
 | ------------------- | ---------------------------------------------------- |
-| Device `CUSTOM2`    | `mqt.compiler-target.v1:all-to-all-homogeneous`      |
 | Device `CUSTOM3`    | `mqt.payload-capabilities.v1` JSON                   |
 | Operation `CUSTOM1` | `mqt.compiler-target.v1:arbitrary-positive-controls` |
-| Operation `CUSTOM2` | `mqt.operation-parameters.v1` JSON                   |

@@ -52,3 +52,10 @@ add_test(
     ${CMAKE_COMMAND} "-DMQT_CORE_CLI=$<TARGET_FILE:mqt-core>"
     "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/execution-$<CONFIG>" -P
     "${CMAKE_CURRENT_SOURCE_DIR}/verify_execution.cmake")
+
+set_tests_properties(
+  mqt-core-compile-qir-output-test mqt-core-execution-test
+  PROPERTIES
+    ENVIRONMENT
+    [[MQT_CORE_QDMI_CONFIG_JSON={"schema-version":1,"qdmi":{"devices":[{"id":"mqt.ddsim.default","session":{"custom1":"4"}}]}}]]
+)

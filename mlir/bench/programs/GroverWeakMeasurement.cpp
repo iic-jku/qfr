@@ -45,23 +45,12 @@ static void groverIteration(qc::QCProgramBuilder& builder,
   }
 }
 
-static void computePredicate(qc::QCProgramBuilder& builder,
-                             llvm::ArrayRef<Value> search, Value work,
-                             std::string_view markedBitstring) {
-  detail::maskMarkedState(builder, search, markedBitstring);
-  builder.h(work);
-  builder.mcz(search, work);
-  builder.h(work);
-  detail::maskMarkedState(builder, search, markedBitstring);
-}
-
 SmallVector<Value>
 groverWeakMeasurement(qc::QCProgramBuilder& builder,
                       const GroverWeakMeasurement& benchmark) {
   const auto& options = benchmark.options();
   const auto width = static_cast<int64_t>(benchmark.qubits());
   auto search = builder.allocQubitRegister(width, "search");
-  auto work = builder.allocQubit();
   auto probe = builder.allocQubit();
   auto result =
       builder.allocClassicalBitRegister(width, benchmark.output().name);
@@ -76,11 +65,10 @@ groverWeakMeasurement(qc::QCProgramBuilder& builder,
       [&] {
         groverIteration(builder, searchQubits, options.markedBitstring);
 
-        computePredicate(builder, searchQubits, work, options.markedBitstring);
-        // R_kappa = Ry(2 asin(sqrt(kappa))) Z.
-        builder.cz(work, probe);
-        builder.cry(angle, work, probe);
-        computePredicate(builder, searchQubits, work, options.markedBitstring);
+        // The probe starts in zero and a failed detection leaves it there.
+        detail::maskMarkedState(builder, searchQubits, options.markedBitstring);
+        builder.mcry(angle, searchQubits, probe);
+        detail::maskMarkedState(builder, searchQubits, options.markedBitstring);
 
         auto detected = builder.measure(probe);
         auto keepSearching = arith::XOrIOp::create(builder, detected,

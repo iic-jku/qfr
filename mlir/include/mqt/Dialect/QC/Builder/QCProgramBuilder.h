@@ -23,7 +23,6 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/SetVector.h"
 
 #include <cstdint>
 #include <string>
@@ -36,6 +35,14 @@ class MLIRContext;
 class ValueRange;
 
 namespace qc {
+
+/// Emit a QC gate body with optional controls and adjoint at `loc`.
+/// Open controls are a distinct subset of controls and activate on zero.
+/// The body receives the targets from the innermost modifier region.
+void emitGateWithModifiers(OpBuilder& builder, Location loc,
+                           ValueRange controls, ValueRange targets,
+                           ValueRange openControls, bool adjoint,
+                           function_ref<void(ValueRange)> body);
 
 /// Builder API for constructing quantum programs in the QC dialect
 ///
@@ -51,8 +58,8 @@ namespace qc {
 /// dynamic allocation
 /// (`allocQubit` / `allocQubitRegister`), never both. The builder terminates
 /// with a usage error if the modes are mixed.
-/// Dynamic allocation is only allowed directly in the entry block of the
-/// `mqt.entry_point` function. Helpers receive allocated qubits as arguments.
+/// Allocate dynamic qubits in a function's entry block.
+/// The builder releases a helper's local qubits when the helper returns.
 ///
 /// @par Example Usage:
 /// ```c++
@@ -116,12 +123,14 @@ public:
   /// Create a complete private function and infer its result types.
   ///
   /// Borrowed qubit arguments are updated in place and must not be returned.
-  /// The body must not dynamically allocate qubits or qubit registers.
+  /// Qubits the body allocates and leaves live are released at its end.
   func::FuncOp
   createFunction(StringRef name, TypeRange argumentTypes,
                  function_ref<SmallVector<Value>(ValueRange)> body);
 
   /// Create a complete private unitary function.
+  ///
+  /// Its body must satisfy the `mqt.unitary` verifier.
   func::FuncOp createUnitaryFunction(StringRef name, TypeRange argumentTypes,
                                      function_ref<void(ValueRange)> body);
 
@@ -169,7 +178,7 @@ public:
 
   /// Allocate a single qubit initialized to |0⟩.
   ///
-  /// Requires an insertion point in the entry block of `mqt.entry_point`.
+  /// Requires the entry block of a function.
   ///
   /// @return A qubit reference
   ///
@@ -199,7 +208,7 @@ public:
   /// Allocate a qubit register and eagerly load every element.
   ///
   /// Every allocated qubit is initialized to |0⟩.
-  /// Requires an insertion point in the entry block of `mqt.entry_point`.
+  /// Requires the entry block of a function.
   ///
   /// \param size Number of qubits; must be positive.
   /// \param name Optional source-level register name.
@@ -221,7 +230,7 @@ public:
   /// Every allocated qubit is initialized to |0⟩. The builder tracks the
   /// register for automatic deallocation. Use `loadQubit` to obtain references
   /// at their points of use.
-  /// Requires an insertion point in the entry block of `mqt.entry_point`.
+  /// Requires the entry block of a function.
   ///
   /// \param size Number of qubits; must be positive.
   /// \param name Optional source-level register name.
@@ -999,6 +1008,13 @@ public:
   // Modifiers
   //===--------------------------------------------------------------------===//
 
+  /// Emit a gate with its control and adjoint modifiers.
+  /// The open controls are a distinct subset of the controls and activate on
+  /// zero. The body receives the targets from the innermost modifier region.
+  void withGateModifiers(ValueRange controls, ValueRange targets,
+                         ValueRange openControls, bool adjoint,
+                         function_ref<void(ValueRange)> body);
+
   /// Apply a control modifier to a collection of gates
   ///
   /// @param controls Control qubits
@@ -1342,14 +1358,15 @@ private:
 
   OwningOpRef<ModuleOp> moduleOp_;
 
-  /// Track allocated qubits for automatic deallocation
-  SetVector<Value> allocatedQubits;
+  struct FunctionAllocations {
+    // Keep ordered slots so removing one qubit never shifts later allocations.
+    SmallVector<Value> qubits;
+    DenseMap<Value, size_t> liveQubits{};
+    SmallVector<Value> registers;
+    DenseMap<uint64_t, Value> staticQubits{};
+  } allocations;
 
-  /// Track allocated memrefs for automatic deallocation
-  SetVector<Value> allocatedQregs;
-
-  /// Reuse each statically addressed qubit.
-  DenseMap<uint64_t, Value> staticQubits;
+  void releaseFunctionAllocations();
 
   /// Check if the builder has been finalized
   void checkFinalized() const;
@@ -1357,9 +1374,7 @@ private:
   /// Track whether static or dynamic qubit allocation is used.
   AllocationMode allocationMode = AllocationMode::Unset;
 
-  /// Ensure static and dynamic qubit allocation modes are not mixed.
-  ///
-  /// Dynamic allocation also requires the entry-point entry block.
+  /// Check allocation mode and placement.
   void ensureAllocationMode(AllocationMode requestedMode);
 };
 } // namespace qc

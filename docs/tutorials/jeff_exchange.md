@@ -216,7 +216,7 @@ from mqt.core.qdmi import open_device
 
 device = open_device("mqt.ddsim.default")
 compiled = compile_program(feedback_received, target=device)
-job = submit_program(compiled, target=device, num_shots=64, custom1=17)
+job = submit_program(compiled, target=device, num_shots=64, seed=17)
 assert job.wait()
 assert job.get_counts() == {"0": 64}
 print("Execution format:", compiled.program_format.name)

@@ -7,12 +7,23 @@
 # Licensed under the MIT License
 
 # set required cmake version
-cmake_minimum_required(VERSION 3.28...4.4)
+cmake_minimum_required(VERSION 3.29...4.5)
 
 project(
   mqt-core
   LANGUAGES C CXX
+  VERSION 4.3.0
   DESCRIPTION "MQT Core - The Backbone of the Munich Quantum Toolkit")
+
+set(PROJECT_VERSION_PRERELEASE ".dev0")
+set(PROJECT_VERSION_FULL "${PROJECT_VERSION}${PROJECT_VERSION_PRERELEASE}")
+
+if(SKBUILD AND NOT PROJECT_VERSION_FULL STREQUAL SKBUILD_PROJECT_VERSION_FULL)
+  message(
+    FATAL_ERROR
+      "CMake version ${PROJECT_VERSION_FULL} differs from Python version ${SKBUILD_PROJECT_VERSION_FULL}"
+  )
+endif()
 
 if(NOT DEFINED CMAKE_CXX_STANDARD OR CMAKE_CXX_STANDARD LESS 20)
   set(CMAKE_CXX_STANDARD 20 CACHE STRING "C++ standard to conform to" FORCE)
@@ -71,21 +82,24 @@ if(APPLE
   message(FATAL_ERROR "MQT Core requires AppleClang 17 or newer to build MLIR")
 endif()
 
-# try to determine the project version
-include(GetVersion)
-get_mqt_core_version()
-
-project(
-  mqt-core
-  LANGUAGES C CXX
-  VERSION ${MQT_CORE_VERSION}
-  DESCRIPTION "MQT Core - The Backbone of the Munich Quantum Toolkit")
-
 set(MQT_CORE_TARGET_NAME "mqt-core")
 
 include(SetupMLIR)
 
+if(MQT_CORE_USE_SDK_MOLD AND NOT DEFINED CMAKE_LINKER_TYPE)
+  set(CMAKE_LINKER_TYPE mqt_sdk_mold)
+  set(mold_flags "--ld-path=\"${LLVM_TOOLS_BINARY_DIR}/ld.mold\"")
+  if(CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+    list(APPEND mold_flags -Xlinker -plugin -Xlinker "\"${LLVM_LIBRARY_DIR}/LLVMgold.so\"")
+  endif()
+  foreach(lang IN ITEMS C CXX)
+    set(CMAKE_${lang}_USING_LINKER_mqt_sdk_mold "${mold_flags}")
+    list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES CMAKE_${lang}_USING_LINKER_mqt_sdk_mold)
+  endforeach()
+endif()
+
 include(cmake/ExternalDependencies.cmake)
+include(CompilerWarnings)
 
 # set the include directory for the build tree
 set(MQT_CORE_INCLUDE_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include/mqt-core")

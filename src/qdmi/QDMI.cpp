@@ -12,20 +12,24 @@
 
 #include "qdmi/common/Common.hpp"
 #include "qdmi/common/DeviceConfiguration.hpp"
-#include "qdmi/driver/DriverExtension.hpp"
 
 #include "qdmi/client.h"
+#include "qdmi/driver/DriverExtension.h"
 
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -60,105 +64,128 @@ using llvm::Expected;
 
 namespace qdmi {
 namespace detail {
-Expected<std::vector<std::string>> parseShots(const std::string_view shots,
-                                              const size_t numShots) {
-  if (numShots == 0) {
-    if (!shots.empty()) {
-      return qdmi::makeError(QDMI_ERROR_FATAL, "Number of shots mismatch");
-    }
-    return std::vector<std::string>{};
+Expected<PackedShots> PackedShots::parse(llvm::SmallVector<std::byte, 0> bytes,
+                                         size_t count) {
+  if (bytes.empty() || bytes.back() != std::byte{0}) {
+    return qdmi::makeError(QDMI_ERROR_FATAL, "Unterminated QDMI SHOTS result");
   }
-
-  std::vector<std::string> parsed;
-  parsed.reserve(numShots);
-  size_t start = 0;
-  while (true) {
-    const auto end = shots.find(',', start);
-    parsed.emplace_back(shots.substr(start, end - start));
-    if (end == std::string_view::npos) {
-      break;
-    }
-    start = end + 1;
-  }
-  if (parsed.size() != numShots) {
+  const auto rows = llvm::StringRef(reinterpret_cast<const char*>(bytes.data()),
+                                    bytes.size() - 1);
+  const auto list = trimList(rows, count);
+  if (!list) {
     return qdmi::makeError(QDMI_ERROR_FATAL, "Number of shots mismatch");
   }
-  return parsed;
+  if (list->size() != rows.size()) {
+    bytes.erase(std::prev(bytes.end(), 2)); // Drop the final comma.
+  }
+  return PackedShots{std::move(bytes), count};
+}
+
+Expected<PackedShots> getPackedShots(const Job& job, size_t programIndex) {
+  auto size = job.getResultSize(QDMI_JOB_RESULT_SHOTS, programIndex);
+  if (!size) {
+    return size.takeError();
+  }
+  if (*size == 0) {
+    return PackedShots{};
+  }
+  llvm::SmallVector<std::byte, 0> bytes;
+  bytes.resize_for_overwrite(*size);
+  if (auto error = job.readResult(QDMI_JOB_RESULT_SHOTS, bytes, programIndex)) {
+    return error;
+  }
+  auto count = job.getNumShots();
+  if (!count) {
+    return count.takeError();
+  }
+  return PackedShots::parse(std::move(bytes), *count);
 }
 
 } // namespace detail
 
 namespace {
+// TODO(#2367): Remove when the minimum driver and device version is QDMI 1.5.0.
+// Libraries built before 1.4.1 can reject newly introduced property IDs.
+template <typename T, typename Query>
+[[nodiscard]] Expected<std::optional<T>>
+queryOptionalProperty(const Query& query, const char* message) {
+  const auto compatibleQuery = [&](size_t size, void* value, size_t* sizeRet) {
+    const auto status = query(size, value, sizeRet);
+    if (status == QDMI_ERROR_INVALIDARGUMENT) {
+      // A failed value read alone does not establish that the ID is unknown.
+      if constexpr (maybe_optional_size_constructible_contiguous_range<T>) {
+        if (value == nullptr) {
+          return static_cast<int>(QDMI_ERROR_NOTSUPPORTED);
+        }
+      } else if (query(0, nullptr, &size) == QDMI_ERROR_INVALIDARGUMENT) {
+        return static_cast<int>(QDMI_ERROR_NOTSUPPORTED);
+      }
+    }
+    return status;
+  };
+  return detail::queryProperty<std::optional<T>>(compatibleQuery, message,
+                                                 message);
+}
+
+[[nodiscard]] auto resultQuery(const detail::DriverAPI& api, QDMI_Job job,
+                               const size_t programIndex,
+                               const QDMI_Job_Result result) {
+  return [&api, job, programIndex, result](const size_t size, void* data,
+                                           size_t* sizeRet) {
+    return api.job_get_results(job, programIndex, result, size, data, sizeRet);
+  };
+}
+
+[[nodiscard]] auto programQuery(const detail::DriverAPI& api, QDMI_Job job,
+                                const size_t programIndex) {
+  return [&api, job, programIndex](const size_t size, void* data,
+                                   size_t* sizeRet) {
+    return api.job_get_program(job, programIndex, size, data, sizeRet);
+  };
+}
+
+/// Fetch one program result into a new contiguous container.
+template <typename Buffer>
+Expected<Buffer> fetchResult(const detail::DriverAPI& api, QDMI_Job job,
+                             const size_t programIndex,
+                             const QDMI_Job_Result result,
+                             const llvm::Twine& description) {
+  return qdmi::queryRequiredBuffer<Buffer>(
+      resultQuery(api, job, programIndex, result),
+      "Querying " + description + " size", "Querying " + description);
+}
+
 template <typename T>
 Expected<std::map<std::string, T>> getSparseResult(
-    const detail::DriverAPI& api, QDMI_Job job, size_t programIndex,
+    const detail::DriverAPI& api, QDMI_Job job, const size_t programIndex,
     const QDMI_Job_Result keysResult, const QDMI_Job_Result valuesResult,
-    const std::string_view description, const std::string_view valueType,
-    const std::string_view mismatch) {
-  size_t keysSize = 0;
-  if (auto error = qdmi::checkError(
-          api.job_get_results(job, programIndex, keysResult, 0, nullptr,
-                              &keysSize),
-          "Querying " + llvm::Twine(description) + " keys size")) {
-    return error;
+    const llvm::Twine& description, const std::string_view mismatch) {
+  auto keys = fetchResult<llvm::SmallVector<char, 0>>(
+      api, job, programIndex, keysResult, description + " keys");
+  if (!keys) {
+    return keys.takeError();
   }
-
-  if (keysSize == 0) {
+  if (keys->empty()) {
     return std::map<std::string, T>{};
   }
-
-  std::string keys(keysSize, '\0');
-  if (auto error =
-          qdmi::checkError(api.job_get_results(job, programIndex, keysResult,
-                                               keysSize, keys.data(), nullptr),
-                           "Querying " + llvm::Twine(description) + " keys")) {
-    return error;
-  }
-  keys.pop_back();
-
-  size_t valuesSize = 0;
-  if (auto error = qdmi::checkError(
-          api.job_get_results(job, programIndex, valuesResult, 0, nullptr,
-                              &valuesSize),
-          "Querying " + llvm::Twine(description) + " values size")) {
-    return error;
-  }
-
-  if (valuesSize % sizeof(T) != 0) {
+  if (keys->back() != '\0') {
     return qdmi::makeError(QDMI_ERROR_FATAL,
-                           ("Invalid " + llvm::Twine(description) +
-                            " values size: not a multiple of " + valueType)
-                               .str());
+                           "Unterminated " + description + " keys");
   }
-
-  std::vector<T> values(valuesSize / sizeof(T));
-  if (auto error = qdmi::checkError(
-          api.job_get_results(job, programIndex, valuesResult, valuesSize,
-                              values.data(), nullptr),
-          "Querying " + llvm::Twine(description) + " values")) {
-    return error;
+  auto values = fetchResult<llvm::SmallVector<T, 0>>(
+      api, job, programIndex, valuesResult, description + " values");
+  if (!values) {
+    return values.takeError();
   }
-
-  // Parse the comma-separated keys.
-  std::map<std::string, T> result;
-  if (keys.empty() && values.size() == 1) {
-    result[""] = values.front();
-    return result;
-  }
-  llvm::StringRef remaining(keys);
-  size_t idx = 0;
-  while (!remaining.empty()) {
-    const auto [key, rest] = remaining.split(',');
-    remaining = rest;
-    if (idx >= values.size()) {
-      return qdmi::makeError(QDMI_ERROR_FATAL, std::string(mismatch));
-    }
-    result.insert_or_assign(result.end(), key.str(), values[idx]);
-    ++idx;
-  }
-
-  if (idx != values.size()) {
+  const auto list = detail::trimList(
+      llvm::StringRef(keys->data(), keys->size() - 1), values->size());
+  if (!list) {
     return qdmi::makeError(QDMI_ERROR_FATAL, std::string(mismatch));
+  }
+  std::map<std::string, T> result;
+  size_t index = 0;
+  for (const auto key : llvm::split(*list, ',')) {
+    result.insert_or_assign(result.end(), key.str(), (*values)[index++]);
   }
   return result;
 }
@@ -451,27 +478,26 @@ Expected<std::vector<std::string>> builtin_driver::registeredDeviceIds() {
         QDMI_ERROR_FATAL,
         "The MQT Core QDMI driver does not support offline enumeration");
   }
-  size_t size = 0;
-  if (auto error = qdmi::checkError(query(0, nullptr, &size),
-                                    "Querying registered QDMI device IDs")) {
-    return error;
-  }
-  std::string buffer(size, '\0');
-  if (size != 0) {
-    if (auto error = qdmi::checkError(query(size, buffer.data(), nullptr),
-                                      "Querying registered QDMI device IDs")) {
-      return error;
-    }
+  auto buffer = qdmi::queryRequiredBuffer<llvm::SmallVector<char, 0>>(
+      [query](const size_t size, void* ids, size_t* sizeRet) {
+        return query(size, static_cast<char*>(ids), sizeRet);
+      },
+      "Querying registered QDMI device IDs",
+      "Querying registered QDMI device IDs");
+  if (!buffer) {
+    return buffer.takeError();
   }
   std::vector<std::string> ids;
-  for (size_t start = 0; start < buffer.size();) {
-    const auto end = buffer.find('\0', start);
-    if (end == std::string::npos) {
-      return qdmi::makeError(QDMI_ERROR_FATAL,
-                             "The QDMI driver returned an unterminated ID");
-    }
-    ids.emplace_back(buffer.substr(start, end - start));
-    start = end + 1;
+  if (buffer->empty()) {
+    return ids;
+  }
+  if (buffer->back() != '\0') {
+    return qdmi::makeError(QDMI_ERROR_FATAL,
+                           "The QDMI driver returned an unterminated ID");
+  }
+  for (const auto id :
+       llvm::split(llvm::StringRef(buffer->data(), buffer->size() - 1), '\0')) {
+    ids.emplace_back(id);
   }
   return ids;
 }
@@ -513,31 +539,36 @@ Expected<Device> builtin_driver::openDevice(
                                     "Initializing QDMI device session")) {
     return error;
   }
-  size_t size = 0;
-  if (auto error = qdmi::checkError(
-          driver->session_query_session_property(
-              session, QDMI_SESSION_PROPERTY_DEVICES, 0, nullptr, &size),
-          "Querying QDMI device")) {
-    return error;
+  auto devices = qdmi::queryRequiredBuffer<llvm::SmallVector<QDMI_Device, 0>>(
+      [&](const size_t size, void* value, size_t* sizeRet) {
+        return driver->session_query_session_property(
+            session, QDMI_SESSION_PROPERTY_DEVICES, size, value, sizeRet);
+      },
+      "Querying QDMI device", "Querying QDMI device");
+  if (!devices) {
+    return devices.takeError();
   }
-  if (size != sizeof(QDMI_Device)) {
+  if (devices->size() != 1) {
     return qdmi::makeError(
         QDMI_ERROR_FATAL,
         "A targeted QDMI session must expose exactly one device");
   }
-  QDMI_Device device = nullptr;
-  if (auto error =
-          qdmi::checkError(driver->session_query_session_property(
-                               session, QDMI_SESSION_PROPERTY_DEVICES, size,
-                               static_cast<void*>(&device), nullptr),
-                           "Querying QDMI device")) {
-    return error;
-  }
+  auto* const device = devices->front();
   if (device == nullptr) {
     return qdmi::makeError(QDMI_ERROR_FATAL,
                            "A targeted QDMI session returned a null device");
   }
   return Device{device, std::move(owner)};
+}
+
+Expected<Device> openDDSIMDevice(std::optional<int64_t> numQubits) {
+  std::string overrides;
+  if (numQubits) {
+    const llvm::json::Value config =
+        llvm::json::Object{{"custom1", std::to_string(*numQubits)}};
+    overrides = llvm::formatv("{0}", config).str();
+  }
+  return builtin_driver::openDevice("mqt.ddsim.default", overrides);
 }
 
 void detail::JobDeleter::operator()(QDMI_Job_impl_d* const job) const {
@@ -608,6 +639,42 @@ Operation::getParametersNum(const std::vector<Site>& sites,
   return queryProperty<size_t>(QDMI_OPERATION_PROPERTY_PARAMETERSNUM, sites,
                                params);
 }
+Expected<Operation::ParameterDomain> Operation::getParameterDomain() const {
+  auto endpoints = queryOptionalProperty<std::vector<double>>(
+      propertyQuery(QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN, {}, {}),
+      "Querying operation parameter domain");
+  if (!endpoints) {
+    return endpoints.takeError();
+  }
+  if (!*endpoints) {
+    return ParameterDomain{};
+  }
+  auto count = getParametersNum();
+  if (!count) {
+    return count.takeError();
+  }
+  const auto& data = **endpoints;
+  if (data.empty() || *count == 0 || data.size() % 2 != 0 ||
+      data.size() / 2 % *count != 0) {
+    return makeError(QDMI_ERROR_INVALIDARGUMENT,
+                     "Incomplete operation parameter domain");
+  }
+  ParameterDomain result;
+  for (size_t offset = 0; offset < data.size();) {
+    auto& row = result.emplace_back();
+    row.reserve(*count);
+    for (size_t i = 0; i < *count; ++i) {
+      const auto lo = data.at(offset++);
+      const auto hi = data.at(offset++);
+      if (!std::isfinite(lo) || !std::isfinite(hi) || lo > hi) {
+        return makeError(QDMI_ERROR_INVALIDARGUMENT,
+                         "Invalid operation parameter range");
+      }
+      row.emplace_back(lo, hi);
+    }
+  }
+  return result;
+}
 Expected<std::optional<uint64_t>>
 Operation::getDuration(const std::vector<Site>& sites,
                        const std::vector<double>& params) const {
@@ -637,6 +704,11 @@ Operation::getIdlingFidelity(const std::vector<Site>& sites,
                              const std::vector<double>& params) const {
   return queryProperty<std::optional<double>>(
       QDMI_OPERATION_PROPERTY_IDLINGFIDELITY, sites, params);
+}
+Expected<std::optional<bool>> Operation::isApplicableEverywhere() const {
+  return queryOptionalProperty<bool>(
+      propertyQuery(QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE, {}, {}),
+      "Querying operation applicability");
 }
 Expected<bool> Operation::isZoned() const {
   auto result = queryProperty<std::optional<bool>>(
@@ -793,12 +865,15 @@ Device::queryCustomOperations(const CustomProperty property) const {
     return propertyResult.takeError();
   }
   const auto qdmiProperty = (*propertyResult);
-  auto handlesResult = detail::queryHandleArray<QDMI_Operation>(
+  const auto description =
+      ("custom operation list " + llvm::Twine(static_cast<unsigned>(property)))
+          .str();
+  auto handlesResult = qdmi::queryBuffer<llvm::SmallVector<QDMI_Operation, 0>>(
       [this, qdmiProperty](const size_t size, void* value, size_t* sizeRet) {
         return api().device_query_device_property(device_, qdmiProperty, size,
                                                   value, sizeRet);
       },
-      "custom operation list " + llvm::Twine(static_cast<unsigned>(property)));
+      "Querying " + description + " size", "Querying " + description);
   if (!handlesResult) {
     return handlesResult.takeError();
   }
@@ -806,8 +881,7 @@ Device::queryCustomOperations(const CustomProperty property) const {
   if (!handles.has_value()) {
     return std::optional<std::vector<Operation>>{};
   }
-  return std::optional<std::vector<Operation>>{
-      std::move(wrapOperations(*handles))};
+  return std::optional<std::vector<Operation>>{wrapOperations(*handles)};
 }
 
 std::vector<Operation>
@@ -821,6 +895,15 @@ Device::wrapOperations(const std::span<const QDMI_Operation> operations) const {
   return wrappedOperations;
 }
 
+Expected<std::optional<bool>> Device::isFullyConnected() const {
+  return queryOptionalProperty<bool>(
+      [&](size_t size, void* value, size_t* sizeRet) {
+        return api().device_query_device_property(
+            device_, QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED, size, value,
+            sizeRet);
+      },
+      "Querying device connectivity");
+}
 Expected<std::optional<std::vector<std::pair<Site, Site>>>>
 Device::getCouplingMap() const {
   auto qdmiCouplingMapResult = queryProperty<
@@ -884,29 +967,19 @@ Device::getSupportedProgramFormats() const {
 }
 
 Expected<std::vector<Device>> Device::getChildDevices() const {
-  size_t size = 0;
-  auto result = api().device_query_device_property(
-      device_, QDMI_DEVICE_PROPERTY_CHILDDEVICES, 0, nullptr, &size);
-  if (result == QDMI_ERROR_NOTSUPPORTED) {
+  auto queried = qdmi::queryBuffer<llvm::SmallVector<QDMI_Device, 0>>(
+      [this](const size_t size, void* value, size_t* sizeRet) {
+        return api().device_query_device_property(
+            device_, QDMI_DEVICE_PROPERTY_CHILDDEVICES, size, value, sizeRet);
+      },
+      "Querying child devices size", "Querying child devices");
+  if (!queried) {
+    return queried.takeError();
+  }
+  if (!*queried) {
     return std::vector<Device>{};
   }
-  if (auto error = checkError(result, "Querying child devices size")) {
-    return error;
-  }
-  if (size % sizeof(QDMI_Device) != 0) {
-    return qdmi::makeError(QDMI_ERROR_FATAL, "Invalid child device list size");
-  }
-
-  std::vector<QDMI_Device> handles(size / sizeof(QDMI_Device));
-  if (size != 0) {
-    result = api().device_query_device_property(
-        device_, QDMI_DEVICE_PROPERTY_CHILDDEVICES, size,
-        static_cast<void*>(handles.data()), nullptr);
-    if (auto error = checkError(result, "Querying child devices")) {
-      return error;
-    }
-  }
-
+  const auto& handles = **queried;
   std::vector<Device> devices;
   devices.reserve(handles.size());
   std::ranges::transform(handles, std::back_inserter(devices),
@@ -916,68 +989,9 @@ Expected<std::vector<Device>> Device::getChildDevices() const {
   return devices;
 }
 
-Expected<Job>
-Device::submitJob(const std::string& program, const QDMI_Program_Format format,
-                  const std::optional<size_t> numShots,
-                  const std::optional<CustomJobParameter>& custom1,
-                  const std::optional<CustomJobParameter>& custom2,
-                  const std::optional<CustomJobParameter>& custom3,
-                  const std::optional<CustomJobParameter>& custom4,
-                  const std::optional<CustomJobParameter>& custom5) const {
-  return submitJob(std::span{&program, 1}, format, numShots, custom1, custom2,
-                   custom3, custom4, custom5);
-}
-
-Expected<Job>
-Device::submitJob(const std::span<const std::byte> program,
-                  const QDMI_Program_Format format,
-                  const std::optional<size_t> numShots,
-                  const std::optional<CustomJobParameter>& custom1,
-                  const std::optional<CustomJobParameter>& custom2,
-                  const std::optional<CustomJobParameter>& custom3,
-                  const std::optional<CustomJobParameter>& custom4,
-                  const std::optional<CustomJobParameter>& custom5) const {
-  return submitJob(std::span{&program, 1}, format, numShots, custom1, custom2,
-                   custom3, custom4, custom5);
-}
-
-Expected<std::optional<Job>>
-Device::trySubmitJob(const std::string& program,
-                     const QDMI_Program_Format format,
-                     const std::optional<size_t> numShots,
-                     const std::optional<CustomJobParameter>& custom1,
-                     const std::optional<CustomJobParameter>& custom2,
-                     const std::optional<CustomJobParameter>& custom3,
-                     const std::optional<CustomJobParameter>& custom4,
-                     const std::optional<CustomJobParameter>& custom5) const {
-  return trySubmitJob(std::span{&program, 1}, format, numShots, custom1,
-                      custom2, custom3, custom4, custom5);
-}
-
-Expected<std::optional<Job>>
-Device::trySubmitJob(const std::span<const std::byte> program,
-                     const QDMI_Program_Format format,
-                     const std::optional<size_t> numShots,
-                     const std::optional<CustomJobParameter>& custom1,
-                     const std::optional<CustomJobParameter>& custom2,
-                     const std::optional<CustomJobParameter>& custom3,
-                     const std::optional<CustomJobParameter>& custom4,
-                     const std::optional<CustomJobParameter>& custom5) const {
-  return trySubmitJob(std::span{&program, 1}, format, numShots, custom1,
-                      custom2, custom3, custom4, custom5);
-}
-
-Expected<Job>
-Device::submitJob(const std::span<const std::string> programs,
-                  const QDMI_Program_Format format,
-                  const std::optional<size_t> numShots,
-                  const std::optional<CustomJobParameter>& custom1,
-                  const std::optional<CustomJobParameter>& custom2,
-                  const std::optional<CustomJobParameter>& custom3,
-                  const std::optional<CustomJobParameter>& custom4,
-                  const std::optional<CustomJobParameter>& custom5) const {
-  auto job = trySubmitJob(programs, format, numShots, custom1, custom2, custom3,
-                          custom4, custom5);
+namespace {
+/// Require a job from a submission the device may decline.
+Expected<Job> requireJob(Expected<std::optional<Job>> job) {
   if (!job) {
     return job.takeError();
   }
@@ -988,14 +1002,59 @@ Device::submitJob(const std::span<const std::string> programs,
 }
 
 Expected<std::optional<Job>>
+submitPreparedJob(Expected<std::optional<Job>> job) {
+  if (job && *job) {
+    if (auto error = (*job)->submit()) {
+      return error;
+    }
+  }
+  return job;
+}
+} // namespace
+
+Expected<Job> Device::submitJob(const std::string& program,
+                                const QDMI_Program_Format format,
+                                const JobParameters& parameters) const {
+  return requireJob(trySubmitJob(std::span{&program, 1}, format, parameters));
+}
+
+Expected<Job> Device::submitJob(const std::span<const std::byte> program,
+                                const QDMI_Program_Format format,
+                                const JobParameters& parameters) const {
+  return requireJob(trySubmitJob(std::span{&program, 1}, format, parameters));
+}
+
+Expected<std::optional<Job>>
+Device::trySubmitJob(const std::string& program,
+                     const QDMI_Program_Format format,
+                     const JobParameters& parameters) const {
+  return trySubmitJob(std::span{&program, 1}, format, parameters);
+}
+
+Expected<std::optional<Job>>
+Device::trySubmitJob(const std::span<const std::byte> program,
+                     const QDMI_Program_Format format,
+                     const JobParameters& parameters) const {
+  return trySubmitJob(std::span{&program, 1}, format, parameters);
+}
+
+Expected<Job> Device::submitJob(const std::span<const std::string> programs,
+                                const QDMI_Program_Format format,
+                                const JobParameters& parameters) const {
+  return requireJob(trySubmitJob(programs, format, parameters));
+}
+
+Expected<std::optional<Job>>
 Device::trySubmitJob(const std::span<const std::string> programs,
                      const QDMI_Program_Format format,
-                     const std::optional<size_t> numShots,
-                     const std::optional<CustomJobParameter>& custom1,
-                     const std::optional<CustomJobParameter>& custom2,
-                     const std::optional<CustomJobParameter>& custom3,
-                     const std::optional<CustomJobParameter>& custom4,
-                     const std::optional<CustomJobParameter>& custom5) const {
+                     const JobParameters& parameters) const {
+  return submitPreparedJob(tryPrepareJob(programs, format, parameters));
+}
+
+Expected<std::optional<Job>>
+Device::tryPrepareJob(const std::span<const std::string> programs,
+                      const QDMI_Program_Format format,
+                      const JobParameters& parameters) const {
   if (isBinaryProgramFormat(format)) {
     return qdmi::makeError(
         QDMI_ERROR_INVALIDARGUMENT,
@@ -1006,48 +1065,33 @@ Device::trySubmitJob(const std::span<const std::string> programs,
   sizes.reserve(programs.size());
   pointers.reserve(programs.size());
   for (const auto& program : programs) {
-    const auto terminator = program.find('\0');
-    if (terminator != std::string::npos && terminator != program.size() - 1) {
-      return qdmi::makeError(
-          QDMI_ERROR_INVALIDARGUMENT,
-          "Text programs must not contain embedded null bytes");
+    auto bytes = detail::programBytes(program, format);
+    if (!bytes) {
+      return bytes.takeError();
     }
-    sizes.push_back(program.size() + (terminator == std::string::npos ? 1 : 0));
-    pointers.push_back(program.c_str());
+    sizes.push_back(bytes->size());
+    pointers.push_back(bytes->data());
   }
-  return submitJobImpl(format, sizes, pointers, numShots, custom1, custom2,
-                       custom3, custom4, custom5);
+  return tryPrepareJobImpl(format, sizes, pointers, parameters);
 }
 
 Expected<Job>
 Device::submitJob(const std::span<const std::span<const std::byte>> programs,
                   const QDMI_Program_Format format,
-                  const std::optional<size_t> numShots,
-                  const std::optional<CustomJobParameter>& custom1,
-                  const std::optional<CustomJobParameter>& custom2,
-                  const std::optional<CustomJobParameter>& custom3,
-                  const std::optional<CustomJobParameter>& custom4,
-                  const std::optional<CustomJobParameter>& custom5) const {
-  auto job = trySubmitJob(programs, format, numShots, custom1, custom2, custom3,
-                          custom4, custom5);
-  if (!job) {
-    return job.takeError();
-  }
-  if (!*job) {
-    return qdmi::makeError(QDMI_ERROR_NOTSUPPORTED, "Setting programs");
-  }
-  return std::move(**job);
+                  const JobParameters& parameters) const {
+  return requireJob(trySubmitJob(programs, format, parameters));
 }
 
 Expected<std::optional<Job>>
 Device::trySubmitJob(const std::span<const std::span<const std::byte>> programs,
                      const QDMI_Program_Format format,
-                     const std::optional<size_t> numShots,
-                     const std::optional<CustomJobParameter>& custom1,
-                     const std::optional<CustomJobParameter>& custom2,
-                     const std::optional<CustomJobParameter>& custom3,
-                     const std::optional<CustomJobParameter>& custom4,
-                     const std::optional<CustomJobParameter>& custom5) const {
+                     const JobParameters& parameters) const {
+  return submitPreparedJob(tryPrepareJob(programs, format, parameters));
+}
+
+Expected<std::optional<Job>> Device::tryPrepareJob(
+    const std::span<const std::span<const std::byte>> programs,
+    const QDMI_Program_Format format, const JobParameters& parameters) const {
   std::vector<size_t> sizes;
   std::vector<const void*> pointers;
   sizes.reserve(programs.size());
@@ -1056,40 +1100,42 @@ Device::trySubmitJob(const std::span<const std::span<const std::byte>> programs,
     sizes.push_back(program.size());
     pointers.push_back(program.data());
   }
-  return submitJobImpl(format, sizes, pointers, numShots, custom1, custom2,
-                       custom3, custom4, custom5);
+  return tryPrepareJobImpl(format, sizes, pointers, parameters);
 }
 
-Expected<Job>
-Device::createJob(const std::optional<size_t> numShots,
-                  const std::optional<CustomJobParameter>& custom1,
-                  const std::optional<CustomJobParameter>& custom2,
-                  const std::optional<CustomJobParameter>& custom3,
-                  const std::optional<CustomJobParameter>& custom4,
-                  const std::optional<CustomJobParameter>& custom5) const {
+Expected<Job> Device::createJob(const JobParameters& parameters) const {
   QDMI_Job job = nullptr;
   if (auto error = qdmi::checkError(api().device_create_job(device_, &job),
                                     "Creating job")) {
     return error;
   }
   Job jobWrapper{job, session_};
-  for (const auto& [value, parameter] : std::array{
-           std::pair{&custom1, QDMI_JOB_PARAMETER_CUSTOM1},
-           std::pair{&custom2, QDMI_JOB_PARAMETER_CUSTOM2},
-           std::pair{&custom3, QDMI_JOB_PARAMETER_CUSTOM3},
-           std::pair{&custom4, QDMI_JOB_PARAMETER_CUSTOM4},
-           std::pair{&custom5, QDMI_JOB_PARAMETER_CUSTOM5},
-       }) {
-    if (*value) {
-      if (auto error = setCustomJobParam(jobWrapper, parameter, **value)) {
+  static constexpr std::array CUSTOM_PARAMETERS{
+      QDMI_JOB_PARAMETER_CUSTOM1, QDMI_JOB_PARAMETER_CUSTOM2,
+      QDMI_JOB_PARAMETER_CUSTOM3, QDMI_JOB_PARAMETER_CUSTOM4,
+      QDMI_JOB_PARAMETER_CUSTOM5,
+  };
+  for (const auto& [value, parameter] :
+       llvm::zip_equal(parameters.custom, CUSTOM_PARAMETERS)) {
+    if (value) {
+      if (auto error = setCustomJobParam(jobWrapper, parameter, *value)) {
         return error;
       }
     }
   }
+  if (parameters.seed) {
+    if (auto error =
+            qdmi::checkError(api().job_set_parameter(
+                                 jobWrapper, QDMI_JOB_PARAMETER_SEED,
+                                 sizeof(*parameters.seed), &*parameters.seed),
+                             "Setting simulator seed")) {
+      return error;
+    }
+  }
   // Devices check program support against the configured shot count.
-  if (numShots.has_value()) {
+  if (const auto& shots = parameters.shots) {
     const auto result = api().job_set_parameter(
-        jobWrapper, QDMI_JOB_PARAMETER_SHOTSNUM, sizeof(*numShots), &*numShots);
+        jobWrapper, QDMI_JOB_PARAMETER_SHOTSNUM, sizeof(*shots), &*shots);
     // Some devices accept shot counts only for a known program format.
     if (result != QDMI_ERROR_NOTSUPPORTED) {
       if (auto error = qdmi::checkError(result, "Setting number of shots")) {
@@ -1101,16 +1147,11 @@ Device::createJob(const std::optional<size_t> numShots,
 }
 
 Expected<std::optional<Job>>
-Device::submitJobImpl(const QDMI_Program_Format format,
-                      const std::span<const size_t> sizes,
-                      const std::span<const void* const> programs,
-                      const std::optional<size_t> numShots,
-                      const std::optional<CustomJobParameter>& custom1,
-                      const std::optional<CustomJobParameter>& custom2,
-                      const std::optional<CustomJobParameter>& custom3,
-                      const std::optional<CustomJobParameter>& custom4,
-                      const std::optional<CustomJobParameter>& custom5) const {
-  auto job = createJob(numShots, custom1, custom2, custom3, custom4, custom5);
+Device::tryPrepareJobImpl(const QDMI_Program_Format format,
+                          const std::span<const size_t> sizes,
+                          const std::span<const void* const> programs,
+                          const JobParameters& parameters) const {
+  auto job = createJob(parameters);
   if (!job) {
     return job.takeError();
   }
@@ -1123,29 +1164,21 @@ Device::submitJobImpl(const QDMI_Program_Format format,
     return error;
   }
   // The program format determines whether this device accepts shot counts.
-  if (numShots.has_value()) {
+  if (const auto& shots = parameters.shots) {
     if (auto error = qdmi::checkError(
             api().job_set_parameter(*job, QDMI_JOB_PARAMETER_SHOTSNUM,
-                                    sizeof(*numShots), &*numShots),
+                                    sizeof(*shots), &*shots),
             "Setting number of shots")) {
       return error;
     }
   }
-  if (auto error = qdmi::checkError(api().job_submit(*job), "Submitting job")) {
-    return error;
-  }
   return std::optional<Job>{std::move(*job)};
 }
 
-Expected<bool>
-Device::supportsJob(const QDMI_Program_Format format, const size_t count,
-                    const std::optional<size_t> numShots,
-                    const std::optional<CustomJobParameter>& custom1,
-                    const std::optional<CustomJobParameter>& custom2,
-                    const std::optional<CustomJobParameter>& custom3,
-                    const std::optional<CustomJobParameter>& custom4,
-                    const std::optional<CustomJobParameter>& custom5) const {
-  auto job = createJob(numShots, custom1, custom2, custom3, custom4, custom5);
+Expected<bool> Device::supportsJob(const QDMI_Program_Format format,
+                                   const size_t count,
+                                   const JobParameters& parameters) const {
+  auto job = createJob(parameters);
   if (!job) {
     return job.takeError();
   }
@@ -1156,6 +1189,29 @@ Device::supportsJob(const QDMI_Program_Format format, const size_t count,
     return false;
   }
   if (auto error = qdmi::checkError(result, "Checking program support")) {
+    return error;
+  }
+  return true;
+}
+
+Expected<bool> Device::supportsSeed() const {
+  QDMI_Job job = nullptr;
+  auto result = api().device_create_job(device_, &job);
+  if (result == QDMI_SUCCESS) {
+    const Job probe{job, session_};
+    result =
+        api().job_set_parameter(probe, QDMI_JOB_PARAMETER_SEED, 0, nullptr);
+    // TODO(#2367): Drop the pre-1.4.1 unknown-enum fallback with QDMI 1.5.0.
+    if (result == QDMI_ERROR_INVALIDARGUMENT) {
+      return false;
+    }
+  }
+  if (result == QDMI_ERROR_NOTSUPPORTED ||
+      result == QDMI_ERROR_PERMISSIONDENIED) {
+    return false;
+  }
+  if (auto error =
+          qdmi::checkError(result, "Checking simulator seed support")) {
     return error;
   }
   return true;
@@ -1198,6 +1254,10 @@ Error Device::setCustomJobParam(QDMI_Job job, const QDMI_Job_Parameter param,
   }
   return qdmi::checkError(api().job_set_parameter(job, param, size, data),
                           "Setting custom parameter");
+}
+
+Error Job::submit() const {
+  return qdmi::checkError(api().job_submit(job_.get()), "Submitting job");
 }
 
 Expected<QDMI_Job_Status> Job::check() const {
@@ -1249,24 +1309,22 @@ Expected<QDMI_Program_Format> Job::getProgramFormat() const {
 
 Expected<std::vector<std::byte>>
 Job::getProgramBytes(const size_t programIndex) const {
-  size_t size = 0;
-  if (auto error = qdmi::checkError(
-          api().job_get_program(job_.get(), programIndex, 0, nullptr, &size),
-          "Querying program size")) {
-    return error;
-  }
+  return qdmi::queryRequiredBuffer<std::vector<std::byte>>(
+      programQuery(api(), job_.get(), programIndex), "Querying program size",
+      "Querying program");
+}
 
-  std::vector<std::byte> program(size);
-  if (size != 0) {
-    if (auto error = qdmi::checkError(
-            api().job_get_program(job_.get(), programIndex, size,
-                                  program.data(), nullptr),
-            "Querying program")) {
-      return error;
-    }
-  }
+Expected<size_t> Job::getProgramSize(const size_t programIndex) const {
+  return qdmi::requireSupported(
+      qdmi::querySize(programQuery(api(), job_.get(), programIndex),
+                      "Querying program size"),
+      "Querying program size");
+}
 
-  return program;
+Error Job::readProgram(const std::span<std::byte> buffer,
+                       const size_t programIndex) const {
+  return qdmi::queryInto(programQuery(api(), job_.get(), programIndex), buffer,
+                         "Querying program");
 }
 
 Expected<std::string> Job::getProgram(const size_t programIndex) const {
@@ -1281,19 +1339,16 @@ Expected<std::string> Job::getProgram(const size_t programIndex) const {
                            "getProgramBytes()");
   }
 
-  auto programResult = getProgramBytes(programIndex);
-  if (!programResult) {
-    return programResult.takeError();
+  auto program = qdmi::queryRequiredBuffer<std::string>(
+      programQuery(api(), job_.get(), programIndex), "Querying program size",
+      "Querying program");
+  if (!program) {
+    return program.takeError();
   }
-  auto& program = (*programResult);
-  if (program.empty() || program.back() != std::byte{0}) {
-    return qdmi::makeError(
-        QDMI_ERROR_INVALIDARGUMENT,
-        "Cannot decode program as a null-terminated string; use "
-        "getProgramBytes() for binary payloads");
+  if (auto error = detail::stripTerminator(*program, "Querying program")) {
+    return error;
   }
-  return std::string(reinterpret_cast<const char*>(program.data()),
-                     program.size() - 1);
+  return program;
 }
 
 Expected<size_t> Job::getNumShots() const {
@@ -1305,6 +1360,17 @@ Expected<size_t> Job::getNumShots() const {
     return error;
   }
   return numShots;
+}
+
+Expected<uint32_t> Job::getSeed() const {
+  uint32_t seed = 0;
+  if (auto error = qdmi::checkError(
+          api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_SEED,
+                                   sizeof(seed), &seed, nullptr),
+          "Querying simulator seed")) {
+    return error;
+  }
+  return seed;
 }
 
 Expected<size_t> Job::getNumPrograms() const {
@@ -1334,23 +1400,23 @@ Job::getProgramStatus(const size_t programIndex) const {
 
 Expected<std::vector<std::byte>>
 Job::getResults(const QDMI_Job_Result result, const size_t programIndex) const {
-  size_t size = 0;
-  if (auto error =
-          qdmi::checkError(api().job_get_results(job_.get(), programIndex,
-                                                 result, 0, nullptr, &size),
-                           "Querying result size")) {
-    return error;
-  }
-  std::vector<std::byte> value(size);
-  if (size != 0) {
-    if (auto error = qdmi::checkError(
-            api().job_get_results(job_.get(), programIndex, result, size,
-                                  value.data(), nullptr),
-            "Querying result")) {
-      return error;
-    }
-  }
-  return value;
+  return fetchResult<std::vector<std::byte>>(api(), job_.get(), programIndex,
+                                             result, "result");
+}
+
+Expected<size_t> Job::getResultSize(const QDMI_Job_Result result,
+                                    const size_t programIndex) const {
+  return qdmi::requireSupported(
+      qdmi::querySize(resultQuery(api(), job_.get(), programIndex, result),
+                      "Querying result size"),
+      "Querying result size");
+}
+
+Error Job::readResult(const QDMI_Job_Result result,
+                      const std::span<std::byte> buffer,
+                      const size_t programIndex) const {
+  return qdmi::queryInto(resultQuery(api(), job_.get(), programIndex, result),
+                         buffer, "Querying result");
 }
 
 Expected<std::optional<size_t>> Job::getQueuePosition() const {
@@ -1363,97 +1429,38 @@ Expected<std::optional<size_t>> Job::getQueuePosition() const {
 
 Expected<std::vector<std::string>>
 Job::getShots(const size_t programIndex) const {
-  size_t shotsSize = 0;
-  if (auto error = qdmi::checkError(
-          api().job_get_results(job_.get(), programIndex, QDMI_JOB_RESULT_SHOTS,
-                                0, nullptr, &shotsSize),
-          "Querying shots size")) {
-    return error;
+  auto packed = detail::getPackedShots(*this, programIndex);
+  if (!packed) {
+    return packed.takeError();
   }
-
-  if (shotsSize == 0) {
-    return std::vector<std::string>{};
+  std::vector<std::string> parsed;
+  parsed.reserve(packed->count);
+  for (const auto bits : packed->rows()) {
+    parsed.emplace_back(bits.data(), bits.size());
   }
-
-  std::string shots(shotsSize, '\0');
-  if (auto error = qdmi::checkError(
-          api().job_get_results(job_.get(), programIndex, QDMI_JOB_RESULT_SHOTS,
-                                shotsSize, shots.data(), nullptr),
-          "Querying shots")) {
-    return error;
-  }
-  shots.pop_back();
-
-  auto count = getNumShots();
-  if (!count) {
-    return count.takeError();
-  }
-  return detail::parseShots(shots, (*count));
+  return parsed;
 }
 
 Expected<std::map<std::string, size_t>>
 Job::getCounts(const size_t programIndex) const {
-  return getSparseResult<size_t>(
-      api(), job_.get(), programIndex, QDMI_JOB_RESULT_HIST_KEYS,
-      QDMI_JOB_RESULT_HIST_VALUES, "histogram", "size_t",
-      "Histogram key/value count mismatch");
+  return getSparseResult<size_t>(api(), job_.get(), programIndex,
+                                 QDMI_JOB_RESULT_HIST_KEYS,
+                                 QDMI_JOB_RESULT_HIST_VALUES, "histogram",
+                                 "Histogram key/value count mismatch");
 }
 
 Expected<std::vector<std::complex<double>>>
 Job::getDenseStateVector(const size_t programIndex) const {
-  size_t size = 0;
-  if (auto error = qdmi::checkError(
-          api().job_get_results(job_.get(), programIndex,
-                                QDMI_JOB_RESULT_STATEVECTOR_DENSE, 0, nullptr,
-                                &size),
-          "Querying dense state vector size")) {
-    return error;
-  }
-
-  if (size % sizeof(std::complex<double>) != 0) {
-    return qdmi::makeError(
-        QDMI_ERROR_FATAL,
-        "Invalid state vector size: not a multiple of complex<double>");
-  }
-
-  std::vector<std::complex<double>> stateVector(size /
-                                                sizeof(std::complex<double>));
-  if (auto error = qdmi::checkError(
-          api().job_get_results(job_.get(), programIndex,
-                                QDMI_JOB_RESULT_STATEVECTOR_DENSE, size,
-                                stateVector.data(), nullptr),
-          "Querying dense state vector")) {
-    return error;
-  }
-  return stateVector;
+  return fetchResult<std::vector<std::complex<double>>>(
+      api(), job_.get(), programIndex, QDMI_JOB_RESULT_STATEVECTOR_DENSE,
+      "dense state vector");
 }
 
 Expected<std::vector<double>>
 Job::getDenseProbabilities(const size_t programIndex) const {
-  size_t size = 0;
-  if (auto error = qdmi::checkError(
-          api().job_get_results(job_.get(), programIndex,
-                                QDMI_JOB_RESULT_PROBABILITIES_DENSE, 0, nullptr,
-                                &size),
-          "Querying dense probabilities size")) {
-    return error;
-  }
-
-  if (size % sizeof(double) != 0) {
-    return qdmi::makeError(
-        QDMI_ERROR_FATAL,
-        "Invalid probabilities size: not a multiple of double");
-  }
-
-  std::vector<double> probabilities(size / sizeof(double));
-  if (auto error = qdmi::checkError(
-          api().job_get_results(job_.get(), programIndex,
-                                QDMI_JOB_RESULT_PROBABILITIES_DENSE, size,
-                                probabilities.data(), nullptr),
-          "Querying dense probabilities")) {
-    return error;
-  }
-  return probabilities;
+  return fetchResult<std::vector<double>>(api(), job_.get(), programIndex,
+                                          QDMI_JOB_RESULT_PROBABILITIES_DENSE,
+                                          "dense probabilities");
 }
 
 Expected<std::map<std::string, std::complex<double>>>
@@ -1461,7 +1468,7 @@ Job::getSparseStateVector(const size_t programIndex) const {
   return getSparseResult<std::complex<double>>(
       api(), job_.get(), programIndex, QDMI_JOB_RESULT_STATEVECTOR_SPARSE_KEYS,
       QDMI_JOB_RESULT_STATEVECTOR_SPARSE_VALUES, "sparse state vector",
-      "complex<double>", "Sparse state vector key/value count mismatch");
+      "Sparse state vector key/value count mismatch");
 }
 
 Expected<std::map<std::string, double>>
@@ -1470,7 +1477,7 @@ Job::getSparseProbabilities(const size_t programIndex) const {
       api(), job_.get(), programIndex,
       QDMI_JOB_RESULT_PROBABILITIES_SPARSE_KEYS,
       QDMI_JOB_RESULT_PROBABILITIES_SPARSE_VALUES, "sparse probabilities",
-      "double", "Sparse probabilities key/value count mismatch");
+      "Sparse probabilities key/value count mismatch");
 }
 
 Expected<Device> Session::openDevice(const std::string_view id,
