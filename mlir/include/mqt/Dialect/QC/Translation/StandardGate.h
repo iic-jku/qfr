@@ -16,66 +16,38 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <string>
 
 namespace mlir {
 class Location;
 class OpBuilder;
+class Operation;
 class ValueRange;
 } // namespace mlir
 
 namespace mlir::qc {
 
-/// A QC standard-gate operation that frontends can emit directly.
+/// A gate that frontends emit by name.
+///
+/// `qc.gphase` and each operation in `GateTable.def` have an enumerator named
+/// after the operation class, so a new standard gate needs only its operation
+/// and a table row.
 enum class StandardGate : uint8_t {
   GPhase,
-  Id,
-  X,
-  Y,
-  Z,
-  H,
-  S,
-  Sdg,
-  T,
-  Tdg,
-  SX,
-  SXdg,
-  P,
-  RX,
-  RY,
-  RZ,
-  R,
-  U2,
-  U3,
-  BuiltinU,
-  CU,
-  SWAP,
-  ISWAP,
-  DCX,
-  ECR,
-  RCCX,
-  RXX,
-  RYY,
-  RZX,
-  RZZ,
-  XXPlusYY,
-  XXMinusYY,
-  // Native pulses that frontends lower to a fixed-angle R and a global phase.
-  GPI,
-  GPI2,
+#define MQT_GATE(KEY, ...) KEY,
+#include "mqt/Conversion/GateTable.def"
+  // Frontend gates that lower to more than one QC operation.
+  BuiltinU, ///< OpenQASM `U`, which `u` matches up to a global phase.
+  CU,       ///< Controlled `u` with a phase on the control.
 };
 
 struct StandardGateDescriptor {
-  constexpr StandardGateDescriptor(const StandardGate gate,
-                                   const llvm::StringRef operationSymbol,
-                                   const size_t parameterCount,
-                                   const size_t controlCount,
-                                   const size_t targetCount)
-      : gate(gate), operationSymbol(operationSymbol),
-        parameterCount(parameterCount), controlCount(controlCount),
-        targetCount(targetCount) {}
-
   StandardGate gate = StandardGate::GPhase;
-  llvm::StringRef operationSymbol{};
+  /// Name without the dialect prefix, which targets and frontends share.
+  llvm::StringRef operationSymbol;
+  /// QC operation name, or empty for a frontend gate.
+  llvm::StringRef operationName;
   size_t parameterCount = 0;
   size_t controlCount = 0;
   size_t targetCount = 0;
@@ -89,7 +61,17 @@ getStandardGateDescriptor(StandardGate gate);
 [[nodiscard]] const StandardGateDescriptor*
 lookupStandardGateByOperationSymbol(llvm::StringRef symbol);
 
-/// Emit one primitive QC standard gate without source-language phase rules.
+/// Return the standard gate that a QC operation applies, if any.
+[[nodiscard]] std::optional<StandardGate> getStandardGate(Operation* op);
+
+/// Return the canonical name of `base` with `numControls` added controls.
+///
+/// Use one `c` per control, for example `cx` and `ccx`, and `cu3` for a
+/// controlled U. Return an empty string for more than two controls.
+[[nodiscard]] std::string controlledGateName(llvm::StringRef base,
+                                             size_t numControls);
+
+/// Emit a standard gate with QC phase conventions and ordered controls first.
 [[nodiscard]] LogicalResult emitStandardGate(OpBuilder& builder, Location loc,
                                              StandardGate gate,
                                              ValueRange parameters,

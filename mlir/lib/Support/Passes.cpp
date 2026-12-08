@@ -13,6 +13,8 @@
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Conversion/CBitToMemRef/CBitToMemRef.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QC/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
@@ -22,7 +24,6 @@
 
 #include "mlir/Debug/ExecutionContext.h"
 #include "mlir/Debug/Observers/ActionProfiler.h"
-#include "mlir/Dialect/MemRef/IR/MemRefMemorySlot.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/DialectRegistry.h"
@@ -52,11 +53,6 @@
 
 using namespace mlir;
 
-static void addSimplificationPasses(OpPassManager& pm) {
-  pm.addPass(createCanonicalizerPass());
-  pm.addPass(createCSEPass());
-}
-
 LogicalResult
 runWithPassManager(ModuleOp mod,
                    const function_ref<void(OpPassManager&)> populatePasses,
@@ -81,7 +77,6 @@ void registerMQTCompilerPasses() {
     qco::registerCombineControlledGates();
     qco::registerDecomposeMultiControlled();
     qco::registerElidePermutations();
-    qco::registerElideTerminalSwapsPass();
     qco::registerFuseSingleQubitUnitaryRuns();
     qco::registerFuseTwoQubitGates();
     qco::registerHadamardLifting();
@@ -94,6 +89,7 @@ void registerMQTCompilerPasses() {
     qco::registerPlacementPass();
     qco::registerQuantumLoopUnroll();
     qco::registerRemoveDeadGates();
+    qco::registerVerifyQCOProgram();
     qco::registerReplaceClassicalControls();
     qco::registerReuseQubits();
     qco::registerTargetNativeSynthesis();
@@ -102,7 +98,6 @@ void registerMQTCompilerPasses() {
     mqt::registerRemoveUnusedQubits();
     mqt::registerSimplifyQuantum();
     mqt::registerLowerQuantumModifiers();
-    mqt::registerDropGlobalPhases();
     mqt::registerNormalizeGlobalPhases();
     mqt::registerLegalizeControlFlow();
     mqt::registerPromoteClassicalMemory();
@@ -118,6 +113,12 @@ void registerMQTCompilerPasses() {
         "mqt-qubit-reuse",
         "Prepare a QCO program for qubit reuse and reuse eligible qubits.",
         populateQubitReusePipeline);
+    // Keeps the shipped pass name working in textual pipelines.
+    PassPipelineRegistration<>(
+        "elide-terminal-swaps", "Run `elide-permutations{terminal-only=true}`.",
+        [](OpPassManager& pm) {
+          pm.addPass(qco::createElidePermutations({.terminalOnly = true}));
+        });
     return true;
   }();
   static_cast<void>(REGISTERED);
@@ -129,33 +130,22 @@ void populateDefaultQCOOptimizationPipeline(OpPassManager& pm) {
   pm.addPass(qco::createMergeSingleQubitRotationGates());
   pm.addPass(qco::createCombineControlledGates());
   pm.addPass(mqt::createSimplifyQuantum());
-  pm.addPass(createCanonicalizerPass());
+  pm.addPass(createCanonicalizerPass(
+      CanonicalizerPassOptions{.cseBetweenIterations = true}));
   pm.addPass(mqt::createRemoveUnusedQubits());
-}
-
-void populateOpenQASM2PreparationPipeline(OpPassManager& pm,
-                                          mqt::PayloadSpecAttr payload) {
-  qco::UnrollLoopsForPayloadOptions options;
-  llvm::raw_string_ostream stream(options.payloadSpec);
-  stream << payload;
-  pm.addPass(qco::createUnrollLoopsForPayload(options));
-  pm.addPass(mqt::createUnrollModifiers());
-  pm.addPass(mqt::createLowerQuantumModifiers());
-  pm.addPass(createCanonicalizerPass());
 }
 
 void populateQIRPreparationPipeline(OpPassManager& pm,
                                     mqt::PayloadSpecAttr payload) {
-  pm.addPass(createInlinerPass());
-  pm.addPass(mqt::createNormalizeGlobalPhases());
+  pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
+  // Compiled input has normalized phases; QCToQIR normalizes exposed ones.
   pm.addPass(mqt::createUnrollModifiers());
-  if (payload.getFormat().getProfile() == "base") {
+  if (payload.getFormat().getProfile() == mqt::QIR_BASE_PROFILE) {
     qco::UnrollLoopsForPayloadOptions options;
     llvm::raw_string_ostream stream(options.payloadSpec);
     stream << payload;
     pm.addPass(qco::createUnrollLoopsForPayload(options));
   }
-  pm.addPass(createCanonicalizerPass());
 }
 
 void populateQubitReusePipeline(OpPassManager& pm) {
@@ -165,10 +155,6 @@ void populateQubitReusePipeline(OpPassManager& pm) {
   pm.addPass(qco::createReuseQubits());
 }
 
-bool isDecomposeMultiControlledConfigValid(const uint64_t minQubits) {
-  return minQubits >= 3;
-}
-
 void populateDecomposeMultiControlledPipeline(OpPassManager& pm,
                                               const uint64_t minQubits) {
   qco::DecomposeMultiControlledOptions options;
@@ -176,25 +162,34 @@ void populateDecomposeMultiControlledPipeline(OpPassManager& pm,
   pm.addPass(qco::createDecomposeMultiControlled(options));
 }
 
-LogicalResult runPassPipeline(ModuleOp mod, const StringRef pipeline,
-                              const CompilationOptions& options,
-                              const TargetEnvironment* environment,
-                              bool preservesLayout) {
+llvm::Error parseModulePassPipeline(StringRef pipeline, OpPassManager& pm) {
   registerMQTCompilerPasses();
-  PassManager pm(mod.getContext());
-  std::string diagnostics;
-  llvm::raw_string_ostream errorStream(diagnostics);
   auto passes = pipeline.trim();
   auto [anchor, body] = passes.split('(');
   if (anchor.rtrim() == ModuleOp::getOperationName()) {
     if (!body.consume_back(")")) {
-      return mod.emitError("unclosed builtin.module pass pipeline");
+      return llvm::createStringError(std::errc::invalid_argument,
+                                     "unclosed builtin.module pass pipeline");
     }
     passes = body;
   }
+  std::string diagnostics;
+  llvm::raw_string_ostream errorStream(diagnostics);
   if (failed(parsePassPipeline(passes, pm, errorStream))) {
-    return mod.emitError() << "failed to parse pass pipeline '" << pipeline
-                           << "': " << diagnostics;
+    return llvm::createStringError(
+        std::make_error_code(std::errc::invalid_argument),
+        "failed to parse pass pipeline '" + pipeline + "': " + diagnostics);
+  }
+  return llvm::Error::success();
+}
+
+LogicalResult runPassPipeline(ModuleOp mod, const StringRef pipeline,
+                              const CompilationOptions& options,
+                              const TargetEnvironment* environment,
+                              bool preservesLayout) {
+  PassManager pm(mod.getContext());
+  if (auto error = parseModulePassPipeline(pipeline, pm)) {
+    return mod.emitError(llvm::toString(std::move(error)));
   }
   if (environment != nullptr) {
     attachTargetEnvironment(mod, *environment);
@@ -299,11 +294,8 @@ LogicalResult runWithCompilationOptions(PassManager& pm, ModuleOp moduleOp,
     applyDefaultTimingPassManagerCLOptions(pm);
   }
   if (!preservesLayout) {
-    moduleOp->removeAttr("mqt.layout");
+    moduleOp->removeAttr(mqt::kLayoutAttr);
   }
-  DialectRegistry registry;
-  memref::registerMemorySlotExternalModels(registry);
-  moduleOp.getContext()->appendDialectRegistry(registry);
   if (options.enableTiming) {
     pm.enableTiming();
   }
@@ -327,10 +319,7 @@ LogicalResult runWithCompilationOptions(PassManager& pm, ModuleOp moduleOp,
   return pm.run(moduleOp);
 }
 
-void populateQCExportPipeline(OpPassManager& pm) {
-  pm.addPass(mlir::mqt::createSimplifyClassicalControl());
-  pm.addPass(mqt::createPromoteClassicalMemory());
-  pm.addPass(mqt::createNormalizeGlobalPhases());
+void populateQCStructuralCleanupPipeline(OpPassManager& pm) {
   pm.addPass(createCanonicalizerPass(GreedyRewriteConfig{}
                                          .enableCSEBetweenIterations()
                                          .setUseTopDownTraversal()));
@@ -340,37 +329,39 @@ void populateQCExportPipeline(OpPassManager& pm) {
 }
 
 void populateQCCleanupPipeline(OpPassManager& pm) {
-  populateQCExportPipeline(pm);
-  pm.addPass(createRemoveDeadValuesPass());
+  pm.addPass(mqt::createPromoteClassicalMemory());
+  pm.addPass(mqt::createNormalizeGlobalPhases());
+  populateQCStructuralCleanupPipeline(pm);
 }
 
-void populateQCOCleanupPipeline(OpPassManager& pm, bool removeUnusedValues) {
+void populateQCOCleanupPipeline(OpPassManager& pm, bool shrinkQubitTensors) {
   pm.addPass(mlir::mqt::createSimplifyClassicalControl());
   pm.addPass(mqt::createPromoteClassicalMemory());
   pm.addPass(mqt::createNormalizeGlobalPhases());
   pm.addPass(createCanonicalizerPass(
       CanonicalizerPassOptions{.cseBetweenIterations = true}));
   pm.addPass(mqt::createRemoveUnusedQubits());
-  if (removeUnusedValues) {
+  if (shrinkQubitTensors) {
     pm.addPass(qtensor::createShrinkQTensorToFitPass());
   }
   pm.addPass(createSymbolDCEPass());
-  if (removeUnusedValues) {
-    pm.addPass(createRemoveDeadValuesPass());
-  }
 }
 
-void populateQIRCleanupPipeline(OpPassManager& pm, bool useAdaptive) {
-  addSimplificationPasses(pm);
+void populateQIRCleanupPipeline(OpPassManager& pm, QIRProfile profile) {
+  // Region simplification dominates large programs; qir-cleanup erases the
+  // unreachable blocks that folded branches leave behind.
+  GreedyRewriteConfig config;
+  config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
+  pm.addPass(createCanonicalizerPass(config));
+  pm.addPass(createCSEPass());
   pm.addPass(createMem2Reg());
   pm.addPass(qir::createQIRCleanupPass());
-  pm.addPass(createRemoveDeadValuesPass());
-  pm.addPass(qir::createQIRSetAttributesAndMetadata({useAdaptive}));
+  pm.addPass(qir::createQIRSetAttributesAndMetadata({profile}));
 }
 
 void populateJeffCleanupPipeline(OpPassManager& pm) {
-  addSimplificationPasses(pm);
-  pm.addPass(createRemoveDeadValuesPass());
+  pm.addPass(createCanonicalizerPass());
+  pm.addPass(createCSEPass());
 }
 
 [[nodiscard]] LogicalResult runQCCleanupPipeline(ModuleOp mod) {
@@ -385,10 +376,9 @@ void populateJeffCleanupPipeline(OpPassManager& pm) {
 }
 
 [[nodiscard]] LogicalResult runQIRCleanupPipeline(ModuleOp mod,
-                                                  bool useAdaptive) {
+                                                  QIRProfile profile) {
   return runWithPassManager(
-      mod,
-      [&](OpPassManager& pm) { populateQIRCleanupPipeline(pm, useAdaptive); },
+      mod, [&](OpPassManager& pm) { populateQIRCleanupPipeline(pm, profile); },
       "Failed to run the QIR cleanup pipeline.");
 }
 

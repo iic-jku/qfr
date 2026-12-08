@@ -9,6 +9,7 @@
  */
 
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
@@ -454,15 +455,14 @@ static LogicalResult mergeParameterizedRotations(RotationOp op,
   if (mqt::valueToConstantDouble(sum) == 0.) {
     rewriter.replaceOp(last, op.getQubitIn());
   } else {
-    // Reuse the first gate so the common equatorial axis is unchanged.
-    rewriter.moveOpBefore(op, last);
-    rewriter.modifyOpInPlace(op, [&] { op.getThetaMutable().assign(sum); });
-    rewriter.replaceOp(last, op.getQubitOut());
+    // Erasing the old gates lets the driver revisit their angle producers.
+    auto merged = cast<RotationOp>(op->clone());
+    merged.getThetaMutable().assign(sum);
+    rewriter.insert(merged);
+    rewriter.replaceOp(last, merged.getQubitOut());
   }
   for (auto gate : llvm::reverse(llvm::drop_end(chain))) {
-    if (gate != op || op->use_empty()) {
-      rewriter.eraseOp(gate);
-    }
+    rewriter.eraseOp(gate);
   }
   return success();
 }
@@ -798,7 +798,7 @@ struct MergeSingleQubitRotationGatesPattern final
         if (environment && environment.getPayloadSpecification()
                                    .getFormat()
                                    .getId()
-                                   .getValue() == "openqasm") {
+                                   .getValue() == mqt::OPENQASM_FORMAT_ID) {
           return failure();
         }
       }

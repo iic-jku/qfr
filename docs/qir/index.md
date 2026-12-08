@@ -55,7 +55,7 @@ base_llvm = base.to_llvm_ir(copy=True)
 print(base_llvm)
 ```
 
-For synchronous simulation, the program provides `sample(shots=1024, seed=0)`
+For synchronous simulation, the program provides `sample(shots=1024, seed=None)`
 and `simulate()` without consuming it. These use the bundled DDSIM worker;
 `simulate()` returns an uncollapsed NumPy statevector in QIR runtime qubit
 order, which can differ from source-circuit order after compilation. It rejects
@@ -84,23 +84,24 @@ same-major upper bound.
 
 For a custom pipeline, a {py:class}`~mqt.core.mlir.QCProgram` also provides
 `to_qir(QIRProfile.BASE)` and `to_qir(QIRProfile.ADAPTIVE)`. These conversions
-consume that program unless `copy=True` is set. They lower prepared QC without
-inlining calls, expanding modifiers, or optimizing the resulting QIR. Calls with
-quantum-register arguments must already be inlined. Base conversion requires
-straight-line quantum operations; Adaptive conversion retains loops. Use
-`compile_program` for optimization, inlining, modifier expansion, and bounded
-Base loop unrolling. It also consumes typed MLIR programs unless `copy=True` is
-set.
+consume the program unless `copy=True` is set. Both profiles lower supported
+controls, inverses, and powers on individual operations, simplify the emitted
+LLVM IR, and attach its QIR metadata. Base conversion requires straight-line
+quantum operations. Adaptive conversion retains loops and promotes eligible
+classical memory to SSA values. Use `compile_program` to inline calls with
+quantum-register arguments, unroll eligible multi-operation modifiers and
+bounded Base loops, and apply circuit optimizations. It also consumes typed MLIR
+programs unless `copy=True` is set.
 
 ## Execute LLVM text or bitcode
 
 For a synchronous result, pass LLVM text as `str` or bitcode as `bytes` to
 `sample` or `simulate`. MQT Core reads the entry point's Base or Adaptive
-profile and the QIR version from module metadata. QIR supports seed `0` for
-randomness and positive signed 32-bit seeds. Reproducibility requires the same
-program, build, execution path, and worker configuration. A profile declaration
-is not LLVM conformance validation. Use the QDMI job API below for asynchronous
-execution and additional result types.
+profile and the QIR version from module metadata. Omit `seed` for fresh
+randomness or pass an unsigned 32-bit integer for reproducible sampling.
+Reproducibility requires the same program, build, execution path, and worker
+configuration. A profile declaration is not LLVM conformance validation. Use the
+QDMI job API below for asynchronous execution and additional result types.
 
 ```{code-cell} ipython3
 from mqt.core.mlir import sample, simulate
@@ -109,7 +110,9 @@ print(sample(base_llvm, shots=32, seed=71))
 print(simulate(base_llvm))
 ```
 
-The serialization and QDMI format must agree:
+When submitting a QDMI job, choose the format for both the serialized data and
+the profile declared on its entry point. The DDSIM worker rejects a mismatch
+before running the program.
 
 | Profile  | LLVM text (`str`)                   | LLVM bitcode (`bytes`)              |
 | -------- | ----------------------------------- | ----------------------------------- |
@@ -123,21 +126,20 @@ from mqt.core.qdmi import ProgramFormat
 from mqt.core.qdmi import open_device
 
 device = open_device("mqt.ddsim.default")
-job = device.submit_job(base_llvm, ProgramFormat.QIR_BASE_STRING, num_shots=256, custom1=7)
+job = device.submit_job(base_llvm, ProgramFormat.QIR_BASE_STRING, num_shots=256, seed=7)
 assert job.wait()
 counts = job.get_counts()
 assert set(counts) <= {"00", "11"} and sum(counts.values()) == 256
 counts
 ```
 
-`custom1` is DDSIM's positive integer sampling seed. Use
-{py:meth}`~mqt.core.mlir.QIRProgram.to_bitcode` to serialize the same program to
-LLVM bitcode, then submit those bytes without an intermediate file:
+Use {py:meth}`~mqt.core.mlir.QIRProgram.to_bitcode` to serialize the same
+program to LLVM bitcode, then submit those bytes without an intermediate file:
 
 ```{code-cell} ipython3
 bitcode = base.to_bitcode()
 assert isinstance(bitcode, bytes)
-binary_job = device.submit_job(bitcode, ProgramFormat.QIR_BASE_MODULE, num_shots=256, custom1=7)
+binary_job = device.submit_job(bitcode, ProgramFormat.QIR_BASE_MODULE, num_shots=256, seed=7)
 assert binary_job.wait()
 assert binary_job.get_program(bytes) == bitcode
 assert binary_job.get_counts() == counts
@@ -211,7 +213,7 @@ for payload, program_format in (
     (adaptive_llvm, ProgramFormat.QIR_ADAPTIVE_STRING),
     (adaptive_bitcode, ProgramFormat.QIR_ADAPTIVE_MODULE),
 ):
-    adaptive_job = device.submit_job(payload, program_format, num_shots=32, custom1=7)
+    adaptive_job = device.submit_job(payload, program_format, num_shots=32, seed=7)
     assert adaptive_job.wait()
     assert adaptive_job.get_counts() == {"0": 32}
     print(program_format.name, adaptive_job.get_counts())
@@ -249,7 +251,7 @@ When execution is the goal, let the compiler select a device-compatible format:
 from mqt.core.mlir import submit_program
 
 compiled = compile_program(circuit, target=device)
-qiskit_job = submit_program(compiled, target=device, num_shots=256, custom1=7)
+qiskit_job = submit_program(compiled, target=device, num_shots=256, seed=7)
 assert qiskit_job.wait()
 assert set(qiskit_job.get_counts()) <= {"00", "11"}
 print(compiled.program_format.name)
@@ -276,7 +278,7 @@ from `CustomProperty.CUSTOM1`:
 from mqt.core.qdmi import CustomProperty
 
 recorded_job = device.submit_job(
-    adaptive_bitcode, ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=2, custom1=7, custom2=True
+    adaptive_bitcode, ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=2, seed=7, custom2=True
 )
 assert recorded_job.wait()
 output = recorded_job.get_custom_result(CustomProperty.CUSTOM1, str)
@@ -287,9 +289,8 @@ print("Counts:", recorded_job.get_counts())
 assert recorded_job.get_counts() == {"0": 2}
 ```
 
-The parameter and result slots are separate: **job parameter CUSTOM1** is the
-seed; **job result CUSTOM1** contains the captured text. The same capture API
-works for Base and Adaptive profiles, with text or bitcode input.
+**Job result CUSTOM1** contains the captured text. The same capture API works
+for Base and Adaptive profiles, with text or bitcode input.
 
 Capture is off by default. The stream uses QIR record order; QDMI shots and
 counts place the highest-index bit first. Capture jobs provide both results, and
@@ -339,8 +340,12 @@ that retain their classical zero initialization.
 
 Measurements and CBit allocations must be in the entry function. A returned
 scalar measurement can share Result storage with a register only when constant
-store indices exclude overwriting its slot. The C++ QIR builder requires dynamic
-qubits to be allocated before control flow.
+store indices exclude overwriting its slot.
+
+When using the C++ QIR builder directly, allocate dynamic qubits before control
+flow. Finalization requires an `i64` exit code and rejects Base operations that
+need runtime storage, such as a gate that packs its controls into an array.
+Choose Adaptive for those gates.
 
 Authored QIR can return explicit exit codes and use scalar output-recording
 APIs. These runtime features do not extend the supported QC-to-QIR entry
@@ -408,23 +413,24 @@ Direct host functions called by the JIT must obey their declared ABI and must
 not throw. Host function pointers cannot be sent to a DDSIM worker because they
 belong to the host process. `JitSession::create` returns an owned session or an
 `llvm::Error`. `run` and the sampling methods return `llvm::Expected<int64_t>`:
-a completed program returns its exit code, including nonzero codes, while
-recoverable validation failures return owned errors. Unhandled QIR runtime
-failures still terminate; see [runtime failures](#runtime-failures). Textual
-output uses a borrowed `llvm::raw_ostream` that must outlive the session;
-passing null disables it.
+a completed program returns its exit code, including nonzero codes. DDSIM
+reports a nonzero exit as a failed program. Recoverable validation failures
+return owned errors from the JIT. Unhandled QIR runtime failures still
+terminate; see [runtime failures](#runtime-failures). Textual output uses a
+borrowed `llvm::raw_ostream` that must outlive the session; passing null
+disables it.
 
 Every DDSIM QIR job owns its JIT session, runtime, simulator state,
 random-number generator, and output settings. QIR jobs can therefore execute
 concurrently without sharing measurements or output records. DDSIM records
 result bits directly and formats textual records only when capture is enabled.
 
-For sampling programs that cannot use terminal sampling, the JIT runs LLVM's O1
-module simplification pipeline with automatic loop unrolling disabled. Inlining
-and loop simplification reduce repeated classical work. State extraction and
-programs eligible for terminal sampling skip this pipeline. Exported QIR uses
-profile-preserving cleanup, including promotion of local classical storage to
-SSA values. The JIT simplifies its private module before native code generation.
+The JIT checks for terminal sampling before native code generation. When the
+first check fails, it simplifies the sampling program with LLVM's O1 module
+pipeline and checks again. Inlining a helper can expose a terminal circuit.
+Automatic loop unrolling is disabled. State extraction skips this O1 pipeline.
+Exported QIR uses profile-preserving cleanup, including promotion of local
+classical storage to SSA values.
 
 ### Sampling and state extraction
 
@@ -432,21 +438,26 @@ Sampling supports Base and Adaptive formats. For either profile with an acyclic,
 unconditional entry path, constant gate arguments, terminal Z measurements and
 scalar result records, DDSIM prepares the DD once and samples it for all shots.
 The runtime preserves repeated or reordered results, constant numeric records,
-and tuple or array headers. Classical memory accesses, helper calls, conditional
-branches, resets, dynamic resources, global destructors, Boolean output records,
-and generic controlled argument arrays exclude this terminal optimization.
+and tuple or array headers. Classical memory accesses, helper calls, or
+conditional branches that survive simplification exclude this terminal
+optimization. Resets, dynamic resources, global destructors, Boolean output
+records, and generic controlled argument arrays also exclude it.
 
 With capture disabled, `JitSession::sampleCounts` can group shots by measurement
-outcomes and replay deterministic prefixes for sibling paths. After
-simplification, eligible programs use only local stack memory, defined constant
-globals, direct supported QIR calls, and deterministic scalar LLVM intrinsics.
-Remaining helper calls, heap-allocated classical arrays, lifecycle hooks, native
-effects, and pointer-address observations exclude grouping. If such a program
-also has no result reads or explicit resets, a trial defers measurements and
-collects the output projection, including dynamically allocated result arrays.
-Gates on measured wires or reuse of released qubits reject the trial. Successful
-trials sample a histogram directly from the retained DD; rejected trials use
-ordinary grouped sampling. Other supported programs execute once per shot.
+outcome and replay their common execution path. Eligible programs can use stack
+memory, defined constant globals, deterministic scalar LLVM intrinsics, and
+direct QIR calls. A controlled gate can consume temporary arrays or tuples
+created and released in its basic block. General heap use, remaining helper
+calls, lifecycle hooks, native effects and pointer-address observations require
+per-shot execution.
+
+Programs without result reads or explicit resets can defer measurements,
+including those recorded in dynamic result arrays, and sample the histogram from
+one retained state. With temporary controlled-gate arguments, the JIT first
+checks that every path finishes its gates and qubit allocations before the first
+measurement or qubit release. If this check fails, DDSIM can run shots in
+parallel. Programs with result reads or resets can instead share measurement
+paths within each worker. Runtime checks guard measured wires and qubit reuse.
 
 A fixed seed reproduces outcomes for the same execution path; sequences need not
 match across different sampling algorithms or software versions.
@@ -461,8 +472,10 @@ allocations rather than their cumulative number in a shot. Released handles
 remain invalid.
 
 Statevector extraction supports Base and Adaptive formats. Base extraction stops
-before the first `irreversible` call and requires a terminal irreversible
-region; defined or indirect helpers remain unsupported for that path.
+before the first `irreversible` call. The remaining path must reach a return
+through unconditional control flow. Its exit code must already be available
+before that call. Defined or indirect helpers remain unsupported for Base
+extraction.
 
 Adaptive extraction executes classical loops, branches, dynamically computed
 gate arguments, dynamic allocations and direct helper calls while deferring Z

@@ -25,18 +25,32 @@ namespace mqt::bindings::qiskit {
 
 namespace nb = nanobind;
 
-/// Register private QDMI result conversion for Qiskit.
+/// Register QDMI result conversion in the private Qiskit module.
 void registerResultBindings(nb::module_& m);
 
-/// Construct a native R alias gate, or None for an unrecognized name.
-[[nodiscard]] nb::object nativeRGate(std::string_view name, nb::handle phase);
+/// Build the Qiskit transpiler target of a device environment, or None when no
+/// site supports single-qubit gates and measurement.
+///
+/// Calibrated placements on computational sites become instruction properties.
+/// Each signature variant of one Qiskit name gets a numeric suffix.
+[[nodiscard]] nb::object
+backendTarget(const mlir::TargetEnvironment& environment,
+              const std::string& description);
+
+/// Construct a native alias gate with its open parameters, or None for an
+/// unrecognized name or parameter count.
+///
+/// `standardGates` is Qiskit's standard-gate name mapping.
+[[nodiscard]] nb::object nativeGate(std::string_view name,
+                                    nb::handle standardGates,
+                                    const nb::list& parameters);
 
 /// Import a Qiskit QuantumCircuit into an independently owned QC program.
 ///
 /// Ordinary import translates gate definitions and allocates program qubits.
 /// Native import fixes circuit indices to device qubits and uses standard QC
 /// operations or opaque native calls, without reading gate definitions.
-/// The caller validates device support and placements. A complete transpiler
+/// Serialization checks device support and placements. A complete transpiler
 /// layout is retained as metadata; it does not remap circuit indices.
 ///
 /// @param circuit Borrowed Python circuit; it is neither modified nor consumed.
@@ -70,18 +84,19 @@ importNativeOperations(nb::handle target, nb::handle operationNames);
 importTargetEnvironment(nb::handle target, std::optional<size_t> nativeWidth,
                         bool strict);
 
-/// Describe Qiskit output capabilities, restricted to a target when supplied.
-[[nodiscard]] mlir::PayloadSpecification
-payloadSpecification(nb::handle target = nb::none());
+/// Describe unconstrained Qiskit output capabilities.
+[[nodiscard]] mlir::PayloadSpecification payloadSpecification();
 
-/// Consume a QC program to build a Qiskit circuit for an optional target.
+/// Consume a QC program to build a Qiskit circuit.
+///
+/// An explicit target selects gate names and maps site IDs to qubits.
+/// Otherwise the attached `mqt.target_env` supplies payload limits and selects
+/// the device mapping for statically mapped qubits.
 [[nodiscard]] nb::object
 exportCircuit(mlir::QCProgram program,
               const mlir::CompilerTarget* target = nullptr);
 
-/// Export a compiled circuit, including layout and payload control-flow limits.
-[[nodiscard]] nb::object
-exportCircuit(mlir::QCProgram program,
-              const mlir::TargetEnvironment& environment);
+/// Build a QPY circuit, requiring physical placement for an attached device.
+[[nodiscard]] nb::object exportCircuitForQPY(mlir::QCProgram program);
 
 } // namespace mqt::bindings::qiskit

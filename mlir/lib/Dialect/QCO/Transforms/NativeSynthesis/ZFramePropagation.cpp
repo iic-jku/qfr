@@ -81,7 +81,7 @@ struct ZFrame {
 
 } // namespace
 
-static bool commutesWithZFrames(UnitaryOpInterface gate) {
+bool commutesWithZFrames(UnitaryOpInterface gate) {
   if (auto controlled = dyn_cast<CtrlOp>(gate.getOperation())) {
     auto body =
         mqt::getSoleBodyUnitary<UnitaryOpInterface>(*controlled.getBody());

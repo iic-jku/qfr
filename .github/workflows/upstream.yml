@@ -6,6 +6,10 @@ on:
   pull_request:
     paths:
       - ".github/workflows/upstream.yml"
+      - "noxfile.py"
+      - "python/mqt/core/plugins/cudaq.py"
+      - "test/python/plugins/test_cudaq.py"
+      - "vendor/cudaq/**"
       - "scripts/catalyst_abi_check.py"
       - "test/python/test_catalyst_abi_check.py"
       - "vendor/catalyst/**"
@@ -27,19 +31,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv run --no-project --with 'pytest>=9.0.1' pytest -o addopts= -q -m catalyst_abi test/python/test_catalyst_abi_check.py
       - run: uv run scripts/catalyst_abi_check.py
 
+  cudaq-upstream-tests:
+    name: CUDA-Q development
+    runs-on: ubuntu-26.04
+    container:
+      image: nvcr.io/nvidia/nightly/cuda-quantum:cu12-latest
+      options: --user 0
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The image installs its nightly CUDA-Q extension in the system Python.
+      - run: apt-get update -qq && apt-get install -y --no-install-recommends g++ python3-dev xz-utils
+      - run: uvx nox -s cudaq-dev
+
   catalyst-upstream-tests:
     name: 🐍⚛️ Catalyst development
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-tests.yml@4e380c0bb1774aa8b9dd53194f4a7f6575cc3d42 # v2.5.10
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-tests.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
     with:
       runs-on: ubuntu-26.04
       sessions: '["catalyst-dev"]'
       draft-sessions: '["catalyst-dev"]'
-      setup-mlir: true
-      llvm-version: 23.1.4
     permissions:
       contents: read
 
@@ -49,12 +67,10 @@ jobs:
       fail-fast: false
       matrix:
         runs-on: [ubuntu-26.04, macos-15, windows-2025]
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-qiskit-upstream-tests.yml@4e380c0bb1774aa8b9dd53194f4a7f6575cc3d42 # v2.5.10
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-qiskit-upstream-tests.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
     with:
       runs-on: ${{ matrix.runs-on }}
       setup-z3: true
-      setup-mlir: true
-      llvm-version: 23.1.4
     permissions:
       contents: read
 
@@ -62,7 +78,7 @@ jobs:
     name: Report Qiskit failure
     needs: qiskit-upstream-tests
     if: ${{ always() }}
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@4e380c0bb1774aa8b9dd53194f4a7f6575cc3d42 # v2.5.10
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
     with:
       tests-result: ${{ needs.qiskit-upstream-tests.result }}
       name: Qiskit
@@ -70,11 +86,23 @@ jobs:
     permissions:
       issues: write # Needed to create/update issues
 
+  report-cudaq-failure:
+    name: Report CUDA-Q failure
+    needs: cudaq-upstream-tests
+    if: ${{ always() }}
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
+    with:
+      tests-result: ${{ needs.cudaq-upstream-tests.result }}
+      name: CUDA-Q
+      upstream-repository: NVIDIA/cuda-quantum
+    permissions:
+      issues: write # Needed to create/update issues
+
   report-catalyst-failure:
     name: Report Catalyst failure
     needs: [catalyst-upstream-tests, catalyst-abi-check]
     if: ${{ always() }}
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@4e380c0bb1774aa8b9dd53194f4a7f6575cc3d42 # v2.5.10
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
     with:
       tests-result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || 'success' }}
       name: Catalyst

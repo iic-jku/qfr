@@ -10,11 +10,15 @@
 
 #pragma once
 
+#include "mqt/Dialect/MQT/Utils/DelayUnit.h" // IWYU pragma: export
+
+#include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
+#include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
 #include <cstdint>
@@ -22,6 +26,10 @@
 #include <variant>
 
 namespace mlir::mqt {
+
+/// Check the duration of a QC or QCO delay in @p unit.
+[[nodiscard]] LogicalResult
+verifyDelayDuration(Operation* op, Attribute duration, DelayUnit unit);
 
 /// Absolute tolerance used when comparing static operation parameters.
 inline constexpr double PARAMETER_COMPARISON_TOLERANCE = 1e-15;

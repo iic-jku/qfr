@@ -18,6 +18,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -26,8 +27,11 @@
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SaveAndRestore.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -152,6 +156,8 @@ private:
       return parseBarrier();
     case TokenKind::Reset:
       return parseReset();
+    case TokenKind::Delay:
+      return parseDelay();
     case TokenKind::Measure:
       return parseMeasure();
     case TokenKind::If:
@@ -315,7 +321,7 @@ private:
     if (slice != nullptr) {
       *slice = Slice{.start = range.lhs, .step = range.step, .stop = range.rhs};
     }
-    return sink.addExpression(range);
+    return sink.addExpression(std::move(range));
   }
 
   //===--- Version ------------------------------------------------------===//
@@ -873,6 +879,63 @@ private:
       return failure();
     }
     return sink.reset(loc, *operand);
+  }
+
+  [[nodiscard]] LogicalResult parseDelay() {
+    const auto loc = current().loc;
+    advance(); // delay
+    if (failed(expect(TokenKind::LBracket))) {
+      return failure();
+    }
+    const auto& amount = current();
+    const bool integer = amount.kind == TokenKind::IntegerLiteral;
+    auto unit = peek().identifier;
+    if (unit == "µs") {
+      unit = "us";
+    }
+    if ((!integer && amount.kind != TokenKind::FloatLiteral) ||
+        (unit != "dt" && unit != "ns" && unit != "us" && unit != "ms" &&
+         unit != "s") ||
+        (integer &&
+         amount.spelling.find_first_not_of("0123456789_") != StringRef::npos) ||
+        !std::all_of(amount.spelling.end(), peek().loc.getPointer(),
+                     [](char ch) { return ch == ' ' || ch == '\t'; })) {
+      return sink.error(amount.loc,
+                        "expected a literal delay duration with a time unit");
+    }
+    SyntaxDelay delay{.unit = unit};
+    if (unit == "dt") {
+      const auto ticks = amount.exactUnsignedValue();
+      if (!ticks) {
+        return sink.error(
+            amount.loc,
+            "delay in dt requires an unsigned 64-bit integer value");
+      }
+      delay.duration = *ticks;
+    } else if (amount.wideInteger) {
+      llvm::SmallString<32> digits;
+      llvm::copy_if(amount.spelling, std::back_inserter(digits),
+                    [](char ch) { return ch != '_'; });
+      double value = 0;
+      if (StringRef(digits).getAsDouble(value) || !std::isfinite(value)) {
+        return sink.error(amount.loc, "delay duration is too large");
+      }
+      delay.duration = value;
+    } else {
+      delay.duration =
+          integer ? static_cast<double>(amount.intValue) : amount.floatValue;
+    }
+    advance(); // amount
+    advance(); // unit
+    if (failed(expect(TokenKind::RBracket))) {
+      return failure();
+    }
+    auto operand = parseGateOperand();
+    if (failed(operand) || failed(expect(TokenKind::Semicolon))) {
+      return failure();
+    }
+    delay.operand = *operand;
+    return sink.delay(loc, delay);
   }
 
   //===--- Barrier ------------------------------------------------------===//
@@ -1614,7 +1677,7 @@ private:
       expr.location = loc;
       expr.kind = kind;
       expr.lhs = *operand;
-      return sink.addExpression(expr);
+      return sink.addExpression(std::move(expr));
     }
     return parsePower();
   }
@@ -1650,18 +1713,18 @@ private:
         return sink.error(current().loc, "bit strings require binary digits");
       }
       advance();
-      return sink.addExpression(expr);
+      return sink.addExpression(std::move(expr));
     case TokenKind::True:
     case TokenKind::False:
       expr.kind = Expr::Kind::Bool;
       expr.boolean = current().kind == TokenKind::True;
       advance();
-      return sink.addExpression(expr);
+      return sink.addExpression(std::move(expr));
     case TokenKind::FloatLiteral:
       expr.kind = Expr::Kind::Float;
       expr.floatingPoint = current().floatValue;
       advance();
-      return sink.addExpression(expr);
+      return sink.addExpression(std::move(expr));
     case TokenKind::IntegerLiteral:
       expr.kind = Expr::Kind::Int;
       expr.integer = current().intValue;
@@ -1677,7 +1740,7 @@ private:
             .rhs = integer,
         });
       }
-      return sink.addExpression(expr);
+      return sink.addExpression(std::move(expr));
     case TokenKind::Bool:
     case TokenKind::Bit:
     case TokenKind::Int:
@@ -1709,7 +1772,7 @@ private:
                                              : Expr::Kind::AngleCast;
       expr.lhs = size;
       expr.rhs = *operand;
-      return sink.addExpression(expr);
+      return sink.addExpression(std::move(expr));
     }
     case TokenKind::Identifier: {
       if (peek().kind == TokenKind::LParen) {
@@ -1732,7 +1795,7 @@ private:
         }
         expr.kind = expr.slice ? Expr::Kind::Slice : Expr::Kind::Index;
       }
-      return sink.addExpression(expr);
+      return sink.addExpression(std::move(expr));
     }
     // `pow` is also a gate modifier, so it has a dedicated token.
     case TokenKind::Pow:
@@ -1789,7 +1852,7 @@ private:
     if (failed(expect(TokenKind::RParen))) {
       return failure();
     }
-    return sink.addExpression(expr);
+    return sink.addExpression(std::move(expr));
   }
 
   [[nodiscard]] SyntaxExpressionId makeBinary(const Expr::Kind kind,
@@ -1801,7 +1864,7 @@ private:
     expr.kind = kind;
     expr.lhs = lhs;
     expr.rhs = rhs;
-    return sink.addExpression(expr);
+    return sink.addExpression(std::move(expr));
   }
 
   // Parser collaborators are mandatory and outlive this single parse.

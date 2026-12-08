@@ -27,7 +27,10 @@
 
 namespace mqt::runtime {
 
-/// Load logical results, falling back only on unavailable or empty retrieval.
+/// Load logical results with bit zero on the left.
+///
+/// Fall back only on unavailable or empty retrieval. Aggregate readout omits
+/// per-shot indices.
 [[nodiscard]] Readout readout(const qdmi::Job& job, size_t width, size_t shots,
                               size_t programIndex,
                               const std::optional<mlir::ResultLayout>& layout,
@@ -39,15 +42,14 @@ decodeSamples(const qdmi::Job& job, size_t width, size_t shots,
               size_t programIndex = 0,
               const std::optional<mlir::ResultLayout>& layout = std::nullopt);
 
-/// Index a validated outcome in the requested wire order, most significant
-/// first.
+/// Index an outcome from readout, with the first requested wire as the most
+/// significant bit of the returned index.
 [[nodiscard]] size_t basisIndex(llvm::StringRef bits,
                                 llvm::ArrayRef<size_t> wires);
 
 /// Accumulate probabilities in the requested wire order.
 [[nodiscard]] std::vector<double>
-marginalProbabilities(const Readout& result, llvm::ArrayRef<size_t> wires,
-                      size_t shots);
+marginalProbabilities(const Readout& result, llvm::ArrayRef<size_t> wires);
 
 /// Accumulate binary keys in the requested wire order, without a word-size
 /// limit.

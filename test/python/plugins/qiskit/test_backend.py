@@ -41,25 +41,14 @@ from mqt.core.plugins.qiskit import (
     CircuitValidationError,
     DDSIMBackend,
     QDMIBackend,
-    TranslationError,
     UnsupportedOperationError,
 )
-from mqt.core.qdmi import Job, ProgramFormat, open_device
-from mqt.core.qdmi.builtin_driver import open_device as open_default_device
+from mqt.core.qdmi import Job, ProgramFormat, open_ddsim_device, open_device
+from mqt.core.qdmi.builtin_driver import open_device as open_builtin_device
 from mqt.core.typing import QDMISessionParameters
 
 if TYPE_CHECKING:
     from mqt.core.qdmi import Device as QDMIDevice
-
-
-@pytest.fixture
-def ddsim_backend() -> QDMIBackend:
-    """Get a QDMIBackend for the DDSIM device.
-
-    Returns:
-        A QDMIBackend instance wrapping the DDSIM device.
-    """
-    return QDMIBackend.from_device_id("mqt.ddsim.default")
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -82,7 +71,7 @@ def test_backend_from_device_id_forwards_session_parameters(monkeypatch: pytest.
     def fake_open_device(device_id: str, **session_parameters: object) -> QDMIDevice:
         nonlocal observed
         observed = device_id, session_parameters
-        return open_device("mqt.ddsim.default")
+        return open_ddsim_device(1)
 
     monkeypatch.setattr("mqt.core.plugins.qiskit.backend.open_device", fake_open_device)
 
@@ -131,7 +120,7 @@ def test_backend_instantiation(ddsim_backend: QDMIBackend) -> None:
 @pytest.mark.parametrize("device_id", [None, "allocated.device"])
 def test_direct_backend_device_id(device_id: str | None) -> None:
     """Direct construction retains an optional stable ID without opening it again."""
-    backend = QDMIBackend(open_device("mqt.ddsim.default"), device_id=device_id)
+    backend = QDMIBackend(open_ddsim_device(1), device_id=device_id)
     assert backend.device_id == device_id
 
 
@@ -152,7 +141,7 @@ def test_backend_runs_variety_of_circuits(
         circuit.measure_all()
     if barrier:
         circuit.barrier()
-    job = ddsim_backend.run(circuit, shots=shots)
+    job = ddsim_backend.run(circuit, shots=shots, memory=True)
     result = job.result()
     assert result.success
     assert job.status() == JobStatus.DONE
@@ -163,6 +152,9 @@ def test_backend_runs_variety_of_circuits(
         counts = result.get_counts()
         assert sum(counts.values()) == shots
         assert all(len(bits) == width and not set(bits) - {"0", "1"} for bits in counts)
+    else:
+        assert result.get_counts() == {}
+        assert result.get_memory() == []
 
 
 @pytest.mark.parametrize("widths", [(2,), (2, 2, 2), (1, 2)])
@@ -471,7 +463,7 @@ def test_sc_target_preserves_placements_and_physical_calibration(unit: str) -> N
             {"name": "measure", "numParameters": 0, "numQubits": 1},
         ],
     }
-    target = CompilerTarget.from_device(open_default_device("mqt.sc.default", device_config=json.dumps(config)))
+    target = CompilerTarget.from_device(open_builtin_device("mqt.sc.default", device_config=json.dumps(config)))
     operations = {operation.name: operation for operation in target.operations}
     assert target.duration_unit is not None
     assert target.duration_unit.unit == unit
@@ -651,7 +643,7 @@ def test_qir_serializer_profile_controls_feedback(
         circuit.barrier(0)
     circuit.measure(0, 1)
     if fmt == ProgramFormat.QIR_BASE_STRING:
-        with pytest.raises(TranslationError, match=r"failed to legalize operation 'scf\.if'"):
+        with pytest.raises(UnsupportedOperationError, match=r"failed to legalize operation 'scf\.if'"):
             ddsim_backend.run(circuit, shots=8)
     else:
         assert ddsim_backend.run(circuit, shots=8).result().get_counts() == {"01": 8}
@@ -746,7 +738,8 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
             {"name": "move", "numParameters": 0, "numQubits": 2, "sites": [[1, 0], [2, 0]]},
         ],
     }
-    device = open_default_device("mqt.sc.default", device_config=json.dumps(config))
+    device = open_builtin_device("mqt.sc.default", device_config=json.dumps(config))
+    assert not device.supports_seed()
     environment = TargetEnvironment(
         CompilerTarget.from_device(device), PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON)
     )
@@ -781,7 +774,7 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
     assert sum(instruction["name"] == "move" for instruction in instructions) == 2
 
 
-@pytest.mark.parametrize("seed", [0, 2**31])
+@pytest.mark.parametrize("seed", [-1, 1.0, 2**32])
 def test_invalid_sampling_seeds(seed: object) -> None:
     """Reject seeds outside the device integer range."""
     with pytest.raises(ValueError, match="seed"):
@@ -795,10 +788,12 @@ def test_seeded_retries_keep_circuit_streams(monkeypatch: pytest.MonkeyPatch, ma
     circuit.h(range(3))
     circuit.measure(range(3), range(3))
     backend = DDSIMBackend(num_qubits=3)
-    reference = backend.run([circuit] * 3, shots=64, memory=True, seed_simulator=17).result()
+    reference = backend.run([circuit] * 3, shots=64, memory=True, seed_simulator=2**32 - 1).result()
     expected = [reference.get_memory(index) for index in range(3)]
     assert len({tuple(memory) for memory in expected}) == 3
-    job = backend.run([circuit] * 3, shots=64, memory=True, seed_simulator=17, max_retries=max_retries)
+    job = backend.run(
+        [circuit] * 3, shots=64, memory=True, seed_simulator=np.uint32(2**32 - 1), max_retries=max_retries
+    )
     failed = job.entries[0].attempts[0].handle
     assert failed is not None
     assert failed.wait()
@@ -823,14 +818,20 @@ def test_seeded_retries_keep_circuit_streams(monkeypatch: pytest.MonkeyPatch, ma
     assert [result.get_memory(index) for index in range(3)] == expected
 
 
-def test_seed_range_covers_every_circuit() -> None:
-    """Reject a run whose last circuit needs a seed above the device integer range."""
-    backend = DDSIMBackend(num_qubits=1)
+def test_explicit_none_clears_backend_seed() -> None:
+    """Omitting the run option inherits the backend seed, including zero."""
+    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="1")
+    assert "seed_simulator" in backend.options
+    backend.set_options(seed_simulator=0)
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
-    with pytest.raises(ValueError, match="seed_simulator"):
-        backend.run([circuit, circuit], seed_simulator=2**31 - 1)
-    assert backend.run(circuit, shots=1, seed_simulator=2**31 - 1).result().get_counts() == {"0": 1}
+    inherited = backend.run(circuit, shots=1).entries[0].attempts[0].handle
+    cleared = backend.run(circuit, shots=1, seed_simulator=None).entries[0].attempts[0].handle
+    assert inherited is not None
+    assert inherited.seed == 0
+    assert cleared is not None
+    with pytest.raises(RuntimeError, match="Querying simulator seed"):
+        _ = cleared.seed
 
 
 def test_serial_seed_reproducibility_and_statistics() -> None:

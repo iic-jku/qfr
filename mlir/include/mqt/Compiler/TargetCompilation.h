@@ -13,30 +13,20 @@
 #include "mqt/Compiler/CompilationOptions.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 
-#include "mlir/IR/BuiltinOps.h"
-
-#include "llvm/Support/Error.h"
+#include <memory>
 
 namespace mlir {
 
 class OpPassManager;
-
-/// Select the routing environment used by target compilation.
-///
-/// Restricts placement to usable sites and includes virtual resonator
-/// couplings. Programs with no qubits retain the supplied environment.
-[[nodiscard]] llvm::Expected<TargetEnvironment>
-createTargetCompilationEnvironment(ModuleOp moduleOp,
-                                   const TargetEnvironment& environment);
+class Pass;
 
 /// Register target compilation passes for textual pipelines.
 ///
+/// `mqt-compile-for-target` compiles for the attached environment in one pass.
 /// Preparation uses the attached target environment, records source wire order,
 /// and performs structural cleanup. Finalization synthesizes and verifies
-/// native operations, then restores the execution environment saved by
-/// preparation. Explicitly attaching another environment abandons that
-/// restoration. Resonator CZ lowering uses the attached execution environment
-/// after conversion to QC.
+/// native operations, then drops the optional routing target. Resonator CZ
+/// lowering uses the physical target after conversion to QC.
 void registerTargetCompilationPasses();
 
 /// Populate the canonical compiler-target pipeline.
@@ -76,5 +66,15 @@ void populateTargetCompilationPipeline(OpPassManager& pm,
 void populateTargetSynthesisPipeline(OpPassManager& pm,
                                      const TargetEnvironment& environment,
                                      const MappingOptions& mapping = {});
+
+/// Create the `mqt-compile-for-target` pass with the given mapping controls.
+///
+/// The pass compiles a QCO module for its attached `mqt.target_env`. Device
+/// targets restrict placement to usable sites, including virtual resonator
+/// couplings, and run populateTargetCompilationPipeline(). Other targets run
+/// populateTargetSynthesisPipeline(). Afterwards, the attached environment is
+/// restored as the execution target. Run the pass with layout preservation.
+[[nodiscard]] std::unique_ptr<Pass>
+createCompileForTargetPass(const MappingOptions& mapping = {});
 
 } // namespace mlir

@@ -8,7 +8,6 @@
       "description": "Default configuration. Uses the Ninja generator",
       "generator": "Ninja",
       "cacheVariables": {
-        "MLIR_DIR": "$env{MLIR_DIR}",
         "CMAKE_UNITY_BUILD": "ON"
       }
     },
@@ -17,8 +16,7 @@
       "inherits": "base",
       "displayName": "Debug config",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "LLVM_ENABLE_ASSERTIONS": "ON"
+        "CMAKE_BUILD_TYPE": "Debug"
       }
     },
     {
@@ -27,6 +25,20 @@
       "displayName": "Release config",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "windows-clang",
+      "inherits": "release",
+      "displayName": "Windows Release with Clang",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "environment": {
+        "CC": "$penv{VSINSTALLDIR}/VC/Tools/Llvm/$penv{VSCMD_ARG_TGT_ARCH}/bin/clang-cl.exe",
+        "CXX": "$env{CC}"
       }
     },
     {
@@ -61,6 +73,10 @@
       "configurePreset": "release"
     },
     {
+      "name": "windows-clang",
+      "configurePreset": "windows-clang"
+    },
+    {
       "name": "coverage",
       "configurePreset": "coverage"
     },
@@ -85,6 +101,11 @@
       "name": "release",
       "inherits": "base",
       "configurePreset": "release"
+    },
+    {
+      "name": "windows-clang",
+      "inherits": "base",
+      "configurePreset": "windows-clang"
     },
     {
       "name": "coverage",

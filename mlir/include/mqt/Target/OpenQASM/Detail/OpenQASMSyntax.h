@@ -255,6 +255,12 @@ struct SyntaxReset {
   Operand operand;
 };
 
+struct SyntaxDelay {
+  Operand operand;
+  std::variant<uint64_t, double> duration;
+  StringRef unit;
+};
+
 struct SyntaxBarrier {
   std::vector<Operand> operands;
 };
@@ -316,9 +322,9 @@ using SyntaxStatementData =
     std::variant<SyntaxStandardLibraryInclude, SyntaxScalarDeclaration,
                  SyntaxArrayDeclaration, SyntaxAssignment,
                  SyntaxQubitDeclaration, SyntaxBitDeclaration,
-                 SyntaxMeasurement, SyntaxReset, SyntaxBarrier, SyntaxGateCall,
-                 SyntaxGateDefinition, SyntaxIf, SyntaxFor, SyntaxWhile,
-                 SyntaxSwitch, SyntaxBreak, SyntaxContinue>;
+                 SyntaxMeasurement, SyntaxReset, SyntaxDelay, SyntaxBarrier,
+                 SyntaxGateCall, SyntaxGateDefinition, SyntaxIf, SyntaxFor,
+                 SyntaxWhile, SyntaxSwitch, SyntaxBreak, SyntaxContinue>;
 
 struct SyntaxStatement {
   SMLoc location;
@@ -356,8 +362,7 @@ struct SyntaxDiagnostic {
 
 class SyntaxBuilder {
 public:
-  [[nodiscard]] SyntaxExpressionId
-  addExpression(const SyntaxExpression& expression);
+  [[nodiscard]] SyntaxExpressionId addExpression(SyntaxExpression expression);
   [[nodiscard]] LogicalResult error(SMLoc location, const Twine& message);
   [[nodiscard]] LogicalResult version(SMLoc location, Version value);
   [[nodiscard]] LogicalResult include(SMLoc location, StringRef filename);
@@ -383,6 +388,7 @@ public:
   [[nodiscard]] LogicalResult
   measure(SMLoc location, const BitReference* target, const Operand& source);
   [[nodiscard]] LogicalResult reset(SMLoc location, const Operand& operand);
+  [[nodiscard]] LogicalResult delay(SMLoc location, SyntaxDelay delay);
   [[nodiscard]] LogicalResult barrier(SMLoc location,
                                       ArrayRef<Operand> operands);
   [[nodiscard]] LogicalResult gateCall(const GateCall& call);
@@ -416,6 +422,8 @@ public:
     return program.version && program.version->major == 2;
   }
 
+  /// Size the arenas for `source` so parsing does not regrow them.
+  void reserveFor(StringRef source);
   [[nodiscard]] SyntaxProgram takeProgram() { return std::move(program); }
   [[nodiscard]] const std::vector<SyntaxDiagnostic>& getDiagnostics() const {
     return diagnostics;

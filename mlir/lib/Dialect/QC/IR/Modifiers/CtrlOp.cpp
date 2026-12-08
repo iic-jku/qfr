@@ -134,20 +134,6 @@ struct ReduceCtrl final : OpRewritePattern<CtrlOp> {
   }
 };
 
-/// Erase control modifiers without unitary operations in the body.
-struct EraseEmptyCtrl final : OpRewritePattern<CtrlOp> {
-  using OpRewritePattern::OpRewritePattern;
-  LogicalResult matchAndRewrite(CtrlOp op,
-                                PatternRewriter& rewriter) const override {
-    if (!op.getBody()->getOps<UnitaryOpInterface>().empty()) {
-      return failure();
-    }
-
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
 /// Drop the target qubits that the body does not use.
 struct DropUnusedTargets final : OpRewritePattern<CtrlOp> {
   using OpRewritePattern::OpRewritePattern;
@@ -229,5 +215,6 @@ void CtrlOp::getLoweringPatterns(RewritePatternSet& results,
 
 void CtrlOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                          MLIRContext* context) {
-  results.add<EraseEmptyCtrl, DropUnusedTargets>(context);
+  results.add(mqt::eraseEmptyModifier<UnitaryOpInterface, CtrlOp>);
+  results.add<DropUnusedTargets>(context);
 }

@@ -334,7 +334,7 @@ TEST(ParameterBinding, BindingRejectsReferencedEntryPoint) {
       func.func @main(%a: f64 {mqt.input_name = "a"}) attributes {mqt.entry_point} {
         return
       }
-      func.func @caller(%a: f64) {
+      func.func private @caller(%a: f64) {
         func.call @main(%a) : (f64) -> ()
         return
       }

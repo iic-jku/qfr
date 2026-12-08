@@ -68,11 +68,12 @@ Contributions that do not comply with these guidelines or violate our
   [gitmoji](https://gitmoji.dev) for additional context.
 - Focus on a single feature or bug at a time and only touch relevant files.
   Split multiple features into separate contributions.
-- Add tests for new features to ensure they work as intended.
+- Cover new features and fixes with behavior tests. Extend existing coverage
+  where possible; follow the
+  [testing priorities](development.md#testing-priorities).
 - Document new features. Describe user-facing changes and required migrations in
   the PR description. For details, see
   {ref}`maintaining-changelog-upgrade-guide`.
-- Add tests for bug fixes to demonstrate the fix.
 - Document your code thoroughly and ensure it is readable.
 - Keep your code clean by removing debug statements, leftover comments, and
   unrelated code.
@@ -111,7 +112,8 @@ picks up the same file.
   GitHub.
 - Use a clear title, reference related issues by number, and describe the
   changes. Follow the PR template; only omit the issue reference if not
-  applicable.
+  applicable. See the
+  [PR description policy](development.md#pull-request-descriptions).
 - Draft PRs may use a reduced test matrix, while all other CI checks still run.
   Converting a draft to a regular PR triggers the full test matrix.
 - After the full test matrix passes, request a review from a maintainer. If
@@ -191,18 +193,16 @@ instructions on how to set up your development environment.
 
 Building the project requires a C++20-capable
 [C++ compiler](https://en.wikipedia.org/wiki/List_of_compilers#C++_compilers)
-and [CMake](https://cmake.org/) 3.28 or newer. As of September 2026, our CI
+and [CMake](https://cmake.org/) 3.29 or newer. As of November 2026, our CI
 pipeline on GitHub continuously tests the library across the following matrix of
 systems and compilers:
 
-- {code}`ubuntu-26.04`: {code}`Release` and {code}`Debug` builds using
-  {code}`gcc`
+- {code}`ubuntu-26.04`: {code}`Debug` build with coverage using {code}`gcc`
 - {code}`ubuntu-26.04-arm`: {code}`Release` build using {code}`gcc`
 - {code}`macos-26`: {code}`Release` and {code}`Debug` builds using
   {code}`AppleClang`
-- {code}`windows-2025`: {code}`Release` and {code}`Debug` builds using
-  {code}`msvc`
-- {code}`windows-11-arm`: {code}`Release` build using {code}`msvc`
+- {code}`windows-2025` and {code}`windows-11-arm`: {code}`Release` builds using
+  {code}`clang-cl`
 
 To access the latest build logs, visit the
 [GitHub Actions page](https://github.com/munich-quantum-toolkit/core/actions/workflows/ci.yml).
@@ -295,6 +295,13 @@ the project as described above:
 
 ```console
 ctest --preset release
+```
+
+CTest runs most GoogleTest cases in groups. To rerun a single case, use the
+executable from the failed group with `--gtest_filter`.
+
+```console
+build/release/test/dd/mqt-core-dd-test --gtest_filter=DDPackageTest.GroverRetainsCompactAccurateState
 ```
 
 :::{tip}
@@ -420,8 +427,6 @@ to a specific Python installation.
 
 The Python package itself lives in the {code}`python/mqt/core` directory.
 
-The package lives in the {code}`src/mqt/core` directory.
-
 We recommend using [{code}`nox`][nox] for development. {code}`nox` is a Python
 automation tool that allows you to define tasks in a {code}`noxfile.py` file and
 then run them with a single command. If you have not installed it yet, see our
@@ -445,7 +450,7 @@ corresponding test files can be found in the {code}`test/python` directory. A
 {code}`nox` session is provided to conveniently run the Python tests.
 
 ```console
-nox -s tests
+uvx nox -s tests
 ```
 
 This command automatically builds the project and runs the tests on all
@@ -458,7 +463,7 @@ If you only want to run the tests on a specific Python version, you can pass the
 desired Python version to the {code}`nox` command.
 
 ```console
-nox -s tests-3.14
+uvx nox -s tests-3.15
 ```
 
 :::{note}
@@ -469,7 +474,7 @@ dependencies installed in your virtual environment (e.g., by running
 {code}`uv sync`).
 
 ```console
-pytest
+uv run pytest
 ```
 
 :::
@@ -481,7 +486,7 @@ still be built and the tests pass with the minimum required versions of the
 dependencies.
 
 ```console
-nox -s minimums
+uvx nox -s minimums
 ```
 
 ## Python Code Formatting and Linting
@@ -506,7 +511,7 @@ repository. The hooks will be executed whenever you commit changes.
 You can also run the {code}`nox` session {code}`lint` to run the hooks manually.
 
 ```console
-nox -s lint
+uvx nox -s lint
 ```
 
 :::{note}
@@ -536,7 +541,7 @@ Do not edit them directly. Instead, you can use the {code}`nox` session
 {code}`stubs` to regenerate them automatically.
 
 ```console
-nox -s stubs
+uvx nox -s stubs
 ```
 
 The Python API documentation is integrated into the overall documentation that
@@ -548,36 +553,33 @@ extension for Sphinx.
 
 ## Working on the Documentation
 
-The documentation is written in
-[MyST](https://myst-parser.readthedocs.io/en/latest/index.html) (a flavor of
-Markdown) and built using [Sphinx](https://www.sphinx-doc.org/en/master/). The
-documentation source files can be found in the {code}`docs/` directory.
+You'll find the documentation source files in the {code}`docs/` directory. We
+write them in [MyST](https://myst-parser.readthedocs.io/en/latest/index.html), a
+flavor of Markdown, and use [Sphinx](https://www.sphinx-doc.org/en/master/) to
+build the documentation.
 
-Tutorials use [MyST-NB](https://myst-nb.readthedocs.io/) Markdown notebooks.
-Only `{code-cell}` blocks in notebook pages execute; ordinary code fences are
-illustrative. Keep required setup visible, show useful output, and assert the
-behavior that each example demonstrates. Use local simulation for executable
-examples; leave credentials and remote-device deployment as configuration
-recipes.
+Our tutorials use [MyST-NB](https://myst-nb.readthedocs.io/) Markdown notebooks,
+so code in `{code-cell}` blocks runs during the build, while ordinary code
+fences only display code. When writing an example, include the setup readers
+need, show useful output, and assert the behavior it demonstrates. Use local
+simulation for executable examples, and explain credentials and remote-device
+deployment in configuration instructions.
 
-Use the documentation session to install Python dependencies, build the package
-and generated references, and render the examples:
+Before building the documentation, install the project's native build
+requirements. C++ API generation needs Doxygen; DD visualizations also need the
+Graphviz `dot` executable. Install LLVM/MLIR as described in
+{ref}`setting-up-mlir`. The documentation session installs the Python
+dependencies, builds the package and API references, and renders the examples:
 
 ```console
 uvx nox --non-interactive -s docs
 ```
 
-Install the project's native build requirements first. C++ API generation needs
-Doxygen; DD visualizations also need the Graphviz `dot` executable. The session
-manages Python packages, not these system tools.
-
-LLVM/MLIR must also be installed as described in {ref}`setting-up-mlir`.
-
 See {doc}`development` for MQT Core's documentation validation and local-device
 execution contract.
 
-Omit `--non-interactive` to serve the documentation while editing. To check
-external links, run:
+While editing, you can omit `--non-interactive` to serve the documentation
+locally and preview your changes. You can also check external links with:
 
 ```console
 uvx nox --non-interactive -s docs -- -b linkcheck
@@ -598,8 +600,8 @@ finding the cause of certain failures:
 
 - If any of the {code}`codecov/\*` checks fail, this means that your changes are
   not appropriately covered by tests or that the overall project coverage
-  decreased too much. Ensure that you include tests for all your changes in the
-  PR.
+  decreased too much. Inspect the affected behavior and extend coverage where
+  needed, following the [testing priorities](development.md#testing-priorities).
 
 - If {code}`cpp-linter` comments on your PR with a list of warnings, these have
   been raised by {code}`clang-tidy` when checking the C++ part of your changes
@@ -613,8 +615,9 @@ finding the cause of certain failures:
   [pre-commit.ci](https://pre-commit.ci) bot. The individual log messages
   frequently provide helpful suggestions on how to fix the warnings.
 
-- If the {code}`docs/readthedocs.org:\*` check fails, the documentation could
-  not be built properly. Inspect the corresponding log file for any errors.
+- If the docs job in **CI** fails, inspect its build log. The **🚦 Check**
+  includes documentation validation. For upload errors, inspect the
+  **Publish documentation** workflow run.
 
 (maintaining-changelog-upgrade-guide)=
 
@@ -629,8 +632,13 @@ These documents are maintained during
 {ref}`release preparation <releasing-new-version>`. You do not need to update
 them manually in feature or fix PRs. Include user-facing effects, limitations,
 and migration instructions in your PR description so maintainers can collect
-that information during release preparation. Apply the relevant labels for
-Release Drafter.
+that information during release preparation. For noteworthy changes, use the PR
+template's "Proposed changelog entry" section to propose text starting with an
+appropriate gitmoji and using imperative mood, or write
+`Associate with <PR link>` to include the change in that PR's existing entry.
+Remove the section when no changelog entry is needed. See the
+[release documentation policy](development.md#release-documentation) for
+details, and apply the relevant labels for Release Drafter.
 
 (releasing-new-version)=
 
@@ -669,8 +677,8 @@ The changelog format is based on a mixture of [Keep a Changelog] and
 During release preparation, follow these guidelines:
 
 - Cover the user-facing changes included in the release.
-- Write entries in the imperative mood (e.g., "Add support for X" or "Fix bug in
-  Y").
+- Start each entry with an appropriate gitmoji and use the imperative mood
+  (e.g., "✨ Add support for X" or "🐛 Fix bug in Y").
 - A single PR may result in multiple changelog entries.
 - Group related changes so users can find the workflows and subsystems they use.
 - Each entry links to the PR and all contributing authors. The links are defined

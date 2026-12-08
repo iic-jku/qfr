@@ -62,6 +62,8 @@ using DeviceConfigurationSource =
 /// This struct holds optional parameters that can be set on a device
 /// session before initialization. All parameters are optional.
 struct DeviceSessionConfig {
+  /// Per-request transport timeout in milliseconds.
+  std::optional<uint64_t> requestTimeoutMs;
   /// Base URL for API endpoint
   std::optional<std::string> baseUrl;
   /// Authentication token
@@ -74,6 +76,8 @@ struct DeviceSessionConfig {
   std::optional<std::string> username;
   /// Password for authentication
   std::optional<std::string> password;
+  /// Provider project for this device session.
+  std::optional<std::string> projectId;
   /// Typed runtime device-description source.
   std::optional<DeviceConfigurationSource> deviceConfiguration;
   /// Custom configuration parameter 1
@@ -507,7 +511,7 @@ public:
   /// @see QDMI_session_alloc
   int sessionAlloc(QDMI_Session* session);
 
-  /// Allocates a strict one-device session for the private Core extension.
+  /// Allocates a strict one-device session for the private MQT Core extension.
   int sessionAllocForDevice(std::string_view id,
                             const DeviceSessionConfig& config,
                             QDMI_Session* session);

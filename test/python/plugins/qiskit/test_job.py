@@ -352,7 +352,7 @@ def test_preparation_interruption_clears_last_job(
 
 @pytest.mark.parametrize(
     "options",
-    [{"shots": 1.5}, {"shots": True}, {"memory": 1}, {"max_retries": True}, {"seed_simulator": 1}, {"unknown": None}],
+    [{"shots": 1.5}, {"shots": True}, {"memory": 1}, {"max_retries": True}, {"unknown": None}, {"seed_simulator": 0}],
 )
 def test_invalid_options(recording_backend: RecordingBackend, options: dict[str, object]) -> None:
     """Reject ineffective or lossy options before submission."""
@@ -365,6 +365,9 @@ def test_invalid_options(recording_backend: RecordingBackend, options: dict[str,
 def test_backend_option_defaults_and_cancel(recording_backend: RecordingBackend) -> None:
     """Honor native backend options and attempt every explicit cancellation."""
     backend, jobs, _ = recording_backend
+    assert "seed_simulator" not in backend.options
+    with pytest.raises(AttributeError, match="seed_simulator"):
+        backend.set_options(seed_simulator=0)
     backend.set_options(shots=7, memory=True)
     result = backend.run(QuantumCircuit(1, 1), seed_simulator=None).result()
     assert len(result.get_memory()) == 7
@@ -376,7 +379,7 @@ def test_backend_option_defaults_and_cancel(recording_backend: RecordingBackend)
 
 @pytest.mark.parametrize("primitive", ["sampler", "estimator"])
 def test_primitive_seed_is_not_silently_ignored(recording_backend: RecordingBackend, primitive: str) -> None:
-    """Native seed options reach the generic backend, which has no portable seed mapping."""
+    """Reject an unsupported primitive seed before submission."""
     backend, jobs, _ = recording_backend
     qc = QuantumCircuit(1, 1)
     qc.measure(0, 0)
@@ -588,6 +591,37 @@ def test_native_program_group_preserves_circuit_results(
     shared.check.assert_called_once()
 
 
+@pytest.mark.parametrize(("aggregate", "expected"), [(Job.Status.FAILED, "ERROR"), (Job.Status.CANCELED, "CANCELLED")])
+def test_unreported_programs_require_explicit_replacement(
+    recording_backend: RecordingBackend, monkeypatch: pytest.MonkeyPatch, aggregate: Job.Status, expected: str
+) -> None:
+    """A terminal shared job gives no individual outcome when indexed status is unavailable."""
+    backend, singles, _ = recording_backend
+    shared = MagicMock()
+    shared.check.return_value = aggregate
+    shared.get_program_status.return_value = None
+    submit = MagicMock(return_value=shared)
+    monkeypatch.setattr(backend.device, "try_submit_job", submit)
+    job = backend.run([QuantumCircuit(1), QuantumCircuit(1, 1)], shots=2, max_retries=1)
+
+    with pytest.raises(ValueError, match="allow_unknown"):
+        job.resubmit([0])
+    assert job.status().name == expected
+    with pytest.raises(JobExecutionError, match="2 batch entries have no result"):
+        job.result()
+    assert all(e.attempts[-1].status is None and e.result is None for e in job.entries)
+    shared.get_counts.assert_not_called()
+    shared.get_shots.assert_not_called()
+    submit.assert_called_once()
+    assert not singles
+
+    job.resubmit([1], allow_unknown=True)
+    unknown, replaced = job.collect()
+    assert unknown.result is None
+    assert replaced.result is not None
+    assert len(singles) == 1
+
+
 @pytest.mark.parametrize("sequence", [False, True])
 def test_compile_retains_source_header(recording_backend: RecordingBackend, *, sequence: bool) -> None:
     """Compiled artifacts keep source metadata even when source objects change."""
@@ -638,7 +672,7 @@ def test_generic_compiled_header(recording_backend: RecordingBackend, width: int
 
 def test_compiled_alternative_format_runs_on_ddsim(monkeypatch: pytest.MonkeyPatch) -> None:
     """Foreign artifacts use supported transports without calibrated snapshots."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default")
+    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="1")
     circuit = QuantumCircuit(1, 1)
     circuit.x(0)
     circuit.measure(0, 0)
@@ -674,8 +708,8 @@ def test_compiled_unsupported_format_preflight(
     assert not jobs
 
 
-def test_compiled_batch_rejects_non_circuit_inputs(recording_backend: RecordingBackend) -> None:
-    """Invalid later entries and artifact bindings cannot partially dispatch a batch."""
+def test_mixed_batch_parameter_bindings(recording_backend: RecordingBackend) -> None:
+    """Validate all entries before dispatching a mixed batch."""
     backend, jobs, _ = recording_backend
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
@@ -683,9 +717,14 @@ def test_compiled_batch_rejects_non_circuit_inputs(recording_backend: RecordingB
     assert isinstance(program, CompiledProgram)
     with pytest.raises(CircuitValidationError, match="Parameter bindings do not apply"):
         backend.run([circuit, program], parameter_values=[{}, {}])
+    with pytest.raises(CircuitValidationError, match="Failed to bind parameters for circuit 0"):
+        backend.run([circuit, program], parameter_values=[None, None])
     with pytest.raises(CircuitValidationError, match="QuantumCircuit or CompiledProgram"):
         backend.run([program, "invalid"])  # ty: ignore[invalid-argument-type] Exercise invalid user input.
     assert not jobs
+
+    result = backend.run([circuit, program], parameter_values=[{}, None], shots=4).result()
+    assert result.get_counts() == [{"0": 4}, {"0": 4}]
 
 
 def test_job_requires_bit_results(recording_backend: RecordingBackend) -> None:

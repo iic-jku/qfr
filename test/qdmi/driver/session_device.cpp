@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -246,6 +247,17 @@ extern "C" int TEST_SESSION_QDMI_device_session_set_parameter(
   if (session->initialized) {
     return QDMI_ERROR_BADSTATE;
   }
+  if (param == QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT) {
+    if (value != nullptr) {
+      uint64_t timeout = 0;
+      if (size != sizeof(timeout)) {
+        return QDMI_ERROR_INVALIDARGUMENT;
+      }
+      std::memcpy(&timeout, value, size);
+      session->parameters[param] = std::to_string(timeout);
+    }
+    return QDMI_SUCCESS;
+  }
   if (param == QDMI_DEVICE_SESSION_PARAMETER_TOKEN) {
     if (failureMode() == "token-unsupported") {
       return QDMI_ERROR_NOTSUPPORTED;
@@ -387,8 +399,13 @@ extern "C" int TEST_SESSION_QDMI_device_session_query_device_property(
       ";token=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_TOKEN) +
       ";custom1=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1) +
       ";custom2=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM2) +
+      ";project=" +
+      parameter(session, QDMI_DEVICE_SESSION_PARAMETER_PROJECTID) +
       ";active=" + std::to_string(activeSessions().load());
-  return queryString(name, size, value, sizeRet);
+  const auto timeout =
+      parameter(session, QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT);
+  return queryString(timeout.empty() ? name : name + ";timeout=" + timeout,
+                     size, value, sizeRet);
 }
 
 extern "C" int TEST_SESSION_QDMI_device_session_query_site_property(
@@ -637,16 +654,14 @@ extern "C" int TEST_SESSION_QDMI_device_job_get_results(
                        sizeRet);
   }
   if (job->programs.size() == 1 && result == QDMI_JOB_RESULT_HIST_KEYS) {
-    return queryString(
-        parameter(job->session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM3), size,
-        value, sizeRet);
+    return queryBytes(job->customParameters.front(), size, value, sizeRet);
   }
   if (job->programs.size() == 1 && result == QDMI_JOB_RESULT_HIST_VALUES) {
     return queryValue(size_t{5}, size, value, sizeRet);
   }
   if (result == QDMI_JOB_RESULT_HIST_KEYS) {
-    return queryString(programIndex == 0U ? "10,01,10" : "11,00,11", size,
-                       value, sizeRet);
+    return queryString(programIndex == 0U ? "10,01,10" : "11,11,", size, value,
+                       sizeRet);
   }
   if (result == QDMI_JOB_RESULT_HIST_VALUES) {
     constexpr std::array<size_t, 3> VALUES{0U, 1U, 1U};

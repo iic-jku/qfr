@@ -31,12 +31,14 @@ inline void applyOverride(std::optional<T>& value,
 mergeSessionConfig(DeviceSessionConfig merged,
                    const DeviceSessionConfig& overrides)
     -> DeviceSessionConfig {
+  applyOverride(merged.requestTimeoutMs, overrides.requestTimeoutMs);
   applyOverride(merged.baseUrl, overrides.baseUrl);
   applyOverride(merged.token, overrides.token);
   applyOverride(merged.authFile, overrides.authFile);
   applyOverride(merged.authUrl, overrides.authUrl);
   applyOverride(merged.username, overrides.username);
   applyOverride(merged.password, overrides.password);
+  applyOverride(merged.projectId, overrides.projectId);
   applyOverride(merged.deviceConfiguration, overrides.deviceConfiguration);
   applyOverride(merged.custom1, overrides.custom1);
   applyOverride(merged.custom2, overrides.custom2);

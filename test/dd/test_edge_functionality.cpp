@@ -104,7 +104,7 @@ TEST(VectorFunctionality, InvalidPaths) {
   auto dd = value(Package::create(2));
   const auto zero = value(makeZeroState(2, *dd));
   EXPECT_EQ(errorCode([&] { return zero.getValueByPath(1, "0"); }),
-            std::errc::result_out_of_range);
+            std::errc::invalid_argument);
   EXPECT_EQ(errorCode([&] { return zero.getValueByPath(2, "2"); }),
             std::errc::result_out_of_range);
   for (const auto* path : {"20", "91", "/0", "x0"}) {
@@ -125,22 +125,22 @@ TEST(MatrixFunctionality, WideIndices) {
     EXPECT_EQ(errorCode([&] {
                 return twoQubit.getValueByPath(width, std::string(width, '0'));
               }),
-              std::errc::result_out_of_range);
+              std::errc::invalid_argument);
     EXPECT_EQ(
         errorCode([&] { return dd::getValueByIndex(twoQubit, width, 0, 0); }),
-        std::errc::result_out_of_range);
+        std::errc::invalid_argument);
     EXPECT_EQ(errorCode([&] { return dd::getMatrix(twoQubit, width); }),
-              std::errc::result_out_of_range);
+              std::errc::invalid_argument);
     EXPECT_EQ(errorCode([&] { return dd::getSparseMatrix(twoQubit, width); }),
-              std::errc::result_out_of_range);
+              std::errc::invalid_argument);
     EXPECT_EQ(errorCode([&] { return dd::printMatrix(twoQubit, width); }),
-              std::errc::result_out_of_range);
+              std::errc::invalid_argument);
     EXPECT_EQ(errorCode([&] {
                 return dd::traverseMatrix(
                     twoQubit, 1., 0, 0,
                     [](size_t, size_t, const std::complex<fp>&) {}, width);
               }),
-              std::errc::result_out_of_range);
+              std::errc::invalid_argument);
   }
   EXPECT_EQ(value(dd::getValueByIndex(gate, digits + 1U, 0, 1)),
             std::complex<fp>(0, -1));

@@ -28,6 +28,7 @@ from qiskit.circuit import (
 )
 from qiskit.circuit.library import CU3Gate, CUGate
 from qiskit.quantum_info import Operator, SparsePauliOp
+from typing_extensions import override
 
 from mqt.core.mlir import CompiledProgram, serialize_program
 from mqt.core.plugins.qiskit import (
@@ -56,6 +57,11 @@ class MockQDMIDevice:
     This class implements the QDMI device interface for testing purposes,
     providing configurable device properties and mock job execution.
     """
+
+    @staticmethod
+    def supports_seed() -> bool:
+        """Return whether the mock device supports a simulator seed."""
+        return False
 
     @staticmethod
     def query_custom_property(*_args: object) -> None:
@@ -148,13 +154,13 @@ class MockQDMIDevice:
 
         def duration(self, sites: list[MockQDMIDevice.MockSite] | None = None) -> float | None:
             """Return custom duration if defined for the provided sites."""
-            if self._duration and sites:
+            if self._duration and bool(sites):
                 return self._duration(sites)
             return None
 
         def fidelity(self, sites: list[MockQDMIDevice.MockSite] | None = None) -> float | None:
             """Return custom fidelity if defined for the provided sites."""
-            if self._fidelity and sites:
+            if self._fidelity and bool(sites):
                 return self._fidelity(sites)
             return None
 
@@ -267,7 +273,9 @@ class MockQDMIDevice:
         self._sites = [self.MockSite(i) for i in range(num_qubits)]
 
         if operations is None:
-            operations = ["h", *(["cz"] if num_qubits >= 2 else []), "ry", "rz", "measure"]
+            operations = ["h", "ry", "rz", "measure"]
+            if num_qubits >= 2:
+                operations.insert(1, "cz")
         self._operations = [self.MockOperation(op) for op in operations]
 
         if coupling_map is not None:
@@ -397,7 +405,7 @@ def test_backend_serialization_without_supported_formats() -> None:
     ],
 )
 def test_backend_qasm_serialization(formats: list[ProgramFormat], expected: ProgramFormat) -> None:
-    """Core preserves operations in each advertised OpenQASM format."""
+    """MQT Core preserves operations in each advertised OpenQASM format."""
     circuit = QuantumCircuit(2)
     circuit.h(0)
     circuit.cx(0, 1)
@@ -468,7 +476,7 @@ def test_controlled_u_signatures_are_distinct(
     other = CUGate(0.1, 0.2, 0.3, 0.7) if gate.name == "cu3" else CU3Gate(0.1, 0.2, 0.3)
     circuit.clear()
     circuit.append(other, [0, 1])
-    with pytest.raises(UnsupportedOperationError, match="not advertised"):
+    with pytest.raises(UnsupportedOperationError, match=r"backend\.compile"):
         backend.run(circuit, shots=1)
 
 
@@ -490,43 +498,33 @@ def test_native_serialization_rejects_invalid_native_placements_before_submittin
     invalid.cx(1, 0)
     invalid.measure_all()
 
-    with pytest.raises(UnsupportedOperationError, match=r"native device qubits \(1, 0\)"):
+    with pytest.raises(UnsupportedOperationError, match=r"backend\.compile"):
         backend.run([valid, invalid], shots=2)
     assert not submissions
     backend.run(valid, shots=2)
     assert len(submissions) == 1
 
 
-@pytest.mark.parametrize("program_format", [ProgramFormat.QASM2, ProgramFormat.QASM3, ProgramFormat.QPY])
-def test_native_serialization_rejects_excess_native_width(
-    monkeypatch: pytest.MonkeyPatch, program_format: ProgramFormat
-) -> None:
-    """Native serialization cannot address qubits beyond the device width."""
-    device = MockQDMIDevice(num_qubits=2, operations=["measure", "x"])
-    monkeypatch.setattr(device, "supported_program_formats", lambda: [program_format])
-    submissions = _record_submissions(device)
-    backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type] Device boundary double.
-    circuit = QuantumCircuit(3)
-    circuit.measure_all()
-    with pytest.raises(CircuitValidationError, match="native device has 2"):
-        backend.run(circuit, shots=2)
-    assert not submissions
-
-
 def test_native_sparse_site_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A disabled site does not shift physical wires or shrink their address range."""
+    """Keep physical addresses and allow idle wires outside the device."""
     device = MockQDMIDevice(num_qubits=2, operations=["measure", "x"])
     sites = [MockQDMIDevice.MockSite(0), MockQDMIDevice.MockSite(2)]
     monkeypatch.setattr(device, "sites", lambda: sites)
     monkeypatch.setattr(device.operations()[0], "sites", lambda: sites)
+    submissions = _record_submissions(device)
     backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type] Device boundary double.
-    circuit = QuantumCircuit(3, 1)
+    circuit = QuantumCircuit(7, 1)
     circuit.measure(2, 0)
     assert backend.target.num_qubits == 3
-    backend.validate_circuit(circuit, native=True)
+    backend.run(circuit, shots=1)
     circuit.measure(1, 0)
-    with pytest.raises(UnsupportedOperationError, match=r"native device qubits \(1,\)"):
-        backend.validate_circuit(circuit, native=True)
+    with pytest.raises(UnsupportedOperationError, match=r"backend\.compile"):
+        backend.run(circuit, shots=1)
+    circuit.data.pop()
+    circuit.barrier(6)
+    with pytest.raises(UnsupportedOperationError, match="target does not contain physical site 6"):
+        backend.run(circuit, shots=1)
+    assert len(submissions) == 1
 
 
 @pytest.mark.parametrize("program_format", [ProgramFormat.QASM2, ProgramFormat.QASM3, ProgramFormat.QPY])
@@ -542,13 +540,16 @@ def test_builtin_preflight_maps_control_flow_operands(
     body = QuantumCircuit(2)
     body.cx(0, 1)
     circuit = QuantumCircuit(3, 1)
+    # A measured condition keeps the branch live through native cleanup.
+    circuit.measure(1, 0)
     circuit.if_else((circuit.clbits[0], True), body, QuantumCircuit(2), [2, 0], [])
     backend.run(circuit, shots=2)
     assert len(submissions) == 1
 
     invalid = QuantumCircuit(3, 1)
+    invalid.measure(1, 0)
     invalid.if_else((invalid.clbits[0], True), body, QuantumCircuit(2), [0, 2], [])
-    with pytest.raises(UnsupportedOperationError, match=r"native device qubits \(0, 2\)"):
+    with pytest.raises(UnsupportedOperationError, match=r"backend\.compile"):
         backend.run(invalid, shots=2)
     assert len(submissions) == 1
 
@@ -559,7 +560,7 @@ def test_backend_qasm_serialization_failure(monkeypatch: pytest.MonkeyPatch) -> 
     # Exercise the shared compiler import error boundary.
     def failing_dumps(circuit: object, **_kwargs: object) -> NoReturn:  # ruff:ignore[unused-function-argument]
         msg = "Simulated conversion failure"
-        raise ValueError(msg)
+        raise RuntimeError(msg)
 
     monkeypatch.setattr("mqt.core.plugins.qiskit.backend.serialize_program", failing_dumps)
 
@@ -572,7 +573,7 @@ def test_backend_qasm_serialization_failure(monkeypatch: pytest.MonkeyPatch) -> 
 
     with pytest.raises(TranslationError, match="Failed to serialize circuit") as error:
         backend.run(qc)
-    assert isinstance(error.value.__cause__, ValueError)
+    assert isinstance(error.value.__cause__, RuntimeError)
     assert str(error.value.__cause__) == "Simulated conversion failure"
 
 
@@ -609,7 +610,7 @@ def test_backend_qpy_serialization_failure(monkeypatch: pytest.MonkeyPatch) -> N
     """QPY failures are reported as translation errors without submitting a job."""
     circuit = QuantumCircuit(1)
     circuit.x(0)
-    monkeypatch.setattr(qpy, "dump", Mock(side_effect=ValueError("QPY encoding failed")))
+    monkeypatch.setattr(qpy, "dump", Mock(side_effect=RuntimeError("QPY encoding failed")))
     device = MockQDMIDevice(num_qubits=1, operations=["x", "measure"])
     monkeypatch.setattr(device, "supported_program_formats", lambda: [ProgramFormat.QPY])
     submissions = _record_submissions(device)
@@ -633,12 +634,14 @@ class ExecutionOptionsBackend(QDMIBackend):
     """Test device-specific option encoding without vendor dependencies."""
 
     @classmethod
+    @override
     def _default_options(cls) -> Options:
         options = super()._default_options()
         options.update_options(execution_mode="default")
         return options
 
-    def _job_parameters(self, options: Mapping[str, object]) -> QDMIJobParameters:  # ruff:ignore[no-self-use]
+    @override
+    def _job_parameters(self, options: Mapping[str, object]) -> QDMIJobParameters:
         mode = options["execution_mode"]
         assert options == {"execution_mode": mode}
         if mode not in {"default", "selected"}:
@@ -749,8 +752,10 @@ def test_qasm3_rejects_empty_register_before_submission() -> None:
 def test_native_opaque_gate_validation() -> None:
     """An opaque native gate remains usable without a Qiskit transpilation mapping."""
     device = MockQDMIDevice(num_qubits=2, operations=["hop", "measure", "x"])
+    submissions = _record_submissions(device)
     backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type] Device boundary double.
     assert "hop" in backend.target.operation_names
     circuit = QuantumCircuit(2)
     circuit.append(Gate("hop", 2, []), [0, 1])
-    backend.validate_circuit(circuit, native=True)
+    backend.run(circuit, shots=1)
+    assert len(submissions) == 1

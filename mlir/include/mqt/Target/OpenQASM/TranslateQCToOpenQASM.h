@@ -10,7 +10,10 @@
 
 #pragma once
 
-#include "mlir/IR/OwningOpRef.h"
+#include "mqt/Compiler/ProgramFormat.h"
+
+#include "mlir/Pass/Pass.h"
+#include "mlir/Pass/PassRegistry.h"
 #include "mlir/Support/LLVM.h"
 
 #include <string>
@@ -21,44 +24,28 @@ class raw_ostream;
 
 namespace mlir {
 class ModuleOp;
-class TargetEnvironment;
 
 namespace qc {
 
-/// Consume a QC module and translate it to portable OpenQASM.
+#define GEN_PASS_DECL
+#include "mqt/Target/OpenQASM/Passes.h.inc" // IWYU pragma: export
+
+#define GEN_PASS_REGISTRATION
+#include "mqt/Target/OpenQASM/Passes.h.inc" // IWYU pragma: export
+
+/// Write OpenQASM 2 or 3 from a prepared QC module.
 ///
-/// Non-gate helpers are inlined and array views normalized in the supplied
-/// module. Gate definitions and supported structured control flow are
-/// preserved. Static sites use physical references. The module is consumed
-/// even on failure. Translation is buffered: the
-/// output stream is unchanged if the module cannot be translated.
-LogicalResult
-translateQCToOpenQASM3(OwningOpRef<ModuleOp> moduleOp,
-                       llvm::raw_ostream& output,
-                       const TargetEnvironment* environment = nullptr);
+/// The module must satisfy the QC program invariants, including a defined
+/// `mqt.entry_point`. Emission borrows the module. An attached `mqt.target_env`
+/// selects native gate names, alias phase corrections, and payload limits. The
+/// output stream receives text only after emission succeeds.
+[[nodiscard]] LogicalResult emitOpenQASM(ModuleOp moduleOp,
+                                         ProgramFormat format,
+                                         llvm::raw_ostream& output);
 
-/// Consume a QC module and translate it to an owned OpenQASM source string.
-FailureOr<std::string>
-translateQCToOpenQASM3(OwningOpRef<ModuleOp> moduleOp,
-                       const TargetEnvironment* environment = nullptr);
-
-/// Consume a QC module and emit OpenQASM 2 with bound parameters.
-///
-/// Measurements must write output registers. Register-equality conditions are
-/// supported; other control flow, classical assignments, and residual modifiers
-/// are rejected. Translation does not compile or change device qubit indices.
-FailureOr<std::string>
-translateQCToOpenQASM2(OwningOpRef<ModuleOp> moduleOp,
-                       const TargetEnvironment* environment = nullptr);
-FailureOr<std::string>
-translateQCToOpenQASM2(ModuleOp, const TargetEnvironment* = nullptr) = delete;
-
-// OwningOpRef implicitly accepts borrowed handles; reject accidental ownership.
-LogicalResult
-translateQCToOpenQASM3(ModuleOp, llvm::raw_ostream&,
-                       const TargetEnvironment* = nullptr) = delete;
-FailureOr<std::string>
-translateQCToOpenQASM3(ModuleOp, const TargetEnvironment* = nullptr) = delete;
+/// Return the source for a prepared QC module.
+[[nodiscard]] FailureOr<std::string> emitOpenQASM(ModuleOp moduleOp,
+                                                  ProgramFormat format);
 
 } // namespace qc
 } // namespace mlir

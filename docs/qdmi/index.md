@@ -30,7 +30,7 @@ clients must use those queries to prepare compatible jobs.
 | Native runtime                               | Keep device sessions open, submit compiled programs, and restore result order.           |
 | {doc}`Driver and application APIs <driver>`  | Load device libraries and provide C++ and Python access to sessions, queries, and jobs.  |
 | Device implementation                        | Translate QDMI calls into simulator operations or a provider's API.                      |
-| {doc}`SDK adapters <qdmi_backend>`           | Translate Qiskit, PennyLane, and Catalyst inputs and outputs through the shared runtime. |
+| {doc}`SDK adapters <qdmi_backend>`           | Translate SDK programs and results through the shared runtime.                           |
 
 Compilation and submission remain separate: `compile_program` prepares a
 `CompiledProgram`; `submit_program` submits it to a matching execution device.
@@ -43,6 +43,54 @@ retrieves QIR output records through the same job API.
 Work through the {doc}`QDMI tutorial <../tutorials/qdmi_execution>` to discover
 capabilities, reuse a compiled program, and relate shots, counts, and simulator
 states.
+
+## Sample a CUDA-Q kernel
+
+Install `mqt-core[cudaq]` on a platform supported by CUDA-Q. Select a registered
+QDMI device before calling `cudaq.sample`.
+
+```python
+import cudaq
+from mqt.core.plugins.cudaq import set_target
+
+
+@cudaq.kernel
+def prepare():
+    q = cudaq.qvector(2)
+    x(q[0])
+    mz(q)
+
+
+set_target("mqt.ddsim.default")
+counts = cudaq.sample(prepare, shots_count=16)
+assert counts.count("10") == 16
+```
+
+With a stock CUDA-Q wheel the adapter imports the specialized Quake kernel,
+compiles it for the selected device and returns global measurement counts from
+synchronous `cudaq.sample` calls. Kernels return `None` and may measure each
+qubit after its last gate, even while other qubits are still in use. If the
+CUDA-Q distribution includes the native QDMI target, the same helper selects it.
+That distribution also supports `cudaq.set_target("qdmi", device=...)` from
+Python and `nvq++ --target qdmi --qdmi-device ...` from C++.
+
+### Sample on IQM or Amazon Braket
+
+Install the provider package in the same Python environment as CUDA-Q and MQT
+Core. The packages register their device manifests automatically. Use
+`mqt.core.qdmi.builtin_driver.registered_device_ids()` to list the available IDs
+before opening a device.
+
+- **IQM Resonance.** Install `iqm-qdmi` and set `IQM_TOKEN` or
+  `IQM_TOKENS_FILE`. Call `set_target("iqm.emerald")` for Emerald or
+  `set_target("iqm.emerald.mock")` for its Resonance mock. The mock also
+  requires authentication.
+- **Amazon Braket.** Install `amazon-braket-qdmi` and select credentials through
+  the AWS SDK credential chain. For a profile, set `AWS_PROFILE`. Call
+  `set_target("amazon.braket.sv1")` for SV1 or select a registered QPU ID. Jobs
+  also need access to an S3 result bucket. See the
+  [Braket device configuration guide](https://amazon-braket-qdmi-device.readthedocs.io/stable/configuration.html)
+  for credential and result destination settings.
 
 ## Choose a guide
 
