@@ -498,7 +498,7 @@ from mqt.core.bench import qae
 from mqt.core.mlir import sample
 
 problem = qae.Problem(good_states=["01", "10"], amplitude=0.6)
-benchmark = qae.QAE(problem, qae.Canonical(precision=4))
+benchmark = qae.QAE(qae.Options(problem=problem, method=qae.Canonical(precision=4)))
 counts = sample(benchmark.generate(), shots=512, seed=17)
 print(benchmark.evaluate(counts).estimate)
 ```
@@ -512,7 +512,7 @@ can appear in any order. The deepest circuit and the classical search both grow
 exponentially with the number of rounds.
 
 ```{code-cell} ipython3
-rounds = [qae.QAE(problem, qae.MaximumLikelihood(i)) for i in range(3)]
+rounds = [qae.QAE(qae.Options(problem=problem, method=qae.MaximumLikelihood(i))) for i in range(3)]
 batches = [(r, sample(r.generate(), shots=512, seed=17 + i)) for i, r in enumerate(rounds)]
 print(qae.QAE.estimate_maximum_likelihood(batches))
 ```

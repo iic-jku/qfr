@@ -54,7 +54,11 @@ class MaximumLikelihood:
     def __init__(self, round_index: int) -> None: ...
     @property
     def round_index(self) -> int:
-        """The round index, from 0 to 31. The Grover powers are 0, 1, 2, 4, and so on."""
+        """The round index, from 0 to 31.
+
+        Round zero measures the prepared state directly. Round one applies one
+        Grover iteration. Each subsequent round doubles that count.
+        """
 
 class Iterative:
     """Select a Grover power for iterative amplitude estimation."""
@@ -64,10 +68,10 @@ class Iterative:
     def iterations(self) -> int:
         """The number of Grover iterations, from 0 to :math:`2^{31}-1`."""
 
-class QAE:
-    """A validated QAE benchmark."""
+class Options:
+    """Parameters for a QAE benchmark."""
 
-    def __init__(self, problem: Problem, method: Canonical | MaximumLikelihood | Iterative) -> None: ...
+    def __init__(self, *, problem: Problem, method: Canonical | MaximumLikelihood | Iterative) -> None: ...
     @property
     def problem(self) -> Problem:
         """The state preparation and good-state set."""
@@ -75,6 +79,14 @@ class QAE:
     @property
     def method(self) -> Canonical | MaximumLikelihood | Iterative:
         """The selected QAE method and its circuit parameter."""
+
+class QAE:
+    """A validated QAE benchmark."""
+
+    def __init__(self, options: Options) -> None: ...
+    @property
+    def options(self) -> Options:
+        """The resolved benchmark parameters."""
 
     @property
     def output(self) -> mqt.core.bench.Output:
@@ -127,8 +139,8 @@ class QAE:
 class IterativeEstimation:
     """Choose successive iQAE rounds from measured counts.
 
-    Use independent batches of
-    equal size. On success the interval is at most twice ``epsilon`` wide.
+    Use independent batches of equal size. On success the interval is at most
+    twice ``epsilon`` wide.
     """
 
     def __init__(

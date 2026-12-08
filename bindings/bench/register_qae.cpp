@@ -24,7 +24,6 @@
 #include "nanobind/stl/vector.h"      // NOLINT(misc-include-cleaner)
 
 #include <cstddef>
-#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,8 +67,10 @@ Ties favor the lower probability.)pb");
       "Select one round of the maximum-likelihood schedule.")
       .def(nb::init<size_t>(), "round_index"_a)
       .def_ro("round_index", &bench::QAEMaximumLikelihood::roundIndex,
-              "The round index, from 0 to 31. The Grover powers are 0, 1, 2, "
-              "4, and so on.");
+              R"pb(The round index, from 0 to 31.
+
+Round zero measures the prepared state directly. Round one applies one
+Grover iteration. Each subsequent round doubles that count.)pb");
   nb::class_<bench::QAEIterative>(
       m, "Iterative",
       "Select a Grover power for iterative amplitude estimation.")
@@ -78,28 +79,20 @@ Ties favor the lower probability.)pb");
           "iterations", &bench::QAEIterative::iterations,
           R"pb(The number of Grover iterations, from 0 to :math:`2^{31}-1`.)pb");
 
+  nb::class_<bench::QAEOptions>(m, "Options", "Parameters for a QAE benchmark.")
+      .def(nb::init<bench::QAEProblem, bench::QAEMethod>(), nb::kw_only(),
+           "problem"_a, "method"_a)
+      .def_ro("problem", &bench::QAEOptions::problem,
+              "The state preparation and good-state set.")
+      .def_ro("method", &bench::QAEOptions::method,
+              "The selected QAE method and its circuit parameter.");
+
   auto benchmark =
       nb::class_<bench::QAE>(m, "QAE", "A validated QAE benchmark.");
-  benchmark
-      .def(
-          "__init__",
-          [](bench::QAE* self, bench::QAEProblem problem,
-             bench::QAEMethod method) {
-            std::construct_at(self, unwrapBenchmark(bench::QAE::create(
-                                        {std::move(problem), method})));
-          },
-          "problem"_a, "method"_a)
-      .def_prop_ro(
-          "problem",
-          [](const bench::QAE& self) -> const bench::QAEProblem& {
-            return self.options().problem;
-          },
-          nb::rv_policy::reference_internal,
-          "The state preparation and good-state set.")
-      .def_prop_ro(
-          "method",
-          [](const bench::QAE& self) { return self.options().method; },
-          "The selected QAE method and its circuit parameter.")
+  benchmark.def("__init__", benchmarkInit(&bench::QAE::create), "options"_a)
+      .def_prop_ro("options", &bench::QAE::options,
+                   nb::rv_policy::reference_internal,
+                   "The resolved benchmark parameters.")
       .def_prop_ro("output", &bench::QAE::output,
                    nb::rv_policy::reference_internal,
                    "The logical output register.")
@@ -135,8 +128,8 @@ The search cost grows exponentially with the number of rounds.)pb");
       m, "IterativeEstimation",
       R"pb(Choose successive iQAE rounds from measured counts.
 
-Use independent batches of
-equal size. On success the interval is at most twice ``epsilon`` wide.)pb")
+Use independent batches of equal size. On success the interval is at most
+twice ``epsilon`` wide.)pb")
       .def("__init__", benchmarkInit(&bench::IQAEEstimation::create),
            "problem"_a, nb::kw_only(), "epsilon"_a, "confidence"_a = 0.95,
            "max_batches"_a = 100)
