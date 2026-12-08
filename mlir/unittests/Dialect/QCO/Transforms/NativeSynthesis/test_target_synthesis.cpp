@@ -174,17 +174,13 @@ runTargetPass(ModuleOp module, const Target& target,
   return runPass(module, std::move(pass));
 }
 
-[[nodiscard]] static Target
-makeUCxTarget(std::optional<std::vector<Site>> sites = std::nullopt) {
-  if (!sites) {
-    sites = std::vector{valid(Site::create(0)), valid(Site::create(1))};
-  }
+[[nodiscard]] static Target makeUCxTarget(size_t numSites = 2) {
   std::vector operations{
       valid(OperationCapability::create("u", 1, 3)),
       valid(OperationCapability::create("cx", 2, 0)),
       valid(OperationCapability::create("gphase", 0, 1)),
   };
-  return valid(Target::create(std::move(*sites), Connectivity::allToAll(),
+  return valid(Target::create(numSites, Connectivity::allToAll(),
                               NativeOperations::fromOperations(operations)));
 }
 
@@ -809,14 +805,13 @@ TEST_F(TargetSynthesisTest, NativeFusionPreservesPulsesAcrossCz) {
 }
 
 TEST_F(TargetSynthesisTest, SwapUsesOnlyCxOnBidirectionalSites) {
-  const auto circuit = [](QCOProgramBuilder& builder) {
+  auto expected = build([](QCOProgramBuilder& builder) {
     builder.swap(builder.staticQubit(0), builder.staticQubit(1));
     return llvm::SmallVector<Value>{};
-  };
-  auto expected = build(circuit);
+  });
   for (const bool bidirectional : {false, true}) {
     const auto target = bidirectional ? makeUCxTarget() : makeOneWayUCxTarget();
-    auto actual = build(circuit);
+    const OwningOpRef<ModuleOp> actual = expected->clone();
     ASSERT_TRUE(mlir::succeeded(runTargetPass(
         *actual, target, mlir::qco::createTargetNativeSynthesis())));
     ASSERT_TRUE(mlir::succeeded(runTargetPass(
@@ -828,6 +823,29 @@ TEST_F(TargetSynthesisTest, SwapUsesOnlyCxOnBidirectionalSites) {
     }
     expectEquivalent(expected, actual);
   }
+}
+
+TEST_F(TargetSynthesisTest, NativeSwapDoesNotSpendTheFinalistCxBudget) {
+  auto program = build([](QCOProgramBuilder& builder) {
+    builder.swap(builder.staticQubit(0), builder.staticQubit(1));
+    return llvm::SmallVector<Value>{};
+  });
+  const auto target =
+      valid(Target::create(2, Connectivity::allToAll(),
+                           NativeOperations::fromOperations({
+                               valid(OperationCapability::create("u", 1, 3)),
+                               valid(OperationCapability::create("cx", 2, 0)),
+                               valid(OperationCapability::create("swap", 2, 0)),
+                           })));
+  attachTestEnvironment(*program, target);
+  mlir::qco::detail::RoutingCutoff cutoff{
+      .estimate = 0,
+      .family = Target::GateKind::CX,
+  };
+  mlir::PassManager manager(context.get());
+  mlir::qco::detail::populateNativeSynthesis(manager, true, &cutoff);
+  ASSERT_TRUE(mlir::succeeded(manager.run(*program)));
+  EXPECT_EQ(countOps<SWAPOp>(*program), 1U);
 }
 
 TEST_F(TargetSynthesisTest, NativeSynthesisFusesSwapWithCx) {
@@ -1553,12 +1571,7 @@ module {
 }
 
 TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
-  std::vector<Site> targetSites;
-  targetSites.reserve(8);
-  for (int64_t site = 0; site < 8; ++site) {
-    targetSites.push_back(valid(Site::create(site)));
-  }
-  const auto target = makeUCxTarget(std::move(targetSites));
+  const auto target = makeUCxTarget(8);
   auto moduleOp = build([](QCOProgramBuilder& builder) {
     llvm::SmallVector<Value> qubits;
     for (size_t site = 0; site < 7; ++site) {
@@ -1641,11 +1654,7 @@ TEST_F(TargetSynthesisTest, NativeCostChargesInterruptedInversePairs) {
     std::tie(a, b) = builder.swap(a, b);
     return llvm::SmallVector<Value>{};
   });
-  const auto target = makeUCxTarget(std::vector{
-      valid(Site::create(0)),
-      valid(Site::create(1)),
-      valid(Site::create(2)),
-  });
+  const auto target = makeUCxTarget(3);
   const auto localOnly = valid(
       Target::create(3, Connectivity::allToAll(),
                      NativeOperations::fromOperations(
@@ -1808,12 +1817,7 @@ TEST_F(TargetSynthesisTest, ColdCostIncludesPositiveSwapAdjustment) {
 }
 
 TEST_F(TargetSynthesisTest, ColdCostBarrierJoinsQubitDependencies) {
-  const auto target = makeUCxTarget(std::vector{
-      valid(Site::create(0)),
-      valid(Site::create(1)),
-      valid(Site::create(2)),
-      valid(Site::create(3)),
-  });
+  const auto target = makeUCxTarget(4);
   auto moduleOp = build([](QCOProgramBuilder& builder) {
     static_cast<void>(builder.barrier({
         builder.staticQubit(0),

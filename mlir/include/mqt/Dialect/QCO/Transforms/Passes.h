@@ -19,8 +19,10 @@
 #include "llvm/Support/Threading.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace mlir {
 class OpPassManager;
@@ -62,6 +64,17 @@ createDecomposeMultiControlled(const CompilerTarget& target,
                                uint64_t minQubits = 3);
 
 namespace detail {
+/// Stop a finalist after fusion when its proven minimum reaches the estimated
+/// cost of its competitor. A family bound must strictly exceed that cost.
+struct RoutingCutoff {
+  size_t estimate;
+  std::optional<CompilerTarget::GateKind> family;
+  std::optional<size_t> lowerBound = std::nullopt;
+};
+
+void populateNativeSynthesis(OpPassManager& pm, bool forTargetCompilation,
+                             RoutingCutoff* cutoff = nullptr);
+
 /// Score mapped finalists with the synthesis pipeline used by target
 /// compilation.
 [[nodiscard]] std::unique_ptr<Pass>

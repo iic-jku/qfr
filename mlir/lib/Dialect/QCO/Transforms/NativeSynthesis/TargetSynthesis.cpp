@@ -1590,6 +1590,60 @@ static bool cleanupWireLiterals(Operation& topLevel, IRRewriter& rewriter) {
   return !result.wasInterrupted();
 }
 
+/// Bound the entanglers left on live wires after two-qubit fusion. A nonnative
+/// SWAP needs three CX or CZ gates; a controlled X or Z needs at least one.
+static size_t
+entanglerLowerBound(func::FuncOp entry, const CompilerTarget& target,
+                    const SiteMap& sites,
+                    std::optional<CompilerTarget::GateKind> family) {
+  size_t count = 0;
+  const auto walk = entry.getBody().front().walk<WalkOrder::PreOrder>(
+      [&](Operation* operation) {
+        if (auto branch = dyn_cast<IfOp>(operation)) {
+          return branch.getLinearResults().empty() ? WalkResult::interrupt()
+                                                   : WalkResult::advance();
+        }
+        auto gate = dyn_cast<UnitaryOpInterface>(operation);
+        if (!gate) {
+          // A foreign consumer can turn a wire into a dead classical value.
+          if (operation->getNumRegions() != 0 ||
+              (!isa<WireOpInterface, SinkOp, YieldOp, func::ReturnOp>(
+                   operation) &&
+               llvm::any_of(operation->getOperandTypes(),
+                            [](Type type) { return isa<QubitType>(type); }))) {
+            return WalkResult::interrupt();
+          }
+          return WalkResult::skip();
+        }
+        if (!gate.isTwoQubit()) {
+          return WalkResult::skip();
+        }
+        const auto isNative = [&] {
+          const auto placement =
+              getOperationSites(gate.getInputQubits(), &sites);
+          return NativeCostAnalysis::nativeOrientation(gate, target,
+                                                       knownSites(placement))
+              .has_value();
+        };
+        if (isa<SWAPOp>(operation)) {
+          // A native SWAP contributes to the total but not to a CX or CZ bound.
+          if (!isNative()) {
+            count += 3;
+          } else if (!family) {
+            ++count;
+          }
+        } else if (auto* body = singleControlledGate(operation);
+                   isa_and_present<XOp, ZOp>(body)) {
+          using enum CompilerTarget::GateKind;
+          if (!family || *family == (isa<XOp>(body) ? CX : CZ) || !isNative()) {
+            ++count;
+          }
+        }
+        return WalkResult::skip();
+      });
+  return walk.wasInterrupted() ? 0 : count;
+}
+
 namespace {
 
 struct FuseTwoQubitGatesPass final
@@ -1724,7 +1778,8 @@ struct TargetNativeSynthesisPass final
     : impl::TargetNativeSynthesisBase<TargetNativeSynthesisPass> {
   using TargetNativeSynthesisBase::TargetNativeSynthesisBase;
 
-  explicit TargetNativeSynthesisPass(bool cleanup) : cleanup_(cleanup) {}
+  TargetNativeSynthesisPass(bool cleanup, detail::RoutingCutoff* cutoff)
+      : cleanup_(cleanup), cutoff_(cutoff) {}
 
 protected:
   void runOnOperation() override {
@@ -1810,6 +1865,22 @@ protected:
       if (failed(fuseGateRuns(rewriter, moduleOp, *emissionBasis, analysis,
                               &target, &*sites, false,
                               equatorial ? nullptr : &fusion))) {
+        signalPassFailure();
+        return;
+      }
+    }
+    if (cutoff_ != nullptr && targetBasis && targetBasis->entangler &&
+        targetBasis->singleQubit == CompilerTarget::SingleQubitBasis::U &&
+        llvm::all_of(target.synthesisEntanglers(), [](const auto& gate) {
+          using enum CompilerTarget::GateKind;
+          return gate.gate == CX || gate.gate == CZ;
+        })) {
+      const auto bound = entanglerLowerBound(mqt::getEntryPoint(moduleOp),
+                                             target, *sites, cutoff_->family);
+      if (bound > cutoff_->estimate ||
+          (!cutoff_->family && bound == cutoff_->estimate)) {
+        cutoff_->lowerBound = bound;
+        // Stop the comparison pipeline before conformance sees partial IR.
         signalPassFailure();
         return;
       }
@@ -1918,6 +1989,7 @@ protected:
 
 private:
   bool cleanup_ = false;
+  detail::RoutingCutoff* cutoff_ = nullptr;
 };
 
 struct VerifyTargetConformancePass final
@@ -1992,12 +2064,24 @@ std::unique_ptr<Pass> createFuseTwoQubitGates(const CompilerTarget& target) {
   return std::make_unique<FuseTwoQubitGatesPass>(target);
 }
 
+void detail::populateNativeSynthesis(OpPassManager& pm,
+                                     bool forTargetCompilation,
+                                     RoutingCutoff* cutoff) {
+  if (forTargetCompilation) {
+    pm.addPass(createCanonicalizerPass());
+    // Reuse unchanged classical reads before native synthesis splits their
+    // uses.
+    pm.addPass(createCSEPass());
+  }
+  pm.addPass(std::make_unique<TargetNativeSynthesisPass>(forTargetCompilation,
+                                                         cutoff));
+  if (forTargetCompilation) {
+    pm.addPass(createVerifyTargetConformance());
+  }
+}
+
 void populateTargetNativeSynthesisPipeline(OpPassManager& pm) {
-  pm.addPass(createCanonicalizerPass());
-  // Reuse unchanged classical reads before native synthesis splits their uses.
-  pm.addPass(createCSEPass());
-  pm.addPass(std::make_unique<TargetNativeSynthesisPass>(true));
-  pm.addPass(createVerifyTargetConformance());
+  detail::populateNativeSynthesis(pm, true);
 }
 
 } // namespace mlir::qco

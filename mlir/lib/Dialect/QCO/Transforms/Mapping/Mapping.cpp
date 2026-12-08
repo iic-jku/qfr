@@ -561,11 +561,7 @@ private:
   using Window = SmallVector<QubitIndexPair>;
   using Score = std::pair<size_t, size_t>;
 
-  using SynthesisPipeline = void (*)(OpPassManager&);
-  static void addNativeSynthesis(OpPassManager& pm) {
-    pm.addPass(createTargetNativeSynthesis());
-  }
-  SynthesisPipeline populateSynthesis_ = addNativeSynthesis;
+  bool forTargetCompilation_ = false;
 
   enum class RoutingMode : bool { Cold, Hot };
 
@@ -1040,13 +1036,13 @@ public:
   MappingPass() = default;
 
   explicit MappingPass(const MappingPassOptions& options,
-                       SynthesisPipeline populateSynthesis = addNativeSynthesis)
-      : MappingPassBase(options), populateSynthesis_(populateSynthesis) {}
+                       bool forTargetCompilation = false)
+      : MappingPassBase(options), forTargetCompilation_(forTargetCompilation) {}
 
   void getDependentDialects(DialectRegistry& registry) const override {
     impl::MappingPassBase<MappingPass>::getDependentDialects(registry);
     OpPassManager pm(ModuleOp::getOperationName());
-    populateSynthesis_(pm);
+    detail::populateNativeSynthesis(pm, forTargetCompilation_);
     pm.getDependentDialects(registry);
   }
 
@@ -1187,13 +1183,25 @@ private:
                    return entry.second <= other.byGate.lookup(entry.first);
                  });
     }
+    /// The projected route wins a tie. Its challenger must also preserve
+    /// every gate family, including those absent from the lower bound.
+    [[nodiscard]] bool rulesOut(const detail::RoutingCutoff& cutoff) const {
+      if (!cutoff.family) {
+        return total <= *cutoff.lowerBound;
+      }
+      const auto body = *cutoff.family == CompilerTarget::GateKind::CX
+                            ? XOp::getBaseSymbol()
+                            : ZOp::getBaseSymbol();
+      return total < *cutoff.lowerBound &&
+             total == byGate.lookup({CtrlOp::getBaseSymbol(), body});
+    }
   };
 
   /// Count native two-qubit operations after lowering a complete candidate
   /// route.
   std::optional<EntanglerCounts>
   emittedEntanglers(ModuleOp moduleOp, const Layout<QubitIndex>& layout,
-                    Environment& env) {
+                    Environment& env, detail::RoutingCutoff* cutoff = nullptr) {
     ScopedDiagnosticHandler silence(
         &getContext(), [thread = std::this_thread::get_id()](Diagnostic&) {
           return success(std::this_thread::get_id() == thread);
@@ -1224,11 +1232,10 @@ private:
       return std::nullopt;
     }
     PassManager pm(&getContext());
-    populateSynthesis_(pm);
+    detail::populateNativeSynthesis(pm, forTargetCompilation_, cutoff);
     if (failed(pm.run(*candidate))) {
       return std::nullopt;
     }
-
     EntanglerCounts counts;
     mqt::getEntryPoint(*candidate)
         .walk<WalkOrder::PreOrder>([&](UnitaryOpInterface gate) {
@@ -1794,9 +1801,35 @@ private:
       auto moduleOp = func->getParentOfType<ModuleOp>();
       const std::array finalists{projectedBest, best};
       std::array<std::optional<EntanglerCounts>, 2> counts;
+      const auto entanglers = env.target.synthesisEntanglers();
+      const bool limitIncumbent =
+          entanglers.size() == 1 &&
+          best->observed.first < projectedBest->observed.first;
+      const size_t limited = limitIncumbent ? 0 : 1;
+      const size_t exact = 1 - limited;
+      detail::RoutingCutoff cutoff{
+          .estimate = finalists[exact]->observed.first,
+          .family = limitIncumbent ? std::optional{entanglers.front().gate}
+                                   : std::nullopt,
+      };
       parallelFor(&getContext(), 0, finalists.size(), [&](size_t i) {
-        counts[i] = emittedEntanglers(moduleOp, finalists[i]->layout, env);
+        const size_t index = i == 0 ? exact : limited;
+        if (i == 1 && !getContext().isMultithreadingEnabled() &&
+            counts[exact]) {
+          cutoff.estimate = counts[exact]->total;
+        }
+        counts[index] = emittedEntanglers(moduleOp, finalists[index]->layout,
+                                          env, i == 1 ? &cutoff : nullptr);
       });
+      if (cutoff.lowerBound) {
+        if (counts[exact] && counts[exact]->rulesOut(cutoff)) {
+          return {finalists[exact]->layout, finalists[exact]->observed};
+        }
+        // An estimate can stop speculative work, but only a verified native
+        // count can decide the winner.
+        counts[limited] =
+            emittedEntanglers(moduleOp, finalists[limited]->layout, env);
+      }
       const auto& [incumbent, challenger] = counts;
       if (!challenger || (incumbent && !challenger->improves(*incumbent))) {
         best = projectedBest;
@@ -2547,8 +2580,7 @@ private:
 
 std::unique_ptr<Pass>
 detail::createMappingForTargetCompilation(const MappingPassOptions& options) {
-  return std::make_unique<MappingPass>(options,
-                                       populateTargetNativeSynthesisPipeline);
+  return std::make_unique<MappingPass>(options, /*forTargetCompilation=*/true);
 }
 
 } // namespace mlir::qco

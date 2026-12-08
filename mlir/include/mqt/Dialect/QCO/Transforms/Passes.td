@@ -441,11 +441,13 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     excludes classical scheduling and is not a runtime control-flow bound.
     General canonicalization and cleanup are not simulated, so the estimate can
     differ from final synthesis. When the best physical estimate and the
-    projected search cost select different layouts, the pass routes and lowers
-    both finalists on temporary copies. With multithreading enabled, both copies
-    can be live at once. The pass keeps the projected winner unless the
-    alternative emits fewer native two-qubit gates in total without increasing
-    the count of any individual two-qubit gate family.
+    projected search cost select different layouts, the pass compares the finalists
+    on temporary copies, concurrently when multithreading is enabled. With a U
+    basis and CX or CZ synthesis entanglers, surviving controlled X, controlled
+    Z, and SWAP gates give a lower bound after two-qubit fusion. A finalist
+    can stop there if the other route's verified counts rule it out. The
+    projected winner keeps ties. The alternative must emit fewer two-qubit gates
+    in total without increasing any individual two-qubit gate family.
 
     If native scoring is unavailable, the candidate uses its forward traversal's
     SWAP count as a fallback. Candidates with an available native estimate rank
