@@ -136,9 +136,11 @@ destinations indexed by format.
              const std::optional<PythonCustomJobParameter>& custom3,
              const std::optional<PythonCustomJobParameter>& custom4,
              const std::optional<PythonCustomJobParameter>& custom5,
+             const std::optional<JobParameterMap>& customParameters,
              const mlir::TargetEnvironment* destination) {
-            const auto parameters = toJobParameters(
-                shots, seed, custom1, custom2, custom3, custom4, custom5);
+            const auto parameters =
+                toJobParameters(shots, seed, custom1, custom2, custom3, custom4,
+                                custom5, customParameters);
             const nb::gil_scoped_release release;
             return unwrap(context.trySubmit(programs, parameters, destination));
           },
@@ -147,7 +149,9 @@ destinations indexed by format.
           "custom2"_a.noconvert() = nb::none(),
           "custom3"_a.noconvert() = nb::none(),
           "custom4"_a.noconvert() = nb::none(),
-          "custom5"_a.noconvert() = nb::none(), "destination"_a = nb::none(),
+          "custom5"_a.noconvert() = nb::none(),
+          "custom_parameters"_a.noconvert() = nb::none(),
+          "destination"_a = nb::none(),
           R"doc(Submit a compatible group, returning None if the provider declines it.
 
 Args:
@@ -159,6 +163,7 @@ Args:
     custom3: Third provider-specific job parameter.
     custom4: Fourth provider-specific job parameter.
     custom5: Fifth provider-specific job parameter.
+    custom_parameters: Provider-specific parameters keyed by slot.
     destination: Validated destination from prepare, or this context's snapshot.
 )doc")
       .def(
@@ -169,9 +174,11 @@ Args:
              const std::optional<PythonCustomJobParameter>& custom2,
              const std::optional<PythonCustomJobParameter>& custom3,
              const std::optional<PythonCustomJobParameter>& custom4,
-             const std::optional<PythonCustomJobParameter>& custom5) {
-            const auto parameters = toJobParameters(
-                shots, seed, custom1, custom2, custom3, custom4, custom5);
+             const std::optional<PythonCustomJobParameter>& custom5,
+             const std::optional<JobParameterMap>& customParameters) {
+            const auto parameters =
+                toJobParameters(shots, seed, custom1, custom2, custom3, custom4,
+                                custom5, customParameters);
             const nb::gil_scoped_release release;
             return unwrap(context.supports(format, count, parameters));
           },
@@ -181,6 +188,7 @@ Args:
           "custom3"_a.noconvert() = nb::none(),
           "custom4"_a.noconvert() = nb::none(),
           "custom5"_a.noconvert() = nb::none(),
+          "custom_parameters"_a.noconvert() = nb::none(),
           R"doc(Check whether the device accepts a job of this size without submitting it.
 
 Args:
@@ -193,6 +201,7 @@ Args:
     custom3: Third provider-specific job parameter.
     custom4: Fourth provider-specific job parameter.
     custom5: Fifth provider-specific job parameter.
+    custom_parameters: Provider-specific parameters keyed by slot.
 
 Returns:
     False if the device declines this format and count with these parameters.

@@ -115,6 +115,8 @@ class QDMIJob(JobV1):
         self._shots = shots
         self._memory = memory
         self._job_parameters: QDMIJobParameters = job_parameters.copy() if job_parameters is not None else {}
+        if (custom_parameters := self._job_parameters.get("custom_parameters")) is not None:
+            self._job_parameters["custom_parameters"] = dict(custom_parameters)
         self._result: Result | None = None
         self._result_layouts = tuple(program.result_layout for program in self._programs)
         for header, layout in zip(self._headers, self._result_layouts, strict=True):

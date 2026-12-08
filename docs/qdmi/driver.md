@@ -103,6 +103,22 @@ The Qiskit `QDMIBackend.from_device_id` factory and PennyLane's
 overrides for device session parameters. To use another driver with these SDKs,
 pass an already-open `Device` to the backend constructor.
 
+Use `custom_parameters` with {py:class}`mqt.core.qdmi.CustomSessionParameter`
+keys to select provider-defined session parameters. For example, open a
+two-qubit DDSIM session:
+
+```python
+from mqt.core.qdmi import CustomSessionParameter, builtin_driver
+
+device = builtin_driver.open_device(
+    "mqt.ddsim.default",
+    custom_parameters={CustomSessionParameter.CUSTOM1: "2"},
+)
+```
+
+The `custom1` through `custom5` keywords are also accepted. Provide each slot
+through one form.
+
 Manifest registration, listing configured IDs without opening devices, and
 opening a single configured device use MQT Core driver extensions. Use the
 generic `Session` and `open_device` APIs with other drivers; these APIs require
@@ -193,15 +209,23 @@ report `QDMI_ERROR_INVALIDARGUMENT` for the seed parameter or property.
 
 ### Custom job parameter types
 
-The `custom1` through `custom5` arguments of
-{py:meth}`mqt.core.qdmi.Device.submit_job` and
-{py:func}`mqt.core.mlir.submit_program` use the device's documented types.
-Strings include a null terminator; `bool`, `int`, and `float` use C++ `bool`,
-`int`, and `double`. Integers outside the C++ `int` range raise `TypeError`. For
-a custom parameter containing device-defined binary data, pass nonempty `bytes`:
+Pass `custom_parameters` with {py:class}`mqt.core.qdmi.CustomJobParameter` keys
+to {py:meth}`mqt.core.qdmi.Device.submit_job` or
+{py:func}`mqt.core.mlir.submit_program`. Use the device's documented types. The
+`custom1` through `custom5` keywords are also accepted. Provide each slot
+through one form. Strings include a null terminator; `bool`, `int`, and `float`
+use C++ `bool`, `int`, and `double`. Integers outside the C++ `int` range raise
+`TypeError`. For a custom parameter containing device-defined binary data, pass
+nonempty `bytes`:
 
 ```python
-job = device.submit_job(program, program_format, custom1=b"\x01\x00\xff")
+from mqt.core.qdmi import CustomJobParameter
+
+job = device.submit_job(
+    program,
+    program_format,
+    custom_parameters={CustomJobParameter.CUSTOM1: b"\x01\x00\xff"},
+)
 ```
 
 QDMI copies raw bytes without a terminator; empty byte strings raise

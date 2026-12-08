@@ -21,6 +21,7 @@
 
 #include "nanobind/nanobind.h"
 #include "nanobind/ndarray.h"
+#include "nanobind/stl/map.h"
 #include "nanobind/stl/optional.h"
 #include "nanobind/stl/shared_ptr.h"
 #include "nanobind/stl/string.h"
@@ -173,13 +174,21 @@ void registerBindings(nb::module_& m) {
                        const std::optional<PythonCustomJobParameter>& custom3,
                        const std::optional<PythonCustomJobParameter>& custom4,
                        const std::optional<PythonCustomJobParameter>& custom5,
+                       const std::optional<JobParameterMap>& customParameters,
                        std::optional<QDMI_Program_Format> programFormat,
                        const std::optional<mlir::CompilationOptions>& options,
                        std::optional<uint32_t> seed) {
              catalyst::JobParameters parameters{
-                 ownJobParameter(custom1), ownJobParameter(custom2),
-                 ownJobParameter(custom3), ownJobParameter(custom4),
-                 ownJobParameter(custom5),
+                 ownJobParameter(customParameter(
+                     customParameters, CustomJobParameter::Custom1, custom1)),
+                 ownJobParameter(customParameter(
+                     customParameters, CustomJobParameter::Custom2, custom2)),
+                 ownJobParameter(customParameter(
+                     customParameters, CustomJobParameter::Custom3, custom3)),
+                 ownJobParameter(customParameter(
+                     customParameters, CustomJobParameter::Custom4, custom4)),
+                 ownJobParameter(customParameter(
+                     customParameters, CustomJobParameter::Custom5, custom5)),
              };
              const nb::gil_scoped_release release;
              return catalyst::Context::create(
@@ -189,6 +198,7 @@ void registerBindings(nb::module_& m) {
            "device"_a, nb::kw_only(), "custom1"_a = nb::none(),
            "custom2"_a = nb::none(), "custom3"_a = nb::none(),
            "custom4"_a = nb::none(), "custom5"_a = nb::none(),
+           "custom_parameters"_a.noconvert() = nb::none(),
            "program_format"_a = nb::none(), "options"_a = nb::none(),
            "seed"_a = nb::none(),
            R"doc(Create a context for native compilation and submission.
@@ -200,6 +210,7 @@ Args:
     custom3: Third provider-specific job parameter.
     custom4: Fourth provider-specific job parameter.
     custom5: Fifth provider-specific job parameter.
+    custom_parameters: Provider-specific parameters keyed by slot.
     program_format: Preferred program format, or automatic selection.
     options: Compiler controls for each recorded program, or the defaults.
     seed: Optional base seed for the device stream.

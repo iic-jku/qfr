@@ -17,6 +17,7 @@ __lazy_modules__ = {
     "mqt.core.mlir._pennylane",
     "mqt.core.plugins.pennylane.exceptions",
     "mqt.core.plugins.pennylane.job",
+    "mqt.core.qdmi",
     "mqt.core.qdmi.builtin_driver",
     "mqt.core.typing",
     "numbers",
@@ -52,6 +53,7 @@ from mqt.core.plugins.pennylane.exceptions import PennyLaneConfigurationError as
 from mqt.core.plugins.pennylane.exceptions import PennyLaneTranslationError as TranslationError
 from mqt.core.plugins.pennylane.exceptions import PennyLaneValidationError as ValidationError
 from mqt.core.plugins.pennylane.job import PennyLaneJob
+from mqt.core.qdmi import CustomSessionParameter
 from mqt.core.qdmi.builtin_driver import open_device
 from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
 
@@ -190,6 +192,8 @@ class QDMIDevice(Device):
         self.last_job: PennyLaneJob | None = None
         session_parameters = session_parameters or {}
         job_parameters = job_parameters.copy() if job_parameters is not None else {}
+        if (custom_parameters := job_parameters.get("custom_parameters")) is not None:
+            job_parameters["custom_parameters"] = dict(custom_parameters)
         _validate_parameter_names(session_parameters, QDMISessionParameters.__optional_keys__, "session")
         _validate_parameter_names(job_parameters, QDMIJobParameters.__optional_keys__, "job")
 
@@ -381,7 +385,8 @@ class DDSIMDevice(QDMIDevice):
         """Open the built-in DDSIM device by its stable QDMI ID."""
         if wires is not None:
             width = wires if isinstance(wires, int) else len(wires)
-            if width > 0:
+            custom_parameters = (session_parameters or {}).get("custom_parameters") or {}
+            if width > 0 and CustomSessionParameter.CUSTOM1 not in custom_parameters:
                 session_parameters = {"custom1": str(int(width)), **(session_parameters or {})}
         super().__init__(
             "mqt.ddsim.default",

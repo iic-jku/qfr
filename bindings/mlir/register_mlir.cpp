@@ -110,6 +110,7 @@ namespace nb = nanobind;
 using namespace nb::literals;
 
 using bindings::bindResult;
+using bindings::JobParameterMap;
 using bindings::PythonCustomJobParameter;
 using bindings::toJobParameters;
 using bindings::unwrap;
@@ -930,6 +931,7 @@ submitProgram(PythonInputTypes& types, const nb::handle program,
               const std::optional<PythonCustomJobParameter>& custom3,
               const std::optional<PythonCustomJobParameter>& custom4,
               const std::optional<PythonCustomJobParameter>& custom5,
+              const std::optional<JobParameterMap>& customParameters,
               const std::optional<mlir::CompilationOptions>& options) {
   if (numShots < 0) {
     throw nb::value_error("num_shots must be nonnegative");
@@ -937,7 +939,7 @@ submitProgram(PythonInputTypes& types, const nb::handle program,
   const auto device = resolveDevice(target);
   const auto parameters =
       toJobParameters(static_cast<size_t>(numShots), seed, custom1, custom2,
-                      custom3, custom4, custom5);
+                      custom3, custom4, custom5, customParameters);
   if (nb::isinstance<mlir::CompiledProgram>(program)) {
     if (options) {
       throw nb::value_error(
@@ -3093,7 +3095,9 @@ Raises:
         "custom2"_a.noconvert() = nb::none(),
         "custom3"_a.noconvert() = nb::none(),
         "custom4"_a.noconvert() = nb::none(),
-        "custom5"_a.noconvert() = nb::none(), "options"_a = nb::none(),
+        "custom5"_a.noconvert() = nb::none(),
+        "custom_parameters"_a.noconvert() = nb::none(),
+        "options"_a = nb::none(),
         R"pb(Compile source or submit a compiled program to a device.
 
 ``target`` accepts a registered device ID or an open device. For source input,

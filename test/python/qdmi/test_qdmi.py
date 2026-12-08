@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 from collections import Counter
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -26,11 +27,14 @@ from mqt.core.mlir import (
     submit_program,
 )
 from mqt.core.qdmi import (
+    CustomJobParameter,
     CustomProperty,
+    CustomSessionParameter,
     Device,
     Job,
     ProgramFormat,
     Session,
+    builtin_driver,
     device_ids,
     is_binary_program_format,
     open_ddsim_device,
@@ -46,6 +50,31 @@ def test_device_ids() -> None:
     assert device_ids() == Session().device_ids
 
 
+def test_custom_session_parameters() -> None:
+    """Apply typed session slots through each session entry point."""
+    device_id = "mqt.ddsim.default"
+    parameters = MappingProxyType({CustomSessionParameter.CUSTOM1: "2"})
+    assert Session(custom_parameters=parameters).device_ids == Session(custom1="2").device_ids
+    assert open_device(device_id, custom_parameters=parameters).id == device_id
+    assert builtin_driver.open_device(device_id, custom_parameters=parameters).qubits_num() == 2
+    with pytest.raises(ValueError, match="custom1"):
+        Session(custom1="2", custom_parameters=parameters)
+    for open_session_device in (open_device, builtin_driver.open_device):
+        with pytest.raises(ValueError, match="custom1"):
+            open_session_device(device_id, custom1="2", custom_parameters=parameters)
+
+
+def test_custom_job_parameters(ddsim_device: Device) -> None:
+    """Pass typed job slots to each submission API and reject duplicate slots."""
+    source = "OPENQASM 3.0; qubit q; bit c = measure q;"
+    parameters = MappingProxyType({CustomJobParameter.CUSTOM3: struct.pack("@i", 1)})
+    for submit in (ddsim_device.submit_job, ddsim_device.try_submit_job):
+        assert submit(source, ProgramFormat.QASM3, 1, custom_parameters=parameters) is not None
+        with pytest.raises(ValueError, match="custom3"):
+            submit(source, ProgramFormat.QASM3, 1, custom3=1, custom_parameters=parameters)
+    assert submit_program(source, target=ddsim_device, num_shots=1, custom_parameters=parameters).wait()
+
+
 @pytest.mark.parametrize("parameter", [2**31, -(2**31) - 1])
 def test_custom_integer_overflow_preserves_type(ddsim_device: Device, parameter: int) -> None:
     """Reject oversized integers instead of reinterpreting them as double bytes."""
@@ -53,6 +82,8 @@ def test_custom_integer_overflow_preserves_type(ddsim_device: Device, parameter:
     for submit in (ddsim_device.submit_job, ddsim_device.try_submit_job):
         with pytest.raises(TypeError, match="incompatible"):
             submit(source, ProgramFormat.QASM3, 1, custom3=parameter)
+        with pytest.raises(TypeError, match="incompatible"):
+            submit(source, ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM3: parameter})
     with pytest.raises(TypeError, match="incompatible"):
         submit_program(source, target=ddsim_device, custom3=parameter)
 

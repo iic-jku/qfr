@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -23,8 +24,46 @@
 #include <variant>
 
 namespace mqt::bindings {
+enum class CustomSessionParameter : uint8_t {
+  Custom1 = 1,
+  Custom2,
+  Custom3,
+  Custom4,
+  Custom5
+};
+enum class CustomJobParameter : uint8_t {
+  Custom1 = 1,
+  Custom2,
+  Custom3,
+  Custom4,
+  Custom5
+};
+
 using PythonCustomJobParameter =
     std::variant<std::string, bool, int, double, nanobind::bytes>;
+using SessionParameterMap =
+    std::map<CustomSessionParameter, std::optional<std::string>>;
+using JobParameterMap =
+    std::map<CustomJobParameter, std::optional<PythonCustomJobParameter>>;
+
+/// Read a custom slot specified by either a typed key or a legacy keyword.
+template <typename Slot, typename Value>
+[[nodiscard]] const std::optional<Value>& customParameter(
+    const std::optional<std::map<Slot, std::optional<Value>>>& parameters,
+    Slot slot, const std::optional<Value>& legacyValue) {
+  if (parameters) {
+    if (const auto it = parameters->find(slot); it != parameters->end()) {
+      if (legacyValue) {
+        const auto message =
+            "custom" + std::to_string(static_cast<unsigned>(slot)) +
+            " was provided both as a keyword and in custom_parameters";
+        throw nanobind::value_error(message.c_str());
+      }
+      return it->second;
+    }
+  }
+  return legacyValue;
+}
 
 [[nodiscard]] inline std::optional<qdmi::CustomJobParameter>
 toCustomJobParameter(const std::optional<PythonCustomJobParameter>& parameter) {
@@ -50,17 +89,23 @@ toJobParameters(const std::optional<size_t> shots, std::optional<uint32_t> seed,
                 const std::optional<PythonCustomJobParameter>& custom2,
                 const std::optional<PythonCustomJobParameter>& custom3,
                 const std::optional<PythonCustomJobParameter>& custom4,
-                const std::optional<PythonCustomJobParameter>& custom5) {
+                const std::optional<PythonCustomJobParameter>& custom5,
+                const std::optional<JobParameterMap>& customParameters) {
   return {
       .shots = shots,
       .seed = seed,
       .custom =
           {
-              toCustomJobParameter(custom1),
-              toCustomJobParameter(custom2),
-              toCustomJobParameter(custom3),
-              toCustomJobParameter(custom4),
-              toCustomJobParameter(custom5),
+              toCustomJobParameter(customParameter(
+                  customParameters, CustomJobParameter::Custom1, custom1)),
+              toCustomJobParameter(customParameter(
+                  customParameters, CustomJobParameter::Custom2, custom2)),
+              toCustomJobParameter(customParameter(
+                  customParameters, CustomJobParameter::Custom3, custom3)),
+              toCustomJobParameter(customParameter(
+                  customParameters, CustomJobParameter::Custom4, custom4)),
+              toCustomJobParameter(customParameter(
+                  customParameters, CustomJobParameter::Custom5, custom5)),
           },
   };
 }

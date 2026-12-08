@@ -8,8 +8,15 @@
 
 """Shared public typing helpers for MQT Core."""
 
+from __future__ import annotations
+
 import os  # ruff: ignore[typing-only-standard-library-import]
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from mqt.core.qdmi import CustomJobParameter, CustomSessionParameter
 
 __all__ = ["QDMIJobParameters", "QDMISessionParameters", "QiskitEstimatorOptions", "QiskitSamplerOptions"]
 
@@ -37,6 +44,7 @@ class QDMISessionParameters(TypedDict, total=False):
     custom3: str | None
     custom4: str | None
     custom5: str | None
+    custom_parameters: Mapping[CustomSessionParameter, str | None] | None
 
 
 class QDMIJobParameters(TypedDict, total=False):
@@ -47,6 +55,7 @@ class QDMIJobParameters(TypedDict, total=False):
     custom3: str | bool | float | bytes | None
     custom4: str | bool | float | bytes | None
     custom5: str | bool | float | bytes | None
+    custom_parameters: Mapping[CustomJobParameter, str | bool | float | bytes | None] | None
 
 
 class QiskitSamplerOptions(TypedDict, total=False):

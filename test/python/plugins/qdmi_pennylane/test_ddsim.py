@@ -22,7 +22,7 @@ from mqt.core.mlir import (
     compile_program,
     submit_program,
 )
-from mqt.core.qdmi import Job, ProgramFormat, open_ddsim_device
+from mqt.core.qdmi import CustomSessionParameter, Job, ProgramFormat, open_ddsim_device
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -38,7 +38,13 @@ GRAPH_EDGES = ((0, 1), (0, 2), (1, 2), (2, 3))
 
 @pytest.mark.parametrize(
     ("wires", "parameters", "width"),
-    [(2, {}, 2), (["a", "b", "c"], {}, 3), (None, {}, 65535), (2, {"custom1": "4"}, 4)],
+    [
+        (2, {}, 2),
+        (["a", "b", "c"], {}, 3),
+        (None, {}, 65535),
+        (2, {"custom1": "4"}, 4),
+        (2, {"custom_parameters": {CustomSessionParameter.CUSTOM1: "4"}}, 4),
+    ],
 )
 def test_ddsim_session_width(wires: int | list[str] | None, parameters: QDMISessionParameters, width: int) -> None:
     """Scope implicit sessions to declared wires and preserve explicit overrides."""
