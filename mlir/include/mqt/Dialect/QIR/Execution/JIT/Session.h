@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include "mqt/Dialect/QIR/Execution/JIT/IRRewriter.h"
+
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
@@ -86,6 +88,13 @@ public:
          llvm::raw_ostream* output = &llvm::outs(),
          std::optional<size_t> maxQubits = std::nullopt);
 
+  /// Build a session whose entry point must declare the supplied QIR profile.
+  [[nodiscard]] static llvm::Expected<std::unique_ptr<JitSession>>
+  create(llvm::StringRef irBytes, llvm::StringRef bufferName,
+         Execution execution, std::optional<uint64_t> randomSeed,
+         llvm::raw_ostream* output, std::optional<size_t> maxQubits,
+         llvm::StringRef expectedProfile);
+
   /// Tears down the LLJIT and any JIT'd resources owned by the session.
   ~JitSession();
 
@@ -135,7 +144,21 @@ public:
                                        bool* stateAvailable = nullptr);
 
   /// Whether histogram sampling can group measurement paths.
-  [[nodiscard]] bool canSampleBranches() const { return sampleBranches_; }
+  [[nodiscard]] bool canSampleBranches() const {
+    return branchSampling_ != BranchSampling::PerShot;
+  }
+
+  /// Whether DDSIM can group adaptive counts with its existing worker plan.
+  [[nodiscard]] bool canGroupWorkerCounts() const {
+    return branchSampling_ == BranchSampling::GroupedWithControls;
+  }
+
+  /// Emit histograms grouped by measurement path. The reference is valid only
+  /// during the callback. Concurrent calls require separate runtimes from
+  /// makeWorkerRuntime().
+  llvm::Expected<int64_t> sampleBranchesWithRuntime(
+      Runtime& runtime, size_t shots,
+      llvm::function_ref<void(const std::string&, size_t)> emit);
 
   /// Whether sampling may share the compiled entry point.
   ///
@@ -184,8 +207,7 @@ private:
   std::optional<std::vector<uintptr_t>> samplingOutputs_;
   bool initializesRuntime_ = false;
   bool shareCompiledCode_ = false;
-  bool sampleBranches_ = false;
-  bool tryTerminalSampling_ = false;
+  BranchSampling branchSampling_ = BranchSampling::PerShot;
   size_t quantumCallSites_ = 0;
   Execution execution_;
 
@@ -220,7 +242,7 @@ private:
   ///
   /// Returns an owned error if validation or JIT initialization fails.
   llvm::Error initialize(llvm::orc::ThreadSafeModule loadedModule,
-                         Execution execution);
+                         Execution execution, llvm::StringRef expectedProfile);
 
   /// Tears down the @c LLJIT.
   void deinitialize() const;

@@ -6,9 +6,106 @@
 #
 # Licensed under the MIT License
 
-add_subdirectory(CBit)
-add_subdirectory(MQT)
-add_subdirectory(QC)
-add_subdirectory(QCO)
-add_subdirectory(QIR)
-add_subdirectory(QTensor)
+set(target_name mqt-core-mlir-unittests-dialect)
+add_executable(
+  ${target_name}
+  CBit/IR/test_cbit_ir.cpp
+  MQT/IR/test_mqt_ir.cpp
+  MQT/Transforms/test_classical_simplification.cpp
+  MQT/Transforms/test_global_phase_normalization.cpp
+  MQT/Transforms/test_unused_qubits.cpp
+  MQT/Utils/test_angles.cpp
+  MQT/Utils/test_constant_folding.cpp
+  MQT/Utils/test_gate_powering.cpp
+  MQT/Utils/test_parameters.cpp
+  QC/IR/test_qc_ir.cpp
+  QC/IR/test_qc_modifier_simplification.cpp
+  QC/IR/test_qc_numeric_simplification.cpp
+  QC/Transforms/test_qc_transforms.cpp
+  QCO/IR/test_qco_control_flow_canonicalization.cpp
+  QCO/IR/test_qco_ir.cpp
+  QCO/IR/test_qco_ir_matrix.cpp
+  QCO/IR/test_qco_modifier_simplification.cpp
+  QCO/IR/test_qco_modifier_verification.cpp
+  QCO/IR/test_qco_numeric_simplification.cpp
+  QCO/IR/test_qco_simplification.cpp
+  QCO/IR/test_qco_wire_simplification.cpp
+  QCO/Transforms/Decomposition/test_euler_decomposition.cpp
+  QCO/Transforms/Decomposition/test_multi_controlled_decomposition.cpp
+  QCO/Transforms/Decomposition/test_weyl_decomposition.cpp
+  QCO/Transforms/Mapping/test_mapping.cpp
+  QCO/Transforms/Mapping/test_placement.cpp
+  QCO/Transforms/NativeSynthesis/test_target_synthesis.cpp
+  QCO/Transforms/Optimizations/test_qco_combine_controlled.cpp
+  QCO/Transforms/Optimizations/test_qco_elide_permutations.cpp
+  QCO/Transforms/Optimizations/test_qco_hadamard_lifting.cpp
+  QCO/Transforms/Optimizations/test_qco_measurement_lifting.cpp
+  QCO/Transforms/Optimizations/test_qco_merge_single_qubit_rotation.cpp
+  QCO/Transforms/Optimizations/test_qco_pauli_twirling.cpp
+  QCO/Transforms/Optimizations/test_qco_remove_dead_gates.cpp
+  QCO/Transforms/Optimizations/test_qco_replace_classical_controls.cpp
+  QCO/Transforms/Optimizations/test_qco_reuse_qubits.cpp
+  QCO/Transforms/Optimizations/test_quantum_loop_unroll.cpp
+  QCO/Utils/test_dd_functionality.cpp
+  QCO/Utils/test_drivers.cpp
+  QCO/Utils/test_graph.cpp
+  QCO/Utils/test_layout.cpp
+  QCO/Utils/test_sorting.cpp
+  QCO/Utils/test_unitary_matrix.cpp
+  QCO/Utils/test_wireiterator.cpp
+  QIR/IR/test_qir_ir.cpp
+  QTensor/IR/test_qtensor_canonicalization.cpp
+  QTensor/IR/test_qtensor_ir.cpp
+  QTensor/IR/test_qtensor_pair_canonicalization.cpp
+  QTensor/Transforms/test_qtensor_transforms.cpp
+  QTensor/Utils/test_tensoriterator.cpp)
+target_link_libraries(
+  ${target_name}
+  PRIVATE
+    GTest::gtest_main
+    LLVMSupport
+    MLIRArithDialect
+    MLIRBuiltinToLLVMIRTranslation
+    MLIRCBitDialect
+    MLIRControlFlowDialect
+    MLIRExactUnitaryTest
+    MLIRFuncDialect
+    MLIRIndexDialect
+    MLIRIR
+    MLIRLLVMToLLVMIRTranslation
+    MLIRMathDialect
+    MLIRMemRefDialect
+    MLIRMQTDialect
+    MLIRMQTTransforms
+    MLIRMQTUtils
+    MLIRParser
+    MLIRPass
+    MLIRQCDialect
+    MLIRQCODDFunctionality
+    MLIRQCODialect
+    MLIRQCOMatrix
+    MLIRQCOProgramBuilder
+    MLIRQCOPrograms
+    MLIRQCOToQC
+    MLIRQCOTransforms
+    MLIRQCOUtils
+    MLIRQCProgramBuilder
+    MLIRQCPrograms
+    MLIRQCToQCO
+    MLIRQCTransforms
+    MLIRQIRProgramBuilder
+    MLIRQIRPrograms
+    MLIRQTensorDialect
+    MLIRQTensorTransforms
+    MLIRQTensorUtils
+    MLIRSCFDialect
+    MLIRSupport
+    MLIRSupportMQT
+    MLIRTargetLLVMIRExport
+    MLIRTransforms
+    MQT::CoreDD
+    MQTCompilerPipeline
+    MQTCompilerTarget)
+mqt_mlir_configure_unittest_target(${target_name} REQUIRES_EH UNITY_GROUP_BY_DIRECTORY SHARDS 8)
+
+add_subdirectory(QIR/Execution)

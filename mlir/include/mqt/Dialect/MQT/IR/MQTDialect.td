@@ -42,14 +42,6 @@ def MQTDialect : Dialect {
     transformations that may change qubit identity. Raw IR editors must preserve,
     update, or discard the layout when changing qubit identity or order.
 
-    `mqt.placement_order` is an internal dense i64 array on the module.
-    Placement records each program qubit's dense target vertex in logical router
-    order, including idle program qubits. Its length excludes unused target sites.
-    Separate and serialized passes retain the program width and search ordering.
-    Routing checks distinct in-range vertices and requires every active root in
-    the array. It completes unused sites in ascending order and consumes the
-    attribute. It does not replace source provenance in `mqt.layout`.
-
     `mqt.source_qubit_count` records the input count during target preparation.
     Placement consumes it when publishing the completed layout. A layout
     without `sites` on a prepared module uses source indices as its circuit
@@ -86,19 +78,25 @@ def MQTDialect : Dialect {
     needed for those behaviors in the explicit attributes above.
 
     `mqt.entry_point` marks the single public, defined `func.func` program entry
-    in a module. QC/QCO entries cannot return quantum values. Their classical
-    results are program data; an entry with no outputs returns no values. QIR conversion records supported bit outputs and generates
+    in a module. Every other function in the module is private. QC/QCO entries
+    return classical program data or no values. QIR conversion records
+    supported bit outputs and generates
     an `i64` zero execution status. It rejects other scalar program outputs.
-    Dynamic quantum allocations (`qc.alloc`, `qco.alloc`,
-    qubit `memref.alloc`, and `qtensor.alloc`) must appear directly in its
-    entry block. Other functions receive quantum resources as arguments;
-    they cannot allocate them. Classical allocations and static device-site
-    references are not subject to this restriction. A program cannot mix
-    static device-site references with quantum allocation operations. A fixed
-    register size does not make an allocation a static device-site reference.
+    A dynamic quantum allocation (`qc.alloc`, `qco.alloc`,
+    qubit `memref.alloc`, or `qtensor.alloc`) directly in its entry block may
+    live until the program ends. Any other dynamic quantum allocation must be
+    released in the block that allocates it: by `qc.dealloc` or
+    `memref.dealloc`, or by following the QCO value to `qco.sink` or
+    `qtensor.dealloc`. Mapping and QIR conversion accept only entry-block
+    allocations. Classical allocations and static device-site references are
+    not subject to these restrictions. A program cannot mix static device-site
+    references with quantum allocations. A fixed register size does not make
+    an allocation a static device-site reference.
+
     `mqt.unitary` marks a private function that defines a unitary operation.
     Its body admits unitary operations and memory-effect-free, region-free
-    classical computation. Statically bounded `scf.for` loops may contain these
+    classical computation. A marked function cannot allocate or release scratch
+    qubits. Statically bounded `scf.for` loops may contain these
     operations and nested bounded loops. QCO loop results must continue their
     loop-carried qubits positionally. Other control flow is unsupported;
     quantum modifier bodies exclude loops. Parameter computation is
@@ -118,7 +116,6 @@ def MQTDialect : Dialect {
       "::mlir::IntegerAttr":$input_id, "::mlir::DictionaryAttr":$layout,
       "::mlir::StringAttr":$source_name,
       "::mlir::DenseI64ArrayAttr":$source_qubit_indices,
-      "::mlir::DenseI64ArrayAttr":$placement_order,
       "::mlir::DictionaryAttr":$parameter_group,
       "::mlir::StringAttr":$register_name, "::mlir::UnitAttr":$entry_point,
       "::mlir::UnitAttr":$unitary);
@@ -177,7 +174,6 @@ def DurationUnitAttr : MQTAttr<"DurationUnit", "duration_unit"> {
   }];
   let parameters = (ins "StringAttr":$unit, "FloatAttr":$scale_factor);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def SiteAttr : MQTAttr<"Site", "site"> {
@@ -190,7 +186,6 @@ def SiteAttr : MQTAttr<"Site", "site"> {
   let parameters = (ins "int64_t":$id, OptionalParameter<"StringAttr">:$name,
       MQTOptionalUInt64Parameter<>:$t1, MQTOptionalUInt64Parameter<>:$t2);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def CouplingAttr : MQTAttr<"Coupling", "coupling"> {
@@ -202,7 +197,6 @@ def CouplingAttr : MQTAttr<"Coupling", "coupling"> {
   }];
   let parameters = (ins "int64_t":$source, "int64_t":$target);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def SiteTupleAttr : MQTAttr<"SiteTuple", "site_tuple"> {
@@ -218,7 +212,6 @@ def SiteTupleAttr : MQTAttr<"SiteTuple", "site_tuple"> {
       MQTOptionalUInt64Parameter<>:$duration,
       OptionalParameter<"FloatAttr">:$fidelity);
   let assemblyFormat = "`<` $sites (`,` struct($duration, $fidelity)^)? `>`";
-  let genVerifyDecl = 1;
 }
 
 def OperationArityAttr : MQTAttr<"OperationArity", "operation_arity"> {
@@ -232,7 +225,6 @@ def OperationArityAttr : MQTAttr<"OperationArity", "operation_arity"> {
   let parameters = (ins EnumParameter<OperationArityKind>:$kind,
       "uint64_t":$value);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def NativeOperationAttr : MQTAttr<"NativeOperation", "native_operation"> {
@@ -264,7 +256,6 @@ def NativeOperationAttr : MQTAttr<"NativeOperation", "native_operation"> {
       OptionalParameter<"StringAttr">:$canonical_name,
       OptionalParameter<"ArrayAttr">:$parameter_bounds);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def CompilationTargetAttr : MQTAttr<"CompilationTarget", "compilation_target"> {
@@ -276,6 +267,8 @@ def CompilationTargetAttr : MQTAttr<"CompilationTarget", "compilation_target"> {
     marker denotes a target without device sites or placement constraints.
     Gate-set synthesis preserves the program qubit interface, including idle
     inputs and terminal permutations.
+    The target attributes record facts without checking them; `CompilerTarget`
+    checks every target rule when it is built from this attribute.
 
     The following target has two explicitly connected sites and one native
     operation:
@@ -299,7 +292,6 @@ def CompilationTargetAttr : MQTAttr<"CompilationTarget", "compilation_target"> {
       MQTArrayRefParameter<"NativeOperationAttr">:$operations,
       OptionalParameter<"UnitAttr">:$gate_set);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def PayloadEncoding : I32EnumAttr<"PayloadEncoding", "Payload encoding",
@@ -388,7 +380,8 @@ def TargetEnvAttr : MQTAttr<"TargetEnv", "target_env"> {
   let summary = "Selected hardware target and execution format";
   let description = [{
     Combines typed compiler-target facts with the selected execution format and
-    supported program features.
+    supported program features. During staged compilation, an optional routing
+    target limits placement to the usable sites.
 
     The following environment pairs a one-site target with a producer-defined
     execution format:
@@ -405,7 +398,17 @@ def TargetEnvAttr : MQTAttr<"TargetEnv", "target_env"> {
     ```
   }];
   let parameters = (ins "CompilationTargetAttr":$compilation_target,
-      "PayloadSpecAttr":$payload_specification);
+      "PayloadSpecAttr":$payload_specification,
+      OptionalParameter<"CompilationTargetAttr">:$routing_target);
+  let builders = [AttrBuilder<
+      (ins "CompilationTargetAttr":$target, "PayloadSpecAttr":$payload), [{
+    return $_get($_ctxt, target, payload, CompilationTargetAttr{});
+  }]>];
+  let extraClassDeclaration = [{
+    TargetEnvAttr withRoutingTarget(CompilationTargetAttr target) const {
+      return get(getContext(), getCompilationTarget(), getPayloadSpecification(), target);
+    }
+  }];
   let assemblyFormat = "`<` struct(params) `>`";
 }
 

@@ -24,6 +24,9 @@
 
 namespace mlir::mqt {
 
+/// Module attribute that holds the QubitLayout.
+inline constexpr llvm::StringLiteral kLayoutAttr = "mqt.layout";
+
 /// Number of input slots being tracked until placement publishes the layout.
 inline constexpr llvm::StringLiteral kSourceQubitCountAttr =
     "mqt.source_qubit_count";
@@ -31,12 +34,6 @@ inline constexpr llvm::StringLiteral kSourceQubitCountAttr =
 /// Input slot IDs retained through tensor shrinking and consumed by placement.
 inline constexpr llvm::StringLiteral kSourceQubitIndicesAttr =
     "mqt.source_qubit_indices";
-
-/// Program-qubit router order mapped to dense target vertices between passes.
-///
-/// The array length excludes unused target sites.
-inline constexpr llvm::StringLiteral kPlacementOrderAttr =
-    "mqt.placement_order";
 
 /// Layout metadata; see the MQT dialect reference for the schema.
 ///

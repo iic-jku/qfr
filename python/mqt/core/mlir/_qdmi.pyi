@@ -9,14 +9,44 @@
 """Shared native QDMI execution support."""
 
 from collections.abc import Sequence
+from typing import Annotated, overload
+
+import numpy as np
+from numpy.typing import NDArray
 
 import mqt.core.mlir
 import mqt.core.qdmi
 
-class Context:
-    """Retain a QDMI device, target snapshot, and default job parameters."""
+class Readout:
+    """Logical outcomes of a completed QDMI job, with bit zero on the left."""
 
-    def __init__(self, device: mqt.core.qdmi.Device) -> None:
+    def __init__(
+        self,
+        job: mqt.core.qdmi.Job,
+        result_width: int,
+        shots: int,
+        program_index: int = 0,
+        result_layout: mqt.core.mlir.ResultLayout | None = None,
+    ) -> None: ...
+    @overload
+    def counts(self) -> dict[str, int]:
+        """Return counts for all output bits."""
+
+    @overload
+    def counts(self, bits: Sequence[int]) -> dict[str, int]:
+        """Return counts in the requested bit order."""
+
+    def probabilities(
+        self, bits: Sequence[int]
+    ) -> Annotated[NDArray[np.float64], {"shape": (None,), "order": "C", "device": "cpu"}]:
+        """Return probabilities in the requested bit order."""
+
+class Context:
+    """Retain a QDMI device and target snapshot."""
+
+    def __init__(
+        self, device: mqt.core.qdmi.Device, *, program_format: mqt.core.qdmi.ProgramFormat | None = None
+    ) -> None:
         """Create an execution context from an open device."""
 
     @property
@@ -28,19 +58,9 @@ class Context:
     ) -> dict[mqt.core.qdmi.ProgramFormat, mqt.core.mlir.TargetEnvironment]:
         """Validate all format groups before submitting any program.
 
-        Programs compiled against this context reuse its target snapshot. Other groups
-        obtain a fresh destination snapshot. Returns destinations indexed by format.
-        """
-
-    def submit(self, program: mqt.core.mlir.CompiledProgram, num_shots: int) -> mqt.core.qdmi.Job:
-        """Submit one compiled program with the retained job parameters.
-
-        Args:
-            program: Program compiled for this context's target environment.
-            num_shots: Nonnegative number of execution shots.
-
-        Returns:
-            The submitted QDMI job, without waiting for completion.
+        Programs compiled for this context's environment, or a copy of it, reuse its
+        target snapshot. Other groups obtain a fresh destination snapshot. Returns
+        destinations indexed by format.
         """
 
     def try_submit(
@@ -48,6 +68,7 @@ class Context:
         programs: Sequence[mqt.core.mlir.CompiledProgram],
         num_shots: int,
         *,
+        seed: int | None = None,
         custom1: str | bool | float | bytes | None = None,
         custom2: str | bool | float | bytes | None = None,
         custom3: str | bool | float | bytes | None = None,
@@ -60,16 +81,13 @@ class Context:
         Args:
             programs: Programs with one payload format.
             num_shots: Nonnegative shot count applied to every program.
+            seed: Optional base seed for the program group.
             custom1: First provider-specific job parameter.
             custom2: Second provider-specific job parameter.
             custom3: Third provider-specific job parameter.
             custom4: Fourth provider-specific job parameter.
             custom5: Fifth provider-specific job parameter.
             destination: Validated destination from prepare, or this context's snapshot.
-
-        A supplied custom parameter replaces the retained parameter set for this call.
-        The context itself is unchanged. With no supplied custom parameters, use the
-        retained defaults.
         """
 
     def supports(
@@ -78,6 +96,7 @@ class Context:
         count: int,
         num_shots: int,
         *,
+        seed: int | None = None,
         custom1: str | bool | float | bytes | None = None,
         custom2: str | bool | float | bytes | None = None,
         custom3: str | bool | float | bytes | None = None,
@@ -90,6 +109,7 @@ class Context:
             program_format: Payload format of every program.
             count: Positive number of programs in the job.
             num_shots: Nonnegative shot count applied to every program.
+            seed: Optional base seed for the program group.
             custom1: First provider-specific job parameter.
             custom2: Second provider-specific job parameter.
             custom3: Third provider-specific job parameter.
@@ -99,6 +119,4 @@ class Context:
         Returns:
             False if the device declines this format and count with these parameters.
             A supported size can still be declined for its actual programs.
-
-        Custom parameters follow the same rules as in try_submit.
         """

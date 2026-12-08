@@ -1,0 +1,36 @@
+{
+  "schema-version": 1,
+  "name": "Native Alias Test Device",
+  "numQubits": 2,
+  "durationUnit": {
+    "unit": "ns",
+    "scaleFactor": 1.0
+  },
+  "qubitProperties": {
+    "defaults": {},
+    "overrides": []
+  },
+  "couplings": [[0, 1]],
+  "operations": [
+    {
+      "name": "gpi",
+      "numQubits": 1,
+      "numParameters": 1
+    },
+    {
+      "name": "gpi2",
+      "numQubits": 1,
+      "numParameters": 1
+    },
+    {
+      "name": "sqrt_iswap",
+      "numQubits": 2,
+      "numParameters": 0
+    },
+    {
+      "name": "measure",
+      "numQubits": 1,
+      "numParameters": 0
+    }
+  ]
+}

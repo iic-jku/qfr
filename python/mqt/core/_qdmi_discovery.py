@@ -25,27 +25,25 @@ _ENTRY_POINT_GROUP = "mqt.core.qdmi.manifests"
 
 def _manifest_paths(entry: EntryPoint) -> list[Path]:
     module_parts = entry.value.split(".")
-    if not module_parts or not all(part.isidentifier() for part in module_parts):
+    if not all(part.isidentifier() for part in module_parts):
         msg = f"invalid module anchor {entry.value!r}"
         raise ValueError(msg)
 
     distribution = entry.dist
-    if distribution is None or distribution.files is None:
+    if distribution is None or (files := distribution.files) is None:
         msg = "distribution has no file list"
         raise ValueError(msg)
 
     prefix = PurePosixPath(*module_parts)
-    matches = []
-    for file in distribution.files:
-        candidate = PurePosixPath(str(file))
-        if ".." in candidate.parts or not candidate.name.endswith(".qdmi.json"):
-            continue
-        if candidate.is_relative_to(prefix):
-            matches.append(file)
-    if not matches:
+    paths = [
+        Path(str(distribution.locate_file(file))).absolute()
+        for file in files
+        if file.name.endswith(".qdmi.json") and file.is_relative_to(prefix) and ".." not in file.parts
+    ]
+    if not paths:
         msg = f"no device manifests below {prefix}"
         raise ValueError(msg)
-    return [Path(str(distribution.locate_file(match))) for match in matches]
+    return paths
 
 
 def discover_qdmi_manifests(add_manifest: Callable[[Path], None]) -> None:

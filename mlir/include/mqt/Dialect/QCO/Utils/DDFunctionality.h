@@ -26,6 +26,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <span>
 #include <string>
@@ -160,7 +161,7 @@ FailureOr<std::vector<dd::fp>> expectationValues(
 ///
 /// @param func QCO function to sample.
 /// @param shots Number of samples.
-/// @param seed RNG seed. Zero selects nondeterministic seeding.
+/// @param seed RNG seed. Omit for nondeterministic seeding.
 /// @param argumentBindings Scalar values and dynamic QTensor argument sizes.
 /// @param shotResults Optional individual outcomes in unspecified order,
 /// cleared then filled during sampling. On failure, it may contain an
@@ -172,7 +173,8 @@ FailureOr<std::vector<dd::fp>> expectationValues(
 /// Terminal sampling uses one simulation for all shots.
 /// @return Outcome counts, or failure for an unsupported program.
 FailureOr<std::map<std::string, size_t>>
-sample(func::FuncOp func, size_t shots, uint64_t seed = 0,
+sample(func::FuncOp func, size_t shots,
+       std::optional<uint32_t> seed = std::nullopt,
        const DDArgumentBindings& argumentBindings = DDArgumentBindings(),
        std::vector<std::string>* shotResults = nullptr,
        DDSamplingState* retainedState = nullptr,
@@ -184,7 +186,7 @@ sample(func::FuncOp func, size_t shots, uint64_t seed = 0,
 /// and returns a total grant from one through the request; the caller releases
 /// that grant after sampling.
 FailureOr<std::map<std::string, size_t>>
-sample(func::FuncOp func, size_t shots, uint64_t seed,
+sample(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
        const DDArgumentBindings& argumentBindings,
        std::vector<std::string>* shotResults, DDSamplingState* retainedState,
        const DDExecutionOptions& options, size_t workers,
@@ -198,7 +200,7 @@ sample(func::FuncOp func, size_t shots, uint64_t seed,
 /// and returns the total grant (including that slot), between one and the
 /// request. The caller releases the external grant after sampling returns.
 LogicalResult
-sampleShots(func::FuncOp func, size_t shots, uint64_t seed,
+sampleShots(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
             std::vector<std::string>& shotResults,
             const DDArgumentBindings& argumentBindings = DDArgumentBindings(),
             DDSamplingState* retainedState = nullptr,

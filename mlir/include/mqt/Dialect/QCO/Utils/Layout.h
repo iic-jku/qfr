@@ -164,14 +164,6 @@ public:
     return std::tuple{getHardwareIndex(static_cast<size_t>(progs))...};
   }
 
-  /// Lookup and return multiple program indices at once.
-  template <typename... HwIndices>
-    requires(sizeof...(HwIndices) > 0) &&
-            ((std::is_convertible_v<HwIndices, size_t>) && ...)
-  [[nodiscard]] auto getProgramIndices(HwIndices... hws) const {
-    return std::tuple{getProgramIndex(static_cast<size_t>(hws))...};
-  }
-
   /// Return true if `hw` currently has a program qubit assigned to it.
   [[nodiscard]] bool hasProgramAt(size_t hw) const {
     assert(hw < hardwareToProgram_.size() && "hardware index out of bounds");

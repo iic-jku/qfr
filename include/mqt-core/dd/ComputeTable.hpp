@@ -94,15 +94,8 @@ public:
   /// @param result The result of the operation
   void insert(const LeftOperandType& leftOperand,
               const RightOperandType& rightOperand, const ResultType& result) {
-    allocate();
-    const auto key = hash(leftOperand, rightOperand);
-    if (valid[key]) {
-      ++stats.collisions;
-    } else {
-      stats.trackInsert();
-      valid[key] = true;
-    }
-    table[key] = {leftOperand, rightOperand, result};
+    insertAt(hash(leftOperand, rightOperand), leftOperand, rightOperand,
+             result);
   }
 
   /// Look up a result in the compute table
@@ -112,26 +105,8 @@ public:
   /// @return A pointer to the result if it is found, otherwise nullptr.
   ResultType* lookup(const LeftOperandType& leftOperand,
                      const RightOperandType& rightOperand) {
-    ResultType* result = nullptr;
-    ++stats.lookups;
-    if (table.empty()) {
-      return result;
-    }
-    const auto key = hash(leftOperand, rightOperand);
-    if (!valid[key]) {
-      return result;
-    }
-
-    auto& entry = table[key];
-    if (entry.leftOperand != leftOperand) {
-      return result;
-    }
-    if (entry.rightOperand != rightOperand) {
-      return result;
-    }
-
-    ++stats.hits;
-    return &entry.result;
+    const auto key = table.empty() ? 0U : hash(leftOperand, rightOperand);
+    return lookupAt(key, leftOperand, rightOperand);
   }
 
   /// Clear the compute table
@@ -168,6 +143,37 @@ public:
   }
 
 private:
+  // Recursive calls can replace a bucket's contents, but its index stays valid.
+  ResultType* lookupAt(const size_t key, const LeftOperandType& leftOperand,
+                       const RightOperandType& rightOperand) {
+    ++stats.lookups;
+    if (table.empty() || !valid[key]) {
+      return nullptr;
+    }
+
+    auto& entry = table[key];
+    if (entry.leftOperand != leftOperand ||
+        entry.rightOperand != rightOperand) {
+      return nullptr;
+    }
+
+    ++stats.hits;
+    return &entry.result;
+  }
+
+  void insertAt(const size_t key, const LeftOperandType& leftOperand,
+                const RightOperandType& rightOperand,
+                const ResultType& result) {
+    allocate();
+    if (valid[key]) {
+      ++stats.collisions;
+    } else {
+      stats.trackInsert();
+      valid[key] = true;
+    }
+    table[key] = {leftOperand, rightOperand, result};
+  }
+
   void allocate() {
     if (!table.empty()) {
       return;

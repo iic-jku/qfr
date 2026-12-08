@@ -35,10 +35,12 @@ def test_compiled_qir_preserves_phase_and_program(output: OutputFormat) -> None:
     before = str(program)
     np.testing.assert_allclose(program.simulate(), expected, atol=1e-12)
     np.testing.assert_allclose(simulate(program), expected, atol=1e-12)
-    counts = program.sample(shots=1024, seed=71)
+    # nanobind accepts NumPy integer scalars through the integer protocol.
+    counts = program.sample(shots=1024, seed=np.uint32(2**32 - 1))  # ty: ignore[invalid-argument-type]
     assert set(counts) == {"10", "11"}
     assert abs(counts["11"] - 512) < 6 * np.sqrt(1024 / 4)
-    assert sample(program, shots=1024, seed=71) == counts
+    assert sample(program, shots=1024, seed=2**32 - 1) == counts
+    assert program.sample(shots=0) == {}
     assert str(program) == before
 
 
@@ -56,6 +58,7 @@ def test_base_payload_order(*, bitcode: bool) -> None:
 def test_adaptive_feedback_and_reset(*, bitcode: bool) -> None:
     """Feedback samples agree analytically and cannot yield a coherent state."""
     payload = (ROOT / "feedback.bc").read_bytes() if bitcode else (ROOT / "feedback.ll").read_text()
+    assert sample(payload, shots=0) == {}
     counts = sample(payload, shots=1024, seed=71)
     assert set(counts) == {"000", "011"}
     assert abs(counts["011"] - 512) < 6 * np.sqrt(1024 / 4)
@@ -76,7 +79,7 @@ def test_raw_phase_and_failure_recovery(*, abort: bool) -> None:
         )
         failed += "\ndeclare ptr @__quantum__rt__array_create_1d(i32, i64)\n"
     else:
-        failed = payload.replace("ret i64 0", "ret i64 42")
+        failed = (ROOT / "asymmetric.ll").read_text().replace("ret i64 0", "ret i64 42")
     with pytest.raises(RuntimeError, match="QIR execution failed"):
         simulate(failed)
     np.testing.assert_allclose(simulate(payload), expected, atol=1e-12)

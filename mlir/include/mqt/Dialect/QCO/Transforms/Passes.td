@@ -186,9 +186,11 @@ def UnrollLoopsForPayload : PayloadControlFlowPass<"unroll-loops-for-payload"> {
     loops remain unchanged.
     Local classical memory is promoted and static branches fold between
     expansion rounds, exposing constant accesses and nested loop bounds.
-    In target-environment mode, tensor-carrying loops remain indexed for Adaptive
-    QIR on all-to-all targets whose native operations have no site tuples. Other
-    cases require fixed quantum indices and specialize these loops. Scalar loops
+    In target-environment mode, Adaptive QIR can retain tensor indices on an
+    all-to-all target when its native operations work at every placement.
+    Site-restricted extras are also allowed when a synthesis basis covers
+    unknown sites and any advertised measurement or reset does too. Other
+    targets require fixed indices and specialize tensor-carrying loops. Scalar loops
     remain when supported by the payload. Run QCO cleanup first to move
     complete constant-slot tensor accesses outside structured control flow.
     Constant inner sweeps can become scalar-qubit loops after tensor cleanup,
@@ -242,8 +244,9 @@ def ElidePermutations : Pass<"elide-permutations", "mlir::ModuleOp"> {
     permutations where resource identity or region interfaces require them.
     Fixed physical qubits, modifier bodies, regions that capture quantum values,
     and unstructured function bodies retain their wiring. Dynamic tensor
-    accesses reconcile pending permutations on that tensor. Programs without
-    SWAPs that can be elided remain unchanged.
+    accesses reconcile pending permutations on that tensor. At terminal
+    readout, tagged tensor registers can share an output permutation. Their
+    disposal follows the last access to the underlying qubits.
 
     Programs without source labels keep their physical output order:
     permutations are reconciled before measurements and function exits.
@@ -253,97 +256,45 @@ def ElidePermutations : Pass<"elide-permutations", "mlir::ModuleOp"> {
     an imported Qiskit `final_layout` takes. Placement composes that layout
     into the published qubit layout.
 
+    With `terminal-only`, the pass only elides SWAPs in the straight-line
+    suffix of the entry block that follows its last non-SWAP multi-qubit
+    operation, reset, region, or opaque quantum boundary. Intermediate
+    measurements and disposal also end the suffix. Single-qubit gates may
+    follow those SWAPs. Earlier SWAPs remain, so a program already routed for a
+    sparse topology keeps its local interactions. This mode requires source
+    labels from `mqt-target-prepare`; other programs remain unchanged. Target
+    compilation uses it for explicit coupling graphs, and the
+    `elide-terminal-swaps` pipeline is a shorthand for it.
+
     Run after inlining and cleanup, before fusion and placement.
   }];
+  let options = [Option<"terminalOnly", "terminal-only", "bool",
+                        /*default=*/"false",
+                        "Only record the terminal SWAPs of the entry block.">];
 }
 
-def ElideTerminalSwapsPass : Pass<"elide-terminal-swaps", "mlir::ModuleOp"> {
-  let dependentDialects = ["mlir::qco::QCODialect",
-                           "mlir::qtensor::QTensorDialect",
-                           "mlir::arith::ArithDialect"];
-  let summary = "Record terminal SWAPs in the layout before placement";
-  let description = [{
-    Restricts `elide-permutations` to SWAPs in the straight-line suffix of the
-    entry block that follows its last non-SWAP multi-qubit operation, reset,
-    region, or opaque quantum boundary. Intermediate measurements and disposal
-    also end the suffix. Single-qubit gates may follow those SWAPs. Earlier
-    SWAPs remain, so a program already routed for a sparse topology keeps
-    its local interactions.
-
-    Requires source labels from `mqt-target-prepare` and records the output
-    permutation for placement like `elide-permutations`. Other programs remain
-    unchanged. Target compilation uses this pass for explicit coupling graphs.
-  }];
-}
-
-class QCOPlacementRoutingPass<string argument>
-    : Pass<argument, "mlir::ModuleOp"> {
-  list<Option> routingOptions =
-      [Option<"nlookahead", "nlookahead", "std::size_t", "20",
-              "The number of lookahead steps.">,
-       Option<"alpha", "alpha", "float", "1.0F",
-              "The alpha cost factor. Must be finite and > 0.">,
-       Option<"lambda", "lambda", "float", "0.5F",
-              "The lambda factor in the cost function.">,
-       Option<"niterations", "niterations", "std::size_t", "2",
-              "The maximum number of forwards and backwards traversals to "
-              "improve the initial layout. Must be >= 0.">,
-       Option<
-           "ntrials", "ntrials", "std::size_t",
-           "std::max(8U, llvm::hardware_concurrency().compute_thread_count())",
-           "The total number of greedy/identity/random trials of "
-           "the forwards and backwards mechanism. Defaults to "
-           "the available logical CPU count, with a minimum of 8. Must be > "
-           "0.">,
-       Option<"seed", "seed", "std::size_t", "42",
-              "A seed used for randomization.">,
-       Option<"searchMemoryLimit", "search-memory-limit", "size_t",
-              "256UL * 1024 * 1024",
-              "Estimated node and layout bytes per search. "
-              "Zero disables node expansion.">];
-  let options = routingOptions;
-}
-
-def PlacementPass : QCOPlacementRoutingPass<"place-qubits"> {
+def PlacementPass : Pass<"place-qubits", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::qco::QCODialect",
                            "mlir::qtensor::QTensorDialect"];
-  let summary = "Select and materialize an initial qubit layout";
+  let summary = "Assign physical sites without routing";
   let description = [{
-    Assigns dynamic scalar qubits and supported flat tensor allocations to target
-    sites without inserting routing SWAPs. All-to-all targets keep deterministic
-    identity placement and retain supported indexed tensors. Explicit targets use
-    executable identity/path shortcuts, bounded topology search, and weighted
-    greedy, identity, and random starts. Candidate refinement and scoring reuse
-    the router read-only with the same native-cost and memory limits.
-    Inputs outside the router's structural contract retain deterministic
-    identity or indexed placement.
+    Assign dynamically allocated qubits to sites of the attached target in
+    deterministic order. Already placed programs remain unchanged. This does
+    not enforce adjacency; use `place-and-route` for sparse topologies.
 
-    Bounded topology search checks at most 100,000 candidate vertex assignments.
-    Failure to find an embedding, including budget exhaustion, falls back to the
-    normal routed-layout candidates; it does not fail placement.
-
-    The pass materializes static target sites and publishes source provenance
-    through `mqt.layout`. On explicit targets, the internal
-    `mqt.placement_order` permutation preserves logical router indices across
-    pass serialization; `place-and-route` validates and consumes it. Placement
-    alone does not guarantee target-adjacent gates. Run routing next with the
-    same refinement/scoring options to preserve the selected cost model.
-    Already static programs keep their placement.
+    Input qubit labels prepared by `mqt-target-prepare` produce layout metadata,
+    including any output permutation recorded by `elide-permutations`. Supported tensor and control-flow forms follow the
+    placement requirements of target compilation.
   }];
 }
 
-def MappingPass : QCOPlacementRoutingPass<"place-and-route"> {
+def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::qco::QCODialect"];
-  let summary = "Route placed qubits, placing dynamic input when needed";
+  let summary = "Place and route a program for an explicit target topology";
   let description = [{
-    This pass routes static qubits on a `CompilerTarget`. It consumes the layout
-    selected by `place-qubits`, or accepts explicitly assigned static sites.
-    For compatibility, dynamic input first uses default placement. The standalone
-    placement pass selects the initial layout. Both passes share the routing engine
-    for read-only candidate refinement and final SWAP insertion. Existing
-    physical `mqt.layout` metadata must cover the full target with `sites` in
-    target order; the pass rejects incompatible metadata before routing.
-    The pass requires an explicit undirected coupling topology: arbitrary one-qubit
+    This pass maps top-level scalar and tensor-backed dynamically allocated
+    qubits in a quantum program to the static sites of a `CompilerTarget`. It
+    requires an explicit undirected coupling topology: arbitrary one-qubit
     operations pass through, and every two-qubit operation is routed to
     adjacent target vertices. Higher-arity unitaries must be decomposed before
     mapping. Target-defined site identifiers are retained in the resulting
@@ -365,9 +316,9 @@ def MappingPass : QCOPlacementRoutingPass<"place-and-route"> {
     remain terminal. Placement preserves the logical classification while
     inserting SWAPs and threading physical workspace through regions.
 
-    When dynamic qubits remain, compatibility placement first selects and
-    materializes an initial layout. The layout covers the complete target.
-    The pass materializes all target sites as routing workspace
+    First, the pass assigns each allocated program qubit to a device site.
+    This initial assignment is called the initial layout. The layout covers the
+    complete target. The pass materializes all target sites as routing workspace
     and carries them through structured control flow. Cleanup after mapping
     removes unused sites. The pass traverses the circuit
     and inserts `qco.swap` operations to ensure that all two-qubit operations
@@ -398,7 +349,7 @@ def MappingPass : QCOPlacementRoutingPass<"place-and-route"> {
     Where:
 
     - `p` is the dynamic-to-static mapping associated with search node `n`.
-    - `window` contains at most `1 + nlookahead` two-qubit operations in program order.
+    - `window` contains at most `1 + nlookahead` two-qubit operations in wire-frontier order.
     - `cost(n)` is the accumulated SWAP cost from the root to node `n`.
       Without native costs, each SWAP costs one.
     - `swapCost` is the uniform standalone SWAP cost, or one without native costs.
@@ -436,62 +387,52 @@ def MappingPass : QCOPlacementRoutingPass<"place-and-route"> {
     Queue, visited-map, allocator, and linear fallback workspace overhead are
     additional. Each concurrent trial reuses this bounded storage across its
     searches and releases it when the trial finishes. Final SWAP insertion uses
-    separate storage after the trials finish. Target distance caches and
-    O(number of sites) wire, layout, and optional native-cost state for each
-    live region are separate; this is not a process memory limit. Candidate scoring
-    does not clone IR or execute native-synthesis passes. A shared immutable
-    table holds at most 1024 precomputed numerical native counts (about 264 KiB
-    of payload plus indexing). Each live region's tracker caches up to 64
-    additional counts (about 17 KiB). Exact matrix, entangler, and compilation
-    seed matches preserve numerical results; misses use normal analysis.
+    separate storage after the trials finish. Target distance caches, wire
+    layouts, and native-cost tracking use additional memory. Concurrent trials
+    share precomputed Weyl coordinates for repeated two-qubit matrices and
+    keep their own numerical caches.
 
-    To iteratively refine the mapping, the pass performs multiple forward and backward traversals of the circuit. In
-    each traversal, the pass routes the circuit and updates the dynamic-to-static mapping based on the routing decisions
-    made during that traversal. By performing multiple traversals, the pass can iteratively refine the mapping and
-    potentially find a more optimal solution. This behavior is controlled by the `niterations` parameter.
+    For straight-line scalar interactions and scalar `scf.for` loops with
+    positive static trip counts, the pass first checks the identity layout.
+    Nested loops contribute interaction weights according to their trip counts.
+    For disjoint paths and isolated program qubits, the pass also tries to
+    embed all paths along a single walk on the target. The walk prefers
+    neighbors with fewer unused edges. A bounded embedding search also tries the
+    full interaction graph. When discarding the least frequent edges retains
+    at least 80% of interactions, it can try that subgraph. Both searches
+    share up to 100,000 attempted assignments. The remaining gates still route.
+    A complete embedding skips trials when scoring SWAPs. With native scoring,
+    each adjacent candidate needs one forward traversal. On a uniform CZ or CX
+    target, a forest of single-use controlled Pauli gates already attains one
+    entangler per edge, so a complete embedding can skip trials there too.
+    Otherwise the greedy layout places frequently interacting qubits near each
+    other. Other control flow and
+    zero or unknown trip counts use identity and random starts.
 
-    Programs with supported control flow keep the identity layout immediately
-    when all two-qubit interactions are already adjacent on the target.
-    This avoids constructing and refining alternative layouts.
+    The `ntrials` option sets the number of starting layouts to generate.
+    The pass tries the greedy layout when available, then identity if a slot
+    remains, and fills the rest of the slots with seeded random layouts.
+    A distinct embedding can replace the last random start. When no embedding
+    fills that slot, the mapper tries up to four exchanges
+    in the greedy layout. A budget of one million pair and neighbor visits
+    limits the number of complete exchange sweeps.
+    Each exchange reduces the sum of interaction frequencies times site
+    distances and may move a qubit to an unused site. A distinct improved
+    layout replaces the last distinct random start.
+    It refines each distinct starting layout once. Each trial performs up to
+    `niterations` rounds of forward and backward routing, stopping when both
+    the layout and wire cursors repeat at the end of a round. With zero
+    rounds the starting layouts are compared directly.
 
-    Otherwise, the pass option `ntrials` determines the number of initial refinement trials:
-    a greedy layout when available, then identity if a slot remains, and random
-    layouts for the remaining slots. Every trial uses up to `niterations`
-    refinement rounds, stopping when a round leaves both the layout and wire
-    cursors unchanged. Final scoring starts from the original wire roots; zero
-    scores the initial layouts directly.
-    The defaults are at least eight trials and two refinement rounds. The trial
-    count uses the number of available logical CPUs reported by LLVM, taking CPU
-    affinity into account, with a minimum of eight. Disabling multithreading
-    runs the same trials sequentially; it does not reduce the trial count.
-    If compiled with multi-threading on, these trials will be executed in parallel.
-    Set both `ntrials` and `seed` explicitly for reproducible results across
-    machines with different CPU counts.
+    The default is two refinement rounds. The default trial count is the
+    number of logical CPUs available to LLVM, with a minimum of eight.
+    Disabling multithreading runs the same trials sequentially. Set both
+    `ntrials` and `seed` for reproducible choices across machines.
 
-    For programs with two-qubit interactions, the pass also constructs an
-    interaction-weighted greedy layout. Statically counted scalar-qubit
-    `scf.for` loops contribute their body interactions weighted by the trip
-    count, including nested loops. Zero or unknown trip counts and other control
-    flow keep the identity/random fallback. Layout costs use saturating weights;
-    routing restores the layout at loop boundaries.
-    For disjoint interaction paths and isolated qubits, it first tries to place
-    them along one path through the target sites. The walk prefers neighbors
-    with fewer unused edges and accepts only a complete placement; it does not
-    backtrack. A complete path placement needs no routing and skips layout
-    trials, as does an executable identity layout. For other interaction graphs
-    and failed walks, a bounded graph search tries to embed every interaction
-    without routing. It checks at most 100,000 candidate vertex assignments
-    across fixed starting ranges and retains one layout per task. Independent
-    ranges use the context's thread pool; the result does not depend on thread
-    count. A complete embedding skips refinement trials. If no layout is found,
-    including after budget exhaustion, the pass uses the weighted greedy layout.
-    It places frequently interacting qubits nearby, starting at a central target
-    site. This layout occupies the first trial slot.
-
-    With an explicit native operation set and a usable entangler basis, each
-    candidate is scored by a read-only forward traversal of original gates and
-    virtual SWAPs. The estimate shares native support, operand direction, and
-    numerical decomposition with native synthesis. It composes constant runs on
+    For a target with a usable native entangler basis, the pass scores candidate layouts with a read-only
+    forward traversal of original gates and virtual SWAPs. The estimate shares
+    native support, operand direction, and numerical decomposition with
+    native synthesis. It composes constant runs on
     each physical pair, including intervening constant single-qubit gates, and
     preserves supported operations unless fusion reduces two-qubit count.
     Immediate inverse pairs do not break an earlier pending run. Other pair
@@ -499,7 +440,8 @@ def MappingPass : QCOPlacementRoutingPass<"place-and-route"> {
     end runs. Branch reconciliation and loop-restoration SWAPs are included.
 
     The pass ranks candidates by estimated native two-qubit count, then estimated
-    qubit-dependency depth, retaining the earlier candidate on an exact tie.
+    qubit-dependency depth. Within a trial, the latest equally scoring layout
+    wins. Across trials, the earliest equally scoring trial wins.
     Counts are static: loop bodies and branch arms contribute their operations
     without execution frequencies. Depth is the maximum within any block; it
     excludes classical scheduling and is not a runtime control-flow bound.
@@ -512,6 +454,29 @@ def MappingPass : QCOPlacementRoutingPass<"place-and-route"> {
     target compilation diagnoses unsupported native operations. Scoring and final
     routing use the same traversal hooks and first-SWAP cost guidance.
   }];
+  let options =
+      [Option<"nlookahead", "nlookahead", "std::size_t", "20",
+              "The number of lookahead steps.">,
+       Option<"alpha", "alpha", "float", "1.0F",
+              "The alpha cost factor. Must be finite and > 0.">,
+       Option<"lambda", "lambda", "float", "0.5F",
+              "The lambda factor in the cost function.">,
+       Option<"niterations", "niterations", "std::size_t", "2",
+              "The maximum number of forwards and backwards traversals to "
+              "improve the initial layout. Must be >= 0.">,
+       Option<
+           "ntrials", "ntrials", "std::size_t",
+           "std::max(8U, llvm::hardware_concurrency().compute_thread_count())",
+           "The total number of greedy/identity/random trials of "
+           "the forwards and backwards mechanism. Defaults to "
+           "the available logical CPU count, with a minimum of 8. "
+           "Must be > 0.">,
+       Option<"seed", "seed", "std::size_t", "42",
+              "A seed used for randomization.">,
+       Option<"searchMemoryLimit", "search-memory-limit", "size_t",
+              "256UL * 1024 * 1024",
+              "Estimated node and layout bytes per search. "
+              "Zero disables node expansion.">];
   let statistics = [Statistic<"numSwaps", "num-inserted-swaps",
                               "The number of inserted SWAPs">];
 }
@@ -534,9 +499,13 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
 
     For non-U bases, constant single-qubit runs are fused when they contain an
     unsupported gate or resynthesis reduces their gate count. Native gates
-    outside the selected synthesis basis remain supported. Optional symbolic
-    fusion preserves native runs and uses only direct Euler identities;
-    other runs are left for individual lowering to retain exportability.
+    outside the selected synthesis basis remain supported. A numeric run can
+    absorb an RZ from across a diagonal entangler when this shortens the run
+    without adding non-diagonal gates. Numeric Euler and Weyl rewrites accumulate
+    their phase corrections per function block. Phases in modifier bodies stay
+    local, where they can become relative phases. Optional symbolic fusion
+    preserves native runs and uses only direct Euler identities; other runs
+    are left for individual lowering to retain exportability.
 
     Unknown native-operation metadata is valid when no
     surviving unitary operation needs it. Otherwise, the pass fails when the
@@ -571,7 +540,7 @@ def RankPlacements : Pass<"rank-qubit-placements", "mlir::ModuleOp"> {
     programs without layout provenance.
 
     A winning global permutation renames static sites and updates initial and
-    routing provenance, including pending router order, without changing classical
+    routing provenance without changing classical
     results or quantum operations.
     The objective excludes single-qubit, readout, idle, and correlated errors.
     Run target conformance verification after this pass.
@@ -851,6 +820,23 @@ def DecomposeMultiControlled
       "Decompose controlled X/Y/Z/rotation/phase/SWAP gates and qco.rccx "
       "that act on at least this many qubits (must be at least 3; default 3 "
       "means wider than two-qubit).">];
+}
+
+//===----------------------------------------------------------------------===//
+// Verification Passes
+//===----------------------------------------------------------------------===//
+
+def VerifyQCOProgram : Pass<"qco-verify", "mlir::ModuleOp"> {
+  let summary = "Verify the module and the linearity of its QCO values";
+  let description = [{
+    Fail if the module does not verify or if a QCO qubit or qubit tensor does
+    not have exactly one use, as checked by `qco::verifyLinearity`. The pass
+    does not change the IR.
+
+    Operation verification alone does not establish QCO linearity. Insert this
+    pass after passes that may not preserve it, such as user-supplied passes in
+    a compiler pipeline.
+  }];
 }
 
 #endif // MLIR_DIALECT_QCO_TRANSFORMS_PASSES_TD

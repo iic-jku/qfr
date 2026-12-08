@@ -11,6 +11,8 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 
+#include "RemoveUnusedClassicalResults.h"
+
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Location.h"
@@ -180,6 +182,7 @@ struct RemoveStaticSelector final : OpRewritePattern<IndexSwitchOp> {
 void IndexSwitchOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                                 MLIRContext* context) {
   results.add<RemoveStaticSelector>(context);
+  results.add(removeUnusedClassicalResults<IndexSwitchOp>);
 }
 
 LogicalResult IndexSwitchOp::verify() {

@@ -21,34 +21,21 @@
 
 namespace mlir {
 class CompilerTarget;
-class MLIRContext;
 
 namespace qco {
-class Graph;
-
-/// Find one injective layout within a candidate-assignment budget.
-///
-/// The graph must be simple, undirected (symmetric), and loop-free. The result
-/// maps graph vertices in ascending ID order to dense target vertices, not site
-/// IDs. Includes disconnected components and isolated vertices. An empty graph
-/// has one empty layout. Native operation availability and calibration are not
-/// considered; extra target edges are allowed.
-///
-/// Search counts every attempted vertex assignment, including rejected
-/// candidates. Independent starting ranges use the context's thread pool and
-/// fixed budgets, so output is independent of thread count. Returns nullopt
-/// when no layout is found, including budget exhaustion; this does not prove
-/// infeasibility. This helper does not change IR.
+/// Assign distinct dense target sites to the vertices of a simple undirected
+/// interaction graph and complete the permutation with the unused sites.
+/// Stop after @p maxCandidates attempted program-wire assignments.
 [[nodiscard]] std::optional<SmallVector<size_t>>
-findTopologyLayout(const Graph& graph, const CompilerTarget& target,
-                   MLIRContext& context, size_t maxCandidates);
+findTopologyLayout(ArrayRef<SmallVector<size_t>> interactions,
+                   const CompilerTarget& target, size_t maxCandidates);
 
-/// Visit injective layouts serially within a candidate-assignment budget.
-///
-/// Uses findTopologyLayout's graph and layout contract. The borrowed layout is
-/// valid only during the callback. Returning true stops enumeration.
-void enumerateTopologyLayouts(const Graph& graph, const CompilerTarget& target,
-                              MLIRContext& context, size_t maxCandidates,
+/// Visit injective assignments for all program wires within the given budget.
+/// The borrowed layout is valid during the callback. Returning true stops the
+/// search.
+void enumerateTopologyLayouts(ArrayRef<SmallVector<size_t>> interactions,
+                              const CompilerTarget& target,
+                              size_t maxCandidates,
                               function_ref<bool(ArrayRef<size_t>)> visit);
 
 } // namespace qco

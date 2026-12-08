@@ -11,16 +11,22 @@
 from __future__ import annotations
 
 import re
+from functools import cache
+from importlib.metadata import version
 from pathlib import Path
 
-import qiskit
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 
-def supports_qiskit_translation(version: str = qiskit.__version__) -> bool:
+@cache
+def _installed_version() -> Version:
+    return Version(version("qiskit"))
+
+
+def supports_qiskit_translation(release: str | None = None) -> bool:
     """Return whether the installed release has a registered test adapter."""
-    installed = Version(version)
+    installed = _installed_version() if release is None else Version(release)
     registry = Path(__file__).resolve().parents[2] / "bindings/mlir/Target/Qiskit/SupportedVersions.inc"
     ranges = re.findall(r'^MQT_QISKIT_VERSION\([^\n]+"([^"\n]+)"\)', registry.read_text(), re.MULTILINE)
     return any(SpecifierSet(supported).contains(installed, prereleases=True) for supported in ranges)

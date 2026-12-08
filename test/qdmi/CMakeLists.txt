@@ -14,6 +14,7 @@ set(TARGET_NAME mqt-core-qdmi-test)
 
 if(TARGET MQT::CoreQDMI)
   add_subdirectory("${qdmi_SOURCE_DIR}/examples/driver" qdmi-example-driver)
+  target_link_libraries(qdmi_example_driver PRIVATE MQT::ProjectOptions)
   foreach(kind IN ITEMS incomplete incompatible)
     add_library(mqt-core-qdmi-${kind}-client SHARED client_abi.cpp)
     target_link_libraries(mqt-core-qdmi-${kind}-client PRIVATE qdmi::qdmi)
@@ -21,8 +22,8 @@ if(TARGET MQT::CoreQDMI)
   endforeach()
   target_compile_definitions(mqt-core-qdmi-incompatible-client PRIVATE TEST_INCOMPATIBLE_DRIVER)
 
-  package_add_test_with_working_dir(mqt-core-qdmi-client-runtime-test MQT::CoreQDMI
-                                    "${CMAKE_CURRENT_BINARY_DIR}" test_client_runtime.cpp)
+  package_add_test(mqt-core-qdmi-client-runtime-test MQT::CoreQDMI WORKING_DIRECTORY
+                   "${CMAKE_CURRENT_BINARY_DIR}" test_client_runtime.cpp)
   target_link_libraries(mqt-core-qdmi-client-runtime-test PRIVATE LLVMSupport)
   target_compile_definitions(
     mqt-core-qdmi-client-runtime-test

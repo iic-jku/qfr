@@ -11,6 +11,7 @@
 #include "mqt/Compiler/Target.h"
 
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
@@ -28,8 +29,8 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/CheckedArithmetic.h"
@@ -52,134 +53,56 @@
 #include <vector>
 
 namespace mlir {
-std::optional<NativeRAlias> nativeRAlias(StringRef name) {
-  return llvm::StringSwitch<std::optional<NativeRAlias>>(name)
-      .Case("gpi",
-            NativeRAlias{
-                .angle = std::numbers::pi,
-                .globalPhase = std::numbers::pi / 2.,
-            })
-      .Case("gpi2",
-            NativeRAlias{
-                .angle = std::numbers::pi / 2.,
-                .globalPhase = 0.,
-            })
-      .Default(std::nullopt);
-}
-
 namespace {
 
 using GateKind = CompilerTarget::GateKind;
 using SiteId = CompilerTarget::SiteId;
 
+/// The standard gate, with named controls, that realizes a gate kind.
 struct GateSpecification {
   GateKind kind{};
-  llvm::StringLiteral name;
-  size_t arity{};
-  size_t numParameters{};
+  qc::StandardGate gate{};
+  size_t numControls = 0;
 };
 
 constexpr std::array GATE_SPECIFICATIONS{
-    GateSpecification{
-        .kind = GateKind::U,
-        .name = "u",
-        .arity = 1,
-        .numParameters = 3,
-    },
-    GateSpecification{
-        .kind = GateKind::X,
-        .name = "x",
-        .arity = 1,
-        .numParameters = 0,
-    },
-    GateSpecification{
-        .kind = GateKind::SX,
-        .name = "sx",
-        .arity = 1,
-        .numParameters = 0,
-    },
-    GateSpecification{
-        .kind = GateKind::RZ,
-        .name = "rz",
-        .arity = 1,
-        .numParameters = 1,
-    },
-    GateSpecification{
-        .kind = GateKind::RX,
-        .name = "rx",
-        .arity = 1,
-        .numParameters = 1,
-    },
-    GateSpecification{
-        .kind = GateKind::RY,
-        .name = "ry",
-        .arity = 1,
-        .numParameters = 1,
-    },
-    GateSpecification{
-        .kind = GateKind::R,
-        .name = "r",
-        .arity = 1,
-        .numParameters = 2,
-    },
-    GateSpecification{
-        .kind = GateKind::RXX,
-        .name = "rxx",
-        .arity = 2,
-        .numParameters = 1,
-    },
-    GateSpecification{
-        .kind = GateKind::RYY,
-        .name = "ryy",
-        .arity = 2,
-        .numParameters = 1,
-    },
-    GateSpecification{
-        .kind = GateKind::RZX,
-        .name = "rzx",
-        .arity = 2,
-        .numParameters = 1,
-    },
-    GateSpecification{
-        .kind = GateKind::RZZ,
-        .name = "rzz",
-        .arity = 2,
-        .numParameters = 1,
-    },
-    GateSpecification{
-        .kind = GateKind::SQRTISWAP,
-        .name = "xx_plus_yy",
-        .arity = 2,
-        .numParameters = 2,
-    },
-    GateSpecification{
-        .kind = GateKind::ISWAP,
-        .name = "iswap",
-        .arity = 2,
-        .numParameters = 0,
-    },
-    GateSpecification{
-        .kind = GateKind::CZ,
-        .name = "cz",
-        .arity = 2,
-        .numParameters = 0,
-    },
-    GateSpecification{
-        .kind = GateKind::CX,
-        .name = "cx",
-        .arity = 2,
-        .numParameters = 0,
-    },
-    GateSpecification{
-        .kind = GateKind::ECR,
-        .name = "ecr",
-        .arity = 2,
-        .numParameters = 0,
-    },
-
+    GateSpecification{GateKind::U, qc::StandardGate::U},
+    GateSpecification{GateKind::X, qc::StandardGate::X},
+    GateSpecification{GateKind::SX, qc::StandardGate::SX},
+    GateSpecification{GateKind::RZ, qc::StandardGate::RZ},
+    GateSpecification{GateKind::RX, qc::StandardGate::RX},
+    GateSpecification{GateKind::RY, qc::StandardGate::RY},
+    GateSpecification{GateKind::R, qc::StandardGate::R},
+    GateSpecification{GateKind::RXX, qc::StandardGate::RXX},
+    GateSpecification{GateKind::RYY, qc::StandardGate::RYY},
+    GateSpecification{GateKind::RZX, qc::StandardGate::RZX},
+    GateSpecification{GateKind::RZZ, qc::StandardGate::RZZ},
+    GateSpecification{GateKind::SQRTISWAP, qc::StandardGate::XXPlusYY},
+    GateSpecification{GateKind::ISWAP, qc::StandardGate::iSWAP},
+    GateSpecification{GateKind::CZ, qc::StandardGate::Z, 1},
+    GateSpecification{GateKind::CX, qc::StandardGate::X, 1},
+    GateSpecification{GateKind::ECR, qc::StandardGate::ECR},
 };
 
 } // namespace
+
+/// Return whether targets may name controlled forms of `op`, such as `cx`.
+[[nodiscard]] static bool isStandardGate(Operation* op) {
+  return isa<qco::GPhaseOp
+#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
+  , qco::KEY##Op
+#include "mqt/Conversion/GateTable.def"
+             >(op);
+}
+
+[[nodiscard]] static const GateSpecification& gateSpecification(GateKind gate) {
+  // NOLINTNEXTLINE(readability-qualified-auto): portable iterator type.
+  const auto specification =
+      std::ranges::find(GATE_SPECIFICATIONS, gate, &GateSpecification::kind);
+  assert(specification != GATE_SPECIFICATIONS.end() &&
+         "unknown compiler target gate");
+  return *specification;
+}
 
 /// Fixed parameters must admit the entangler used by native synthesis.
 static std::optional<double> synthesisParameter(GateKind gate,
@@ -189,33 +112,9 @@ static std::optional<double> synthesisParameter(GateKind gate,
     return std::numbers::pi / 2.;
   }
   if (gate == GateKind::SQRTISWAP) {
-    return parameter == 0 ? -std::numbers::pi / 2. : 0.;
+    return nativeGateAlias("sqrt_iswap")->parameters[parameter];
   }
   return std::nullopt;
-}
-
-[[nodiscard]] static std::string canonicalOperationName(StringRef name) {
-  const auto canonical = name.trim().lower();
-  return llvm::StringSwitch<std::string>(canonical)
-      .Case("prx", "r")
-      .Case("i", "id")
-      .Cases({"u1", "phase", "phaseshift"}, "p")
-      .Case("u3", "u")
-      .Case("cnot", "cx")
-      .Cases({"cphase", "cphaseshift"}, "cp")
-      .Case("cv", "csx")
-      .Case("global_phase", "gphase")
-      .Case("mcphase", "mcp")
-      .Cases({"mcx_gray", "mcx_vchain", "mcx_recursive"}, "mcx")
-      .Case("si", "sdg")
-      .Case("ti", "tdg")
-      .Case("v", "sx")
-      .Case("vi", "sxdg")
-      .Case("xx", "rxx")
-      .Case("yy", "ryy")
-      .Case("zz", "rzz")
-      .Case("ccnot", "ccx")
-      .Default(canonical);
 }
 
 [[nodiscard]] static llvm::Error invalidTarget(const Twine& message) {
@@ -305,6 +204,18 @@ CompilerTarget::DurationUnit::DurationUnit(std::string unit, double scaleFactor)
 
 StringRef CompilerTarget::DurationUnit::unit() const noexcept { return unit_; }
 
+std::optional<double> CompilerTarget::DurationUnit::seconds() const noexcept {
+  const auto seconds = llvm::StringSwitch<double>(unit_)
+                           .Case("s", 1.)
+                           .Case("ms", 1e-3)
+                           .Case("us", 1e-6)
+                           .Case("ns", 1e-9)
+                           .Case("ps", 1e-12)
+                           .Case("fs", 1e-15)
+                           .Default(0.);
+  return seconds == 0. ? std::nullopt : std::optional(seconds * scaleFactor_);
+}
+
 double CompilerTarget::DurationUnit::scaleFactor() const noexcept {
   return scaleFactor_;
 }
@@ -354,7 +265,7 @@ std::optional<uint64_t> CompilerTarget::Site::t2() const noexcept {
 }
 
 llvm::Expected<CompilerTarget::SiteTuple>
-CompilerTarget::SiteTuple::create(std::vector<SiteId> sites,
+CompilerTarget::SiteTuple::create(ArrayRef<SiteId> sites,
                                   std::optional<uint64_t> duration,
                                   std::optional<double> fidelity) {
   llvm::SmallDenseSet<SiteId> uniqueSites;
@@ -372,13 +283,13 @@ CompilerTarget::SiteTuple::create(std::vector<SiteId> sites,
           validateFidelity(fidelity, "Compiler target site-tuple fidelity")) {
     return std::move(error);
   }
-  return SiteTuple(std::move(sites), duration, fidelity);
+  return SiteTuple(sites, duration, fidelity);
 }
 
-CompilerTarget::SiteTuple::SiteTuple(std::vector<SiteId> sites,
+CompilerTarget::SiteTuple::SiteTuple(ArrayRef<SiteId> sites,
                                      std::optional<uint64_t> duration,
                                      std::optional<double> fidelity)
-    : sites_(std::move(sites)), duration_(duration), fidelity_(fidelity) {}
+    : sites_(sites), duration_(duration), fidelity_(fidelity) {}
 
 ArrayRef<SiteId> CompilerTarget::SiteTuple::sites() const noexcept {
   return sites_;
@@ -524,17 +435,23 @@ CompilerTarget::OperationCapability::create(
     }
   }
 
-  // Native GPI pulses expose only the azimuth of a fixed-angle R rotation.
-  if (const auto alias = nativeRAlias(canonical);
-      alias && arity == Arity::fixed(1) && numParameters == 1) {
-    canonical = "r";
-    numParameters = 2;
-    if (fixedParameters.empty()) {
-      fixedParameters.emplace_back();
-    }
-    fixedParameters.insert(fixedParameters.begin(), alias->angle);
-    if (!parameterBounds.empty()) {
-      parameterBounds.insert(parameterBounds.begin(), std::nullopt);
+  // Native aliases match their standard gate with the fixed parameters.
+  if (const auto alias = nativeGateAlias(canonical);
+      alias && arity == Arity::fixed(alias->numQubits) &&
+      numParameters == alias->numNativeParameters()) {
+    fixedParameters.resize(numParameters);
+    parameterBounds.resize(numParameters);
+    const auto parameters = alias->expandParameters<std::optional<double>>(
+        fixedParameters, [](double value) { return std::optional(value); });
+    const auto bounds = alias->expandParameters<std::optional<ParameterBounds>>(
+        parameterBounds, [](double) { return std::nullopt; });
+    canonical = alias->canonicalName;
+    numParameters = parameters.size();
+    fixedParameters.assign(parameters.begin(), parameters.end());
+    parameterBounds.clear();
+    if (llvm::any_of(bounds,
+                     [](const auto& entry) { return entry.has_value(); })) {
+      parameterBounds.assign(bounds.begin(), bounds.end());
     }
   }
 
@@ -585,6 +502,12 @@ StringRef CompilerTarget::OperationCapability::name() const noexcept {
 
 StringRef CompilerTarget::OperationCapability::canonicalName() const noexcept {
   return canonicalName_;
+}
+
+std::optional<NativeGateAlias>
+CompilerTarget::OperationCapability::nativeAlias() const {
+  auto alias = nativeGateAlias(canonicalOperationName(name_));
+  return alias && alias->canonicalName == canonicalName_ ? alias : std::nullopt;
 }
 
 CompilerTarget::OperationCapability::Arity
@@ -650,6 +573,10 @@ struct CompilerTarget::Storage {
           std::optional<DurationUnit> targetDurationUnit);
 
   [[nodiscard]] llvm::Error initialize(bool deviceConstraints);
+  [[nodiscard]] bool containsCoupling(SiteId a, SiteId b) const {
+    return std::ranges::binary_search(couplings, Coupling{std::minmax(a, b)});
+  }
+  [[nodiscard]] bool permitsPlacement(ArrayRef<SiteId> placement) const;
   void computeDistances(size_t source, MutableArrayRef<size_t> row) const;
 
   [[nodiscard]] bool supportsOperation(
@@ -659,11 +586,20 @@ struct CompilerTarget::Storage {
       function_ref<std::optional<double>(size_t)> parameterAt = nullptr,
       function_ref<bool(const OperationCapability&)> capabilityFilter =
           nullptr) const;
-  [[nodiscard]] bool supportsGate(
-      GateKind gate,
-      std::optional<ArrayRef<SiteId>> orderedSites = std::nullopt,
-      AngleSupport angles = AngleSupport::Fixed,
-      function_ref<bool(const OperationCapability&)> filter = nullptr) const;
+  [[nodiscard]] ArrayRef<size_t> canonicalCandidates(StringRef name) const;
+  [[nodiscard]] const OperationCapability*
+  findCapability(ArrayRef<size_t> candidates, size_t arity,
+                 std::optional<size_t> numParameters,
+                 std::optional<ArrayRef<SiteId>> orderedSites,
+                 bool variadicOnly,
+                 function_ref<bool(const OperationCapability&)> accepts) const;
+  [[nodiscard]] bool
+  supportsGate(GateKind gate,
+               std::optional<ArrayRef<SiteId>> orderedSites = std::nullopt,
+               AngleSupport angles = AngleSupport::Fixed,
+               bool requireAllSites = false) const;
+  [[nodiscard]] std::optional<SynthesisBasis>
+  resolveSingleQubitBasis(std::optional<ArrayRef<SiteId>> locus) const;
   [[nodiscard]] std::optional<SynthesisBasis> resolveSynthesisBasis();
   [[nodiscard]] bool coversAllSites(const OperationCapability& operation) const;
 
@@ -681,12 +617,13 @@ struct CompilerTarget::Storage {
   size_t maximumDegree = 0;
   NativeOperations::Kind nativeOperationsKind;
   SmallVector<OperationCapability> operations;
-  // Keep map entries compact when a name has only one capability.
-  llvm::StringMap<SmallVector<size_t, 1>> capabilities;
+  // Keys borrow the immutable strings owned by operations.
+  llvm::DenseMap<StringRef, SmallVector<size_t, 1>> capabilities;
+  llvm::DenseMap<StringRef, SmallVector<size_t, 1>> reportedCapabilities;
   // Empty sets mean unrestricted placements or full one-qubit coverage.
   // Nonempty keys borrow immutable site tuples owned by operations.
   std::vector<llvm::DenseSet<ArrayRef<SiteId>>> operationSites;
-  std::vector<bool> allSiteCoverage;
+  llvm::SmallBitVector allSiteCoverage;
   SmallVector<GateKind> supportedGates;
   SmallVector<Entangler> entanglers;
   std::optional<SynthesisBasis> basis;
@@ -719,6 +656,19 @@ void CompilerTarget::Storage::computeDistances(
       worklist.emplace_back(neighbour);
     }
   }
+}
+
+bool CompilerTarget::Storage::permitsPlacement(
+    ArrayRef<SiteId> placement) const {
+  if (placement.size() == 2 &&
+      connectivityKind == Connectivity::Kind::Explicit) {
+    return containsCoupling(placement[0], placement[1]);
+  }
+  return llvm::all_of(llvm::enumerate(placement), [&](const auto& entry) {
+    const auto [index, site] = entry;
+    return site >= 0 && (sites.empty() || siteToVertex.contains(site)) &&
+           !llvm::is_contained(placement.take_front(index), site);
+  });
 }
 
 llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
@@ -810,22 +760,30 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
       }
       for (const auto& siteTuple : operation.siteTuples()) {
         auto tupleSites = siteTuple.sites();
-        if (llvm::any_of(tupleSites, [&](const auto site) {
+        if (llvm::any_of(tupleSites, [&](SiteId site) {
               return !siteToVertex.contains(site);
             })) {
           return invalidTarget("Compiler target operation site tuple "
                                "references an unknown site");
+        }
+        if (tupleSites.size() == 2 &&
+            connectivityKind == Connectivity::Kind::Explicit &&
+            !containsCoupling(tupleSites[0], tupleSites[1])) {
+          return invalidTarget(Twine("native operation '") + operation.name() +
+                               "' on sites " + Twine(tupleSites[0]) + ", " +
+                               Twine(tupleSites[1]) + " requires a coupling");
         }
         if (!everySite) {
           supportedSites.insert(tupleSites);
         }
       }
       capabilities[operation.canonicalName()].emplace_back(index);
+      reportedCapabilities[operation.name()].emplace_back(index);
     }
   }
 
   allSiteCoverage.resize(operations.size());
-  std::vector<bool> coverageComputed(operations.size());
+  llvm::SmallBitVector coverageComputed(operations.size());
   for (const auto& [index, operation] : llvm::enumerate(operations)) {
     if (coverageComputed[index]) {
       continue;
@@ -835,13 +793,19 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
       continue;
     }
     size_t count = 1;
-    for (size_t i = 0; i < operation.arity().value(); ++i) {
-      auto next = llvm::checkedMulUnsigned(count, sites.size() - i);
-      if (!next) {
-        count = 0;
-        break;
+    if (connectivityKind == Connectivity::Kind::Explicit &&
+        operation.arity().value() == 2) {
+      // Each undirected coupling has two ordered placements.
+      count = 2 * couplings.size();
+    } else {
+      for (size_t i = 0; i < operation.arity().value(); ++i) {
+        auto next = llvm::checkedMulUnsigned(count, sites.size() - i);
+        if (!next) {
+          count = 0;
+          break;
+        }
+        count = *next;
       }
-      count = *next;
     }
     if (count == 0) {
       continue;
@@ -860,8 +824,7 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
     bool unrestricted = false;
     for (const auto candidateIndex : found->second) {
       const auto& candidate = operations[candidateIndex];
-      if (candidate.name() != operation.name() ||
-          candidate.arity() != operation.arity() ||
+      if (candidate.arity() != operation.arity() ||
           candidate.numParameters() != operation.numParameters() ||
           candidate.fixedParameters() != operation.fixedParameters() ||
           candidate.parameterBounds() != operation.parameterBounds()) {
@@ -882,9 +845,8 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
     }
   }
 
-  const auto hasSiteTiming = llvm::any_of(sites, [](const auto& site) {
-    return site.t1().has_value() || site.t2().has_value();
-  });
+  const auto hasSiteTiming =
+      std::ranges::any_of(sites, &Site::hasCoherenceTimes);
   const auto hasOperationTiming =
       llvm::any_of(operations, [](const auto& operation) {
         return operation.duration().has_value() ||
@@ -932,39 +894,56 @@ bool CompilerTarget::Storage::supportsOperation(
     std::optional<ArrayRef<SiteId>> orderedSites, bool variadicOnly,
     function_ref<std::optional<double>(size_t)> parameterAt,
     function_ref<bool(const OperationCapability&)> capabilityFilter) const {
-  if (operationName.empty() || (!sites.empty() && arity > sites.size()) ||
-      (orderedSites && orderedSites->size() != arity)) {
-    return false;
+  if (nativeOperationsKind == NativeOperations::Kind::Unrestricted) {
+    return !operationName.trim().empty() &&
+           (sites.empty() || arity <= sites.size()) &&
+           (!orderedSites ||
+            (orderedSites->size() == arity && permitsPlacement(*orderedSites)));
   }
-  if (orderedSites) {
-    for (const auto [index, site] : llvm::enumerate(*orderedSites)) {
-      if (site < 0 || (!sites.empty() && !siteToVertex.contains(site)) ||
-          llvm::is_contained(orderedSites->take_front(index), site)) {
-        return false;
-      }
+  return findCapability(
+             canonicalCandidates(operationName), arity, numParameters,
+             orderedSites, variadicOnly, [&](const auto& operation) {
+               return capabilityFilter
+                          ? capabilityFilter(operation)
+                          : matchesParameters(operation, parameterAt);
+             }) != nullptr;
+}
+
+ArrayRef<size_t>
+CompilerTarget::Storage::canonicalCandidates(StringRef name) const {
+  auto found = capabilities.find(name);
+  if (found == capabilities.end()) {
+    found = capabilities.find(canonicalOperationName(name));
+  }
+  return found != capabilities.end() ? ArrayRef(found->second)
+                                     : ArrayRef<size_t>{};
+}
+
+const CompilerTarget::OperationCapability*
+CompilerTarget::Storage::findCapability(
+    ArrayRef<size_t> candidates, size_t arity,
+    std::optional<size_t> numParameters,
+    std::optional<ArrayRef<SiteId>> orderedSites, bool variadicOnly,
+    function_ref<bool(const OperationCapability&)> accepts) const {
+  if ((!sites.empty() && arity > sites.size()) ||
+      (orderedSites && orderedSites->size() != arity)) {
+    return nullptr;
+  }
+  for (const auto index : candidates) {
+    const auto& operation = operations[index];
+    if ((!variadicOnly || operation.arity().kind() ==
+                              OperationCapability::Arity::Kind::Variadic) &&
+        operation.arity().accepts(arity) &&
+        (!numParameters || operation.numParameters() == *numParameters) &&
+        (!orderedSites ||
+         (operationSites[index].empty()
+              ? permitsPlacement(*orderedSites)
+              : operationSites[index].contains(*orderedSites))) &&
+        accepts(operation)) {
+      return &operation;
     }
   }
-  if (nativeOperationsKind == NativeOperations::Kind::Unrestricted) {
-    return !operationName.trim().empty();
-  }
-  auto found = capabilities.find(operationName);
-  if (found == capabilities.end()) {
-    found = capabilities.find(canonicalOperationName(operationName));
-  }
-  if (found == capabilities.end()) {
-    return false;
-  }
-  return llvm::any_of(found->second, [&](const auto index) {
-    const auto& operation = operations[index];
-    return (!variadicOnly || operation.arity().kind() ==
-                                 OperationCapability::Arity::Kind::Variadic) &&
-           operation.arity().accepts(arity) &&
-           (!numParameters || operation.numParameters() == *numParameters) &&
-           (!orderedSites || operationSites[index].empty() ||
-            operationSites[index].contains(*orderedSites)) &&
-           (capabilityFilter ? capabilityFilter(operation)
-                             : matchesParameters(operation, parameterAt));
-  });
+  return nullptr;
 }
 
 static bool
@@ -984,98 +963,79 @@ matchesSynthesisParameters(const CompilerTarget::OperationCapability& operation,
 
 bool CompilerTarget::Storage::supportsGate(
     GateKind gate, std::optional<ArrayRef<SiteId>> orderedSites,
-    AngleSupport angles,
-    function_ref<bool(const OperationCapability&)> filter) const {
-  if ((gate == GateKind::CX &&
-       supportsOperation("x", 2, 0, orderedSites, /*variadicOnly=*/true,
-                         nullptr, filter)) ||
-      (gate == GateKind::CZ &&
-       supportsOperation("z", 2, 0, orderedSites, /*variadicOnly=*/true,
-                         nullptr, filter)) ||
-      (gate == GateKind::SQRTISWAP &&
-       supportsOperation("sqrt_iswap", 2, 0, orderedSites, false, nullptr,
-                         filter))) {
-    return true;
+    AngleSupport angles, bool requireAllSites) const {
+  const auto& specification = gateSpecification(gate);
+  const auto& descriptor = qc::getStandardGateDescriptor(specification.gate);
+  const auto arity = descriptor.targetCount + specification.numControls;
+  const auto supports = [&](StringRef name, bool variadicOnly) {
+    return supportsOperation(
+        name, arity, descriptor.parameterCount, orderedSites, variadicOnly,
+        nullptr, [&](const auto& operation) {
+          return (!requireAllSites || coversAllSites(operation)) &&
+                 matchesSynthesisParameters(operation, gate, angles);
+        });
+  };
+  if (specification.numControls == 0) {
+    return supports(descriptor.operationSymbol, false);
   }
-  // NOLINTNEXTLINE(readability-qualified-auto): portable iterator type.
-  const auto specification =
-      std::ranges::find(GATE_SPECIFICATIONS, gate, &GateSpecification::kind);
-  assert(specification != GATE_SPECIFICATIONS.end() &&
-         "unknown compiler target gate");
-  return supportsOperation(
-      specification->name, specification->arity, specification->numParameters,
-      orderedSites, false, nullptr, [=](const auto& operation) {
-        return (!filter || filter(operation)) &&
-               matchesSynthesisParameters(operation, gate, angles);
-      });
+  // Controlled gates are native under their name or as variadic controls.
+  return supports(qc::controlledGateName(descriptor.operationSymbol,
+                                         specification.numControls),
+                  false) ||
+         supports(descriptor.operationSymbol, true);
 }
 
 std::optional<CompilerTarget::SynthesisBasis>
-CompilerTarget::Storage::resolveSynthesisBasis() {
-  const auto supportsOnSites =
-      [&](StringRef name, size_t arity, size_t parameters,
-          std::optional<ArrayRef<SiteId>> sites, bool variadicOnly,
-          function_ref<std::optional<double>(size_t)> parameterAt = nullptr,
-          function_ref<bool(const OperationCapability&)> filter = nullptr) {
-        return supportsOperation(
-            name, arity, parameters, sites, variadicOnly, nullptr,
-            [&](const auto& operation) {
-              return coversAllSites(operation) &&
-                     (filter ? filter(operation)
-                             : matchesParameters(operation, parameterAt));
-            });
-      };
-  const auto supportsEveryPlacement =
-      [&](StringRef operationName, size_t arity, size_t numParameters,
-          bool variadicOnly = false,
-          std::optional<GateKind> gate = std::nullopt,
-          AngleSupport angles = AngleSupport::Fixed) {
-        return supportsOnSites(
-            operationName, arity, numParameters, std::nullopt, variadicOnly,
-            nullptr, [&](const auto& operation) {
-              return gate ? matchesSynthesisParameters(operation, *gate, angles)
-                          : matchesParameters(operation, nullptr);
-            });
-      };
-  const auto supportsOnEverySite = [&](GateKind gate) {
-    return supportsGate(
-        gate, std::nullopt, AngleSupport::Fixed,
-        [&](const auto& operation) { return coversAllSites(operation); });
+CompilerTarget::Storage::resolveSingleQubitBasis(
+    std::optional<ArrayRef<SiteId>> locus) const {
+  const auto coversLocus = [&](const OperationCapability& operation) {
+    return locus.has_value() || coversAllSites(operation);
   };
+  const auto supports = [&](GateKind gate) {
+    return supportsGate(gate, locus, AngleSupport::Fixed, !locus);
+  };
+  const auto supportsRotation =
+      [&](StringRef name, size_t numParameters,
+          function_ref<std::optional<double>(size_t)> parameterAt = nullptr) {
+        return supportsOperation(name, 1, numParameters, locus, false, nullptr,
+                                 [&](const auto& operation) {
+                                   return coversLocus(operation) &&
+                                          matchesParameters(operation,
+                                                            parameterAt);
+                                 });
+      };
   std::optional<SingleQubitBasis> singleQubit;
   std::optional<QuarterTurnGates> quarterTurnGates;
   bool hasHalfTurn = true;
-  const bool hasRZ = supportsOnEverySite(GateKind::RZ);
-  const bool phaseRotation = !hasRZ && supportsEveryPlacement("p", 1, 1);
+  const bool hasRZ = supports(GateKind::RZ);
+  const bool phaseRotation = !hasRZ && supportsRotation("p", 1);
   const bool hasZRotation = hasRZ || phaseRotation;
-  if (supportsOnEverySite(GateKind::U)) {
+  if (supports(GateKind::U)) {
     singleQubit = SingleQubitBasis::U;
-  } else if (supportsOnEverySite(GateKind::RX) && hasZRotation) {
+  } else if (supports(GateKind::RX) && hasZRotation) {
     singleQubit = SingleQubitBasis::ZXZ;
-  } else if (supportsOnEverySite(GateKind::SX) && hasZRotation) {
+  } else if (supports(GateKind::SX) && hasZRotation) {
     singleQubit = SingleQubitBasis::ZSXX;
-    hasHalfTurn = supportsOnEverySite(GateKind::X);
-  } else if (supportsOnEverySite(GateKind::R)) {
+    hasHalfTurn = supports(GateKind::X);
+  } else if (supports(GateKind::R)) {
     singleQubit = SingleQubitBasis::R;
-  } else if (supportsOnEverySite(GateKind::RX) &&
-             supportsOnEverySite(GateKind::RY)) {
+  } else if (supports(GateKind::RX) && supports(GateKind::RY)) {
     singleQubit = SingleQubitBasis::XYX;
-  } else if (supportsOnEverySite(GateKind::RY) && hasZRotation) {
+  } else if (supports(GateKind::RY) && hasZRotation) {
     singleQubit = SingleQubitBasis::ZYZ;
   } else if (hasZRotation) {
     for (const auto gate : {GateKind::RX, GateKind::RY, GateKind::R}) {
-      // NOLINTNEXTLINE(readability-qualified-auto): portable iterator type.
-      const auto specification = std::ranges::find(GATE_SPECIFICATIONS, gate,
-                                                   &GateSpecification::kind);
-      const auto supportsRotation = [&](double angle) {
-        return supportsOnSites(
-            specification->name, 1, specification->numParameters, std::nullopt,
-            false, [angle](size_t parameter) {
+      const auto& descriptor =
+          qc::getStandardGateDescriptor(gateSpecification(gate).gate);
+      const auto supportsFixedRotation = [&](double angle) {
+        return supportsRotation(
+            descriptor.operationSymbol, descriptor.parameterCount,
+            [angle](size_t parameter) {
               return std::optional{parameter == 0 ? angle : 0.};
             });
       };
       for (double quarter : {std::numbers::pi / 2., -std::numbers::pi / 2.}) {
-        if (!supportsRotation(quarter)) {
+        if (!supportsFixedRotation(quarter)) {
           continue;
         }
         quarterTurnGates = {
@@ -1083,10 +1043,10 @@ CompilerTarget::Storage::resolveSynthesisBasis() {
             .quarterTurnAngle = quarter,
             .halfTurnAngle = std::nullopt,
         };
-        hasHalfTurn = gate != GateKind::RY && supportsOnEverySite(GateKind::X);
+        hasHalfTurn = gate != GateKind::RY && supports(GateKind::X);
         if (!hasHalfTurn) {
           for (double half : {std::numbers::pi, -std::numbers::pi}) {
-            if (supportsRotation(half)) {
+            if (supportsFixedRotation(half)) {
               quarterTurnGates->halfTurnAngle = half;
               hasHalfTurn = true;
               break;
@@ -1105,8 +1065,8 @@ CompilerTarget::Storage::resolveSynthesisBasis() {
   if (!singleQubit &&
       llvm::all_of(std::array{std::numbers::pi, std::numbers::pi / 2.},
                    [&](double angle) {
-                     return supportsOnSites(
-                         "r", 1, 2, std::nullopt, false,
+                     return supportsRotation(
+                         "r", 2,
                          [angle](size_t parameter) -> std::optional<double> {
                            return parameter == 0 ? std::optional{angle}
                                                  : std::nullopt;
@@ -1118,50 +1078,49 @@ CompilerTarget::Storage::resolveSynthesisBasis() {
     return std::nullopt;
   }
 
-  const auto supportsOnEveryCoupling =
-      [&](GateKind gate, AngleSupport angles = AngleSupport::Fixed) {
-        if (!sites.empty() && sites.size() < 2) {
+  return SynthesisBasis{
+      .singleQubit = *singleQubit,
+      .entangler = std::nullopt,
+      .quarterTurnGates = quarterTurnGates,
+      .hasHalfTurn = hasHalfTurn,
+      .phaseRotation = phaseRotation,
+  };
+}
+
+std::optional<CompilerTarget::SynthesisBasis>
+CompilerTarget::Storage::resolveSynthesisBasis() {
+  auto result = resolveSingleQubitBasis(std::nullopt);
+  if (!result) {
+    return std::nullopt;
+  }
+  const auto supportsOnEveryCoupling = [&](GateKind gate, AngleSupport angles) {
+    if (supportsGate(gate, std::nullopt, angles, true)) {
+      return true;
+    }
+    if (sites.size() < 2 || !supportsGate(gate, std::nullopt, angles)) {
+      return false;
+    }
+    // A directed entangler suffices in either orientation of each routing edge.
+    const auto supportsPair = [&](SiteId source, SiteId target) {
+      const std::array forward{source, target};
+      const std::array reverse{target, source};
+      return supportsGate(gate, forward, angles) ||
+             supportsGate(gate, reverse, angles);
+    };
+    if (connectivityKind == Connectivity::Kind::Explicit) {
+      return llvm::all_of(couplings, [&](const auto& coupling) {
+        return supportsPair(coupling.first, coupling.second);
+      });
+    }
+    for (size_t source = 0; source < siteIds.size(); ++source) {
+      for (size_t target = source + 1; target < siteIds.size(); ++target) {
+        if (!supportsPair(siteIds[source], siteIds[target])) {
           return false;
         }
-        if ((gate == GateKind::CX && supportsEveryPlacement("x", 2, 0, true)) ||
-            (gate == GateKind::CZ && supportsEveryPlacement("z", 2, 0, true)) ||
-            (gate == GateKind::SQRTISWAP &&
-             supportsEveryPlacement("sqrt_iswap", 2, 0))) {
-          return true;
-        }
-        // NOLINTNEXTLINE(readability-qualified-auto): portable iterator type.
-        const auto specification = std::ranges::find(GATE_SPECIFICATIONS, gate,
-                                                     &GateSpecification::kind);
-        assert(specification != GATE_SPECIFICATIONS.end() &&
-               "unknown compiler target gate");
-        if (supportsEveryPlacement(specification->name, specification->arity,
-                                   specification->numParameters, false, gate,
-                                   angles)) {
-          return true;
-        }
-        if (sites.empty()) {
-          return false;
-        }
-        const auto supportsPair = [&](SiteId source, SiteId target) {
-          const std::array forward{source, target};
-          const std::array reverse{target, source};
-          return supportsGate(gate, forward, angles) ||
-                 supportsGate(gate, reverse, angles);
-        };
-        if (connectivityKind == Connectivity::Kind::Explicit) {
-          return llvm::all_of(couplings, [&](const auto& coupling) {
-            return supportsPair(coupling.first, coupling.second);
-          });
-        }
-        for (size_t source = 0; source < siteIds.size(); ++source) {
-          for (size_t target = source + 1; target < siteIds.size(); ++target) {
-            if (!supportsPair(siteIds[source], siteIds[target])) {
-              return false;
-            }
-          }
-        }
-        return true;
-      };
+      }
+    }
+    return true;
+  };
 
   constexpr std::array entanglerPreference{
       GateKind::RXX, GateKind::RYY,   GateKind::RZX,
@@ -1187,14 +1146,10 @@ CompilerTarget::Storage::resolveSynthesisBasis() {
   for (const auto gate : entanglerPreference) {
     addEntangler(gate, AngleSupport::Fixed);
   }
-  return SynthesisBasis{
-      .singleQubit = *singleQubit,
-      .entangler =
-          entanglers.empty() ? std::nullopt : std::optional{entanglers.front()},
-      .quarterTurnGates = quarterTurnGates,
-      .hasHalfTurn = hasHalfTurn,
-      .phaseRotation = phaseRotation,
-  };
+  if (!entanglers.empty()) {
+    result->entangler = entanglers.front();
+  }
+  return result;
 }
 
 llvm::Expected<CompilerTarget>
@@ -1298,21 +1253,20 @@ CompilerTarget::create(const mqt::CompilationTargetAttr attribute) {
     durationUnit = std::move(*unit);
   }
 
-  std::vector<Coupling> couplings;
+  auto connectivity = Connectivity::allToAll();
   if (attribute.getConnectivity() == mqt::ConnectivityKind::Explicit) {
-    couplings.reserve(attribute.getCouplings().size());
+    connectivity.kind_ = Connectivity::Kind::Explicit;
+    connectivity.couplings_.reserve(attribute.getCouplings().size());
     for (const auto coupling : attribute.getCouplings()) {
-      couplings.emplace_back(coupling.getSource(), coupling.getTarget());
+      connectivity.couplings_.emplace_back(coupling.getSource(),
+                                           coupling.getTarget());
     }
   }
-  auto connectivity =
-      attribute.getConnectivity() == mqt::ConnectivityKind::AllToAll
-          ? Connectivity::allToAll()
-          : Connectivity::fromCouplings(couplings);
 
   auto nativeOperations = NativeOperations::unrestricted();
   if (attribute.getNativeOperations() == mqt::NativeOperationsKind::Explicit) {
-    std::vector<OperationCapability> operations;
+    nativeOperations.kind_ = NativeOperations::Kind::Explicit;
+    auto& operations = nativeOperations.operations_;
     operations.reserve(attribute.getOperations().size());
     for (const auto operationAttr : attribute.getOperations()) {
       if (operationAttr.getArity().getValue() >
@@ -1329,10 +1283,8 @@ CompilerTarget::create(const mqt::CompilationTargetAttr attribute) {
         if (const auto fidelityAttr = tupleAttr.getFidelity()) {
           fidelity = fidelityAttr.getValueAsDouble();
         }
-        auto siteTuple =
-            SiteTuple::create(std::vector<SiteId>(tupleAttr.getSites().begin(),
-                                                  tupleAttr.getSites().end()),
-                              tupleAttr.getDuration(), fidelity);
+        auto siteTuple = SiteTuple::create(tupleAttr.getSites(),
+                                           tupleAttr.getDuration(), fidelity);
         if (!siteTuple) {
           return siteTuple.takeError();
         }
@@ -1391,7 +1343,6 @@ CompilerTarget::create(const mqt::CompilationTargetAttr attribute) {
       }
       operations.emplace_back(std::move(*operation));
     }
-    nativeOperations = NativeOperations::fromOperations(operations);
   }
 
   return createImpl(std::move(name), std::move(sites), std::move(connectivity),
@@ -1432,16 +1383,33 @@ size_t CompilerTarget::numSites() const noexcept {
   return storage_->sites.size();
 }
 
+std::optional<SiteId> CompilerTarget::maxSiteId() const noexcept {
+  if (auto ids = siteIds(); !ids.empty()) {
+    return *llvm::max_element(ids);
+  }
+  return std::nullopt;
+}
+
 ArrayRef<CompilerTarget::Site> CompilerTarget::sites() const noexcept {
   return storage_->sites;
 }
 
 std::vector<SiteId> CompilerTarget::placeableSites() const {
-  if (nativeOperationsKind() == NativeOperations::Kind::Unrestricted) {
-    return {siteIds().begin(), siteIds().end()};
+  if (auto subset = placeableSiteSubset()) {
+    return {subset->begin(), subset->end()};
   }
-  llvm::DenseSet<SiteId> unary;
-  llvm::DenseSet<SiteId> measured;
+  return {siteIds().begin(), siteIds().end()};
+}
+
+std::optional<SmallVector<SiteId>> CompilerTarget::placeableSiteSubset() const {
+  if (nativeOperationsKind() == NativeOperations::Kind::Unrestricted) {
+    return std::nullopt;
+  }
+  const auto numVertices = storage_->siteToVertex.size();
+  // Engaged masks hold enumerated sites. An empty mask means no capability;
+  // a disengaged mask means all sites are covered.
+  std::optional<llvm::SmallBitVector> unary(std::in_place);
+  std::optional<llvm::SmallBitVector> measured(std::in_place);
   for (const auto& op : operations()) {
     const auto name = op.canonicalName();
     if (!op.arity().accepts(1) || name == "reset" || name == "barrier") {
@@ -1456,19 +1424,50 @@ std::vector<SiteId> CompilerTarget::placeableSites() const {
       }
     }
     auto& supported = name == "measure" ? measured : unary;
-    if (op.siteTuples().empty()) {
-      supported.insert(siteIds().begin(), siteIds().end());
-    } else {
-      for (const auto& tuple : op.siteTuples()) {
-        if (tuple.sites().size() == 1) {
-          supported.insert(tuple.sites().front());
-        }
-      }
+    if (!supported) {
+      continue;
+    }
+    if (storage_->coversAllSites(op)) {
+      supported.reset();
+      continue;
+    }
+    supported->resize(numVertices);
+    for (const auto& tuple : op.siteTuples()) {
+      supported->set(
+          static_cast<unsigned>(*vertexForSite(tuple.sites().front())));
     }
   }
+  if (measured && !measured->empty()) {
+    if (!unary) {
+      unary = std::move(measured);
+    } else if (!unary->empty()) {
+      *unary &= *measured;
+    }
+  }
+  if (!unary || (unary->size() == numVertices && unary->all())) {
+    return std::nullopt;
+  }
+  SmallVector<SiteId> result;
+  result.reserve(unary->count());
+  for (const auto vertex : unary->set_bits()) {
+    result.push_back(siteForVertex(vertex));
+  }
+  return result;
+}
+
+std::vector<SiteId>
+CompilerTarget::singleQubitSynthesisSites(ArrayRef<SiteId> candidates) const {
+  // Uniform capabilities cannot yield a local basis if the global one failed.
+  if (!synthesisBasis() && llvm::none_of(operations(), [&](const auto& op) {
+        return op.arity().accepts(1) && !storage_->coversAllSites(op);
+      })) {
+    return {};
+  }
   std::vector<SiteId> result;
-  for (const auto site : siteIds()) {
-    if (unary.contains(site) && (measured.empty() || measured.contains(site))) {
+  for (const auto site : candidates) {
+    if (vertexForSite(site) &&
+        (synthesisBasis() ||
+         storage_->resolveSingleQubitBasis(ArrayRef(&site, 1)))) {
       result.push_back(site);
     }
   }
@@ -1508,7 +1507,13 @@ bool CompilerTarget::areAdjacent(size_t source, size_t target) const {
   if (connectivityKind() == Connectivity::Kind::AllToAll) {
     return source != target;
   }
-  return llvm::is_contained(storage_->adjacency[source], target);
+  return llvm::is_contained(explicitNeighbours(source), target);
+}
+
+ArrayRef<size_t> CompilerTarget::explicitNeighbours(size_t vertex) const {
+  assert(connectivityKind() == Connectivity::Kind::Explicit &&
+         vertex < numSites());
+  return storage_->adjacency[vertex];
 }
 
 void CompilerTarget::forEachNeighbour(
@@ -1522,7 +1527,7 @@ void CompilerTarget::forEachNeighbour(
     }
     return;
   }
-  for (const auto neighbour : storage_->adjacency[vertex]) {
+  for (const auto neighbour : explicitNeighbours(vertex)) {
     callback(neighbour);
   }
 }
@@ -1619,25 +1624,29 @@ CompilerTarget::OperationMatch CompilerTarget::findOperation(
     StringRef name, size_t arity, ArrayRef<std::optional<double>> parameters,
     std::optional<ArrayRef<SiteId>> sites, size_t numControls,
     function_ref<bool(const OperationCapability&)> filter) const {
+  return findOperation(
+      name, arity, parameters.size(),
+      [&](size_t index) { return parameters[index]; }, sites, numControls,
+      filter);
+}
+
+CompilerTarget::OperationMatch CompilerTarget::findOperation(
+    StringRef name, size_t arity, size_t numParameters,
+    function_ref<std::optional<double>(size_t)> parameterAt,
+    std::optional<ArrayRef<SiteId>> sites, size_t numControls,
+    function_ref<bool(const OperationCapability&)> filter) const {
   const auto select = [&](StringRef spelling, bool variadicOnly) {
-    const OperationCapability* selected = nullptr;
-    const bool supported = storage_->supportsOperation(
-        spelling, arity, parameters.size(), sites, variadicOnly, nullptr,
-        [&](const OperationCapability& operation) {
-          if ((!sites && !storage_->coversAllSites(operation)) ||
-              !matchesParameters(
-                  operation, [&](size_t index) { return parameters[index]; }) ||
-              (filter && !filter(operation))) {
-            return false;
-          }
-          selected = &operation;
-          return true;
+    return storage_->findCapability(
+        storage_->canonicalCandidates(spelling), arity, numParameters, sites,
+        variadicOnly, [&](const OperationCapability& operation) {
+          return (sites || storage_->coversAllSites(operation)) &&
+                 matchesParameters(operation, parameterAt) &&
+                 (!filter || filter(operation));
         });
-    return supported ? selected : nullptr;
   };
-  if (numControls != 0 && numControls <= 2) {
-    if (const auto* operation = select(
-            (Twine(numControls == 1 ? "c" : "cc") + name).str(), false)) {
+  if (numControls != 0) {
+    if (const auto* operation =
+            select(qc::controlledGateName(name, numControls), false)) {
       return {.capability = operation, .genericControls = false};
     }
   }
@@ -1645,6 +1654,35 @@ CompilerTarget::OperationMatch CompilerTarget::findOperation(
       .capability = select(name, numControls != 0),
       .genericControls = numControls != 0,
   };
+}
+
+const CompilerTarget::OperationCapability* CompilerTarget::findNativeCall(
+    StringRef name, size_t arity, ArrayRef<std::optional<double>> parameters,
+    std::optional<ArrayRef<SiteId>> sites,
+    function_ref<bool(const OperationCapability&)> filter) const {
+  // An exact reported name takes precedence over compiler-name matching.
+  const auto reported = storage_->reportedCapabilities.find(name);
+  const auto candidates = reported != storage_->reportedCapabilities.end()
+                              ? ArrayRef(reported->second)
+                              : storage_->canonicalCandidates(name);
+  return storage_->findCapability(
+      candidates, arity, std::nullopt, sites, false,
+      [&](const OperationCapability& operation) {
+        if ((!sites && !storage_->coversAllSites(operation)) ||
+            (filter && !filter(operation))) {
+          return false;
+        }
+        // A native alias call passes only the open parameters.
+        SmallVector<std::optional<double>> values(parameters);
+        if (const auto alias = operation.nativeAlias();
+            alias && values.size() == alias->numNativeParameters()) {
+          values = alias->expandParameters<std::optional<double>>(
+              parameters, [](double value) { return std::optional(value); });
+        }
+        return values.size() == operation.numParameters() &&
+               matchesParameters(operation,
+                                 [&](size_t i) { return values[i]; });
+      });
 }
 
 bool CompilerTarget::supports(::mlir::Operation* operation) const {
@@ -1687,42 +1725,27 @@ bool CompilerTarget::supportsImpl(::mlir::Operation* operation,
       if (!body || body.getNumQubits() != controlled.getNumTargets()) {
         return false;
       }
-      if (supports(body.getBaseSymbol(), controlled.getNumQubits(),
-                   body.getNumParams(),
-                   /*variadicOnly=*/true, [&](size_t index) {
-                     return mqt::valueToDouble(body.getParameter(index));
-                   })) {
-        return true;
+      const auto parameterAt = [&](size_t index) {
+        return mqt::valueToConstantDouble(body.getParameter(index));
+      };
+      if (controlled.getNumControls() == 1 && controlled.getNumTargets() == 1 &&
+          nativeOperationsKind() == NativeOperations::Kind::Explicit &&
+          isStandardGate(body)) {
+        return findOperation(body.getBaseSymbol(), 2, body.getNumParams(),
+                             parameterAt, sites, 1)
+                   .capability != nullptr;
       }
-      if (controlled.getNumControls() != 1 || controlled.getNumTargets() != 1) {
-        return false;
-      }
-      if (isa<qco::XOp>(body.getOperation())) {
-        return supports("cx", 2, 0);
-      }
-      if (isa<qco::YOp>(body.getOperation())) {
-        return supports("cy", 2, 0);
-      }
-      if (isa<qco::ZOp>(body.getOperation())) {
-        return supports("cz", 2, 0);
-      }
-      return false;
-    }
-    if (auto exchange = dyn_cast<qco::XXPlusYYOp>(operation)) {
-      const auto theta = mqt::valueToDouble(exchange.getTheta());
-      const auto beta = mqt::valueToDouble(exchange.getBeta());
-      if (theta && beta &&
-          std::abs(*theta + std::numbers::pi / 2.) <=
-              mqt::PARAMETER_COMPARISON_TOLERANCE &&
-          std::abs(*beta) <= mqt::PARAMETER_COMPARISON_TOLERANCE &&
-          supports("sqrt_iswap", 2, 0)) {
-        return true;
-      }
+      return supports(body.getBaseSymbol(), controlled.getNumQubits(),
+                      body.getNumParams(), /*variadicOnly=*/true, parameterAt);
     }
     return supports(unitary.getBaseSymbol(), unitary.getNumQubits(),
                     unitary.getNumParams(), false, [&](size_t index) {
-                      return mqt::valueToDouble(unitary.getParameter(index));
+                      return mqt::valueToConstantDouble(
+                          unitary.getParameter(index));
                     });
+  }
+  if (isa<qco::DelayOp>(operation)) {
+    return supports("delay", 1, 1);
   }
   if (isa<qco::MeasureOp>(operation)) {
     return supports("measure", 1, 0);
@@ -1743,9 +1766,7 @@ bool CompilerTarget::supports(GateKind gate, ArrayRef<SiteId> sites) const {
 
 bool CompilerTarget::supports(Entangler entangler) const {
   return storage_->supportsGate(entangler.gate, std::nullopt, entangler.angles,
-                                [&](const auto& operation) {
-                                  return storage_->coversAllSites(operation);
-                                });
+                                true);
 }
 
 bool CompilerTarget::supports(Entangler entangler,
@@ -1762,14 +1783,18 @@ CompilerTarget::synthesisBasis() const noexcept {
   return storage_->basis;
 }
 
+bool CompilerTarget::hasUniformOperationSupport() const noexcept {
+  return storage_->allSiteCoverage.all();
+}
+
 bool CompilerTarget::supportsIndexedSynthesis() const noexcept {
-  if (llvm::all_of(storage_->allSiteCoverage,
-                   [](bool covered) { return covered; })) {
+  if (hasUniformOperationSupport()) {
     return true;
   }
-  const auto& basis = storage_->basis;
-  if (!basis ||
-      (numSites() > 1 && (!basis->entangler || !supports(*basis->entangler)))) {
+  if (!storage_->basis ||
+      (numSites() > 1 &&
+       llvm::none_of(synthesisEntanglers(),
+                     [&](Entangler gate) { return supports(gate); }))) {
     return false;
   }
   return llvm::all_of(std::array{StringRef{"measure"}, StringRef{"reset"}},

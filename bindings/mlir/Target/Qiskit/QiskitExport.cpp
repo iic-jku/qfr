@@ -16,7 +16,10 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
+#include "mqt/Dialect/MQT/Transforms/LegalizePayloadControlFlow.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
@@ -54,6 +57,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SCCIterator.h"
@@ -62,6 +66,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/Casting.h"
 
 #include <algorithm>
@@ -79,6 +84,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace mqt::bindings::qiskit {
@@ -98,6 +104,7 @@ struct ExportedInstruction {
     CustomGate,
     Measure,
     Reset,
+    Delay,
     Barrier,
     Unitary,
     Store,
@@ -108,6 +115,7 @@ struct ExportedInstruction {
   std::string customGate;
   std::vector<uint32_t> qubits;
   std::optional<std::string> barrierLabel = std::nullopt;
+  std::unique_ptr<DelayDuration> delay;
   uint32_t clbit = 0;
   std::vector<Parameter> parameters;
   std::vector<std::complex<double>> matrix;
@@ -345,8 +353,22 @@ checkedTargetSiteId(const uint64_t index) {
   return left + right;
 }
 
+using mlir::mqt::PayloadControlFeature;
+using mlir::mqt::PayloadControlSupport;
+
 namespace {
+struct QuantumRegister {
+  std::string name;
+  uint32_t start;
+  uint32_t size;
+};
+
 struct ExportState {
+  explicit ExportState(const PayloadControlSupport* support)
+      : controlSupport(support) {}
+
+  const PayloadControlSupport* controlSupport;
+
   struct ClassicalRegisterInfo {
     size_t registerIndex;
     uint32_t base;
@@ -356,11 +378,11 @@ struct ExportState {
   llvm::DenseMap<mlir::Value, uint32_t> qubits;
   llvm::DenseMap<mlir::Value, uint32_t> quantumBases;
   llvm::DenseMap<mlir::Value, uint32_t> quantumSizes;
-  llvm::DenseMap<mlir::Value, llvm::SmallVector<uint32_t>> qubitReferences;
+  llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Value>> qubitReferences;
   llvm::DenseMap<mlir::Value, ClassicalRegisterInfo> classicalRegisterInfo;
   llvm::DenseSet<mlir::Operation*> expressionOperations;
   llvm::DenseMap<mlir::Value, size_t> expressionDepths;
-  std::vector<Register> quantumRegisters;
+  std::vector<QuantumRegister> quantumRegisters;
   std::vector<Register> classicalRegisters;
   ExportedParameters parameters;
   llvm::DenseMap<mlir::Value, ClassicalVariable> locals;
@@ -485,10 +507,9 @@ static void validateExportParameters(const ExportedCircuit& circuit,
   }
 }
 
-static void collectParameters(mlir::func::FuncOp function, ExportState& state,
-                              size_t count) {
-  for (size_t index = 0U; index < count; ++index) {
-    auto argument = function.getArgument(index);
+static void collectParameters(mlir::func::FuncOp function, ExportState& state) {
+  for (auto argument : function.getArguments()) {
+    const auto index = argument.getArgNumber();
     const auto name = function.getArgAttrOfType<mlir::StringAttr>(
         index, mlir::mqt::MQTDialect::InputNameAttrHelper::getNameStr());
     if (!argument.getType().isF64() || !name) {
@@ -596,7 +617,7 @@ modifierQubitMap(const llvm::DenseMap<mlir::Value, uint32_t>& outer,
     throw std::runtime_error(
         "QC modifier block arguments do not match its qubit operands");
   }
-  auto result = outer;
+  llvm::DenseMap<mlir::Value, uint32_t> result;
   for (auto [argument, operand] :
        llvm::zip_equal(block.getArguments(), operands)) {
     const auto mapped = outer.find(operand);
@@ -682,8 +703,7 @@ static void invertGate(ExportedInstruction& instruction) {
         UnaryParameterKind::Negate, std::move(instruction.parameters.front()));
     return;
   }
-  if (instruction.gate.gate == Gate::U3 &&
-      instruction.parameters.size() == 3U) {
+  if (instruction.gate.gate == Gate::U && instruction.parameters.size() == 3U) {
     auto parameters = std::move(instruction.parameters);
     instruction.parameters = {
         Parameter::unary(UnaryParameterKind::Negate, std::move(parameters[0])),
@@ -836,9 +856,8 @@ collectUnitaryInstruction(mlir::Operation& operation,
   if (auto unitary = llvm::dyn_cast<mlir::qc::UnitaryOp>(operation)) {
     const auto matrix =
         llvm::cast<mlir::DenseElementsAttr>(unitary.getMatrix());
-    std::vector<std::complex<double>> values;
-    values.reserve(matrix.size());
-    llvm::append_range(values, matrix.getValues<std::complex<double>>());
+    const auto entries = matrix.getValues<std::complex<double>>();
+    std::vector<std::complex<double>> values(entries.begin(), entries.end());
     auto targetQubits = mapQubits(unitary.getQubits(), qubits);
     std::ranges::reverse(targetQubits);
     return {
@@ -856,23 +875,33 @@ collectUnitaryInstruction(mlir::Operation& operation,
       .kind = ExportedInstruction::Kind::Gate,
       .qubits = mapQubits(gate.getTargets(), qubits),
   };
-  const auto* descriptor =
-      mlir::qc::lookupStandardGateByOperationSymbol(gate.getBaseSymbol());
-  if (descriptor == nullptr ||
-      descriptor->gate == mlir::qc::StandardGate::BuiltinU ||
-      descriptor->gate == mlir::qc::StandardGate::CU) {
+  const auto standardGate = mlir::qc::getStandardGate(&operation);
+  if (!standardGate) {
     throw std::runtime_error(
         "QC operation has no constructible standard Qiskit gate");
   }
-  result.gate.gate = descriptor->gate;
+  result.gate.gate = *standardGate;
   for (auto parameter : gate.getParameters()) {
     result.parameters.push_back(exportParameter(parameter, parameters));
   }
   return result;
 }
 
-static void collectResources(mlir::func::FuncOp function, ExportState& state,
-                             const mlir::CompilerTarget* const target) {
+namespace {
+enum class TargetUse : uint8_t {
+  /// Explicit device mapping with one full-width physical register.
+  Explicit,
+  /// An attached target can accompany program qubits before placement.
+  Inspection,
+  /// A QPY circuit for a device must use physical site IDs.
+  QPY,
+};
+} // namespace
+
+[[nodiscard]] static const mlir::CompilerTarget*
+collectResources(mlir::func::FuncOp function, ExportState& state,
+                 const mlir::CompilerTarget* target, TargetUse use) {
+  bool deviceTarget = target != nullptr && target->hasDeviceConstraints();
   llvm::StringSet<> usedNames;
   for (const auto& parameter : state.parameterNames) {
     usedNames.insert(parameter.getKey());
@@ -884,12 +913,29 @@ static void collectResources(mlir::func::FuncOp function, ExportState& state,
             mlir::mqt::MQTDialect::RegisterNameAttrHelper::getNameStr())) {
       usedNames.insert(name.getValue());
     }
+    if (deviceTarget) {
+      auto alloc = llvm::dyn_cast<mlir::memref::AllocOp>(operation);
+      if (llvm::isa<mlir::qc::AllocOp>(operation) ||
+          (alloc &&
+           llvm::isa<mlir::qc::QubitType>(alloc.getType().getElementType()))) {
+        if (use != TargetUse::Inspection) {
+          throw std::runtime_error(
+              "target-aware Qiskit export requires statically mapped qubits");
+        }
+        // An attached target can accompany program qubits before placement.
+        deviceTarget = false;
+        target = nullptr;
+      }
+    }
+  }
+  if (deviceTarget) {
+    const auto lastQubit = checkedIndex(*target->maxSiteId(), "target site");
+    state.numQubits = checkedAdd(lastQubit, 1U, "target qubit");
   }
   llvm::DenseSet<uint32_t> staticIndices;
   for (auto& operation : function.getBody().front()) {
     if (auto staticQubit = llvm::dyn_cast<mlir::qc::StaticOp>(operation)) {
-      uint32_t index = 0;
-      if (target != nullptr) {
+      if (deviceTarget) {
         const auto vertex =
             target->vertexForSite(checkedTargetSiteId(staticQubit.getIndex()));
         if (!vertex) {
@@ -897,30 +943,24 @@ static void collectResources(mlir::func::FuncOp function, ExportState& state,
               "QC static qubit is not a site of the supplied compiler target");
         }
       }
-      index = checkedIndex(staticQubit.getIndex(), "qubit");
-      if (index == std::numeric_limits<uint32_t>::max()) {
-        throw std::runtime_error("qubit count cannot be represented by Qiskit");
-      }
+      const auto index = checkedIndex(staticQubit.getIndex(), "qubit");
       if (!staticIndices.insert(index).second) {
         throw std::runtime_error(
             "QC to Qiskit export does not support aliased static qubits");
       }
       state.qubits[staticQubit.getQubit()] = index;
-      state.numQubits = std::max(state.numQubits, index + 1U);
+      state.numQubits =
+          std::max(state.numQubits, checkedAdd(index, 1U, "qubit"));
     }
   }
   for (auto& operation : function.getBody().front()) {
     if (auto alloc = llvm::dyn_cast<mlir::qc::AllocOp>(operation)) {
-      if (target != nullptr) {
-        throw std::runtime_error(
-            "target-aware Qiskit export requires statically mapped qubits");
-      }
       state.qubits[alloc.getResult()] = state.numQubits;
       if (const auto location = llvm::dyn_cast<mlir::NameLoc>(alloc.getLoc())) {
         const auto name = location.getName().getValue();
         if (!name.empty() && usedNames.insert(name).second) {
           state.quantumRegisters.push_back(
-              {.name = name.str(), .bits = {state.numQubits}});
+              {.name = name.str(), .start = state.numQubits, .size = 1U});
         }
       }
       state.numQubits = checkedAdd(state.numQubits, 1U, "qubit");
@@ -937,10 +977,6 @@ static void collectResources(mlir::func::FuncOp function, ExportState& state,
           "allocations");
     }
     if (llvm::isa<mlir::qc::QubitType>(type.getElementType())) {
-      if (target != nullptr) {
-        throw std::runtime_error(
-            "target-aware Qiskit export requires statically mapped qubits");
-      }
       const auto size = checkedIndex(type.getShape()[0], "qubit-register size");
       state.quantumBases[alloc.getResult()] = state.numQubits;
       state.quantumSizes[alloc.getResult()] = size;
@@ -950,10 +986,8 @@ static void collectResources(mlir::func::FuncOp function, ExportState& state,
           throw std::runtime_error(
               "Qiskit does not support empty quantum registers");
         }
-        Register reg{.name = name.str()};
-        reg.bits.resize(size);
-        std::iota(reg.bits.begin(), reg.bits.end(), state.numQubits);
-        state.quantumRegisters.push_back(std::move(reg));
+        state.quantumRegisters.push_back(
+            {.name = name.str(), .start = state.numQubits, .size = size});
       }
       state.numQubits = checkedAdd(state.numQubits, size, "qubit");
     } else {
@@ -968,24 +1002,8 @@ static void collectResources(mlir::func::FuncOp function, ExportState& state,
       throw std::runtime_error(
           "QC to Qiskit export encountered invalid qubit references");
     }
-    auto& indices = state.qubitReferences[storage.getResult()];
-    for (auto qubit : *references) {
-      const auto index = state.qubits.find(qubit);
-      if (index == state.qubits.end()) {
-        throw std::runtime_error(
-            "QC to Qiskit export could not resolve a qubit reference");
-      }
-      indices.push_back(index->second);
-    }
-    if (const auto name = storage->getAttrOfType<mlir::StringAttr>(
-            mlir::mqt::MQTDialect::RegisterNameAttrHelper::getNameStr())) {
-      if (indices.empty()) {
-        throw std::runtime_error(
-            "Qiskit does not support empty quantum registers");
-      }
-      state.quantumRegisters.push_back(
-          {.name = name.str(), .bits = {indices.begin(), indices.end()}});
-    }
+    state.qubitReferences.try_emplace(storage.getResult(),
+                                      std::move(*references));
   }
   function.walk([&](mlir::memref::LoadOp load) {
     if (!llvm::isa<mlir::qc::QubitType>(load.getResult().getType()) ||
@@ -1004,7 +1022,12 @@ static void collectResources(mlir::func::FuncOp function, ExportState& state,
         throw std::runtime_error(
             "QC to Qiskit export encountered an out-of-bounds qubit index");
       }
-      state.qubits[load.getResult()] = references->second[checked];
+      const auto qubit = state.qubits.find(references->second[checked]);
+      if (qubit == state.qubits.end()) {
+        throw std::runtime_error(
+            "QC to Qiskit export could not resolve a qubit reference");
+      }
+      state.qubits[load.getResult()] = qubit->second;
       return;
     }
     const auto base = state.quantumBases.find(load.getMemRef());
@@ -1020,6 +1043,29 @@ static void collectResources(mlir::func::FuncOp function, ExportState& state,
     state.qubits[load.getResult()] = checkedAdd(base->second, checked, "qubit");
   });
 
+  for (const auto& [storage, references] : state.qubitReferences) {
+    if (const auto name =
+            storage.getDefiningOp()->getAttrOfType<mlir::StringAttr>(
+                mlir::mqt::MQTDialect::RegisterNameAttrHelper::getNameStr())) {
+      const auto indices = mapQubits(references, state.qubits);
+      if (indices.empty()) {
+        throw std::runtime_error(
+            "Qiskit does not support empty quantum registers");
+      }
+      for (auto [offset, bit] : llvm::enumerate(indices)) {
+        if (bit != indices.front() + offset) {
+          throw std::runtime_error(
+              "Qiskit quantum registers require consecutive qubits");
+        }
+      }
+      state.quantumRegisters.push_back({
+          .name = name.str(),
+          .start = indices.front(),
+          .size = static_cast<uint32_t>(indices.size()),
+      });
+    }
+  }
+
   auto returnOp =
       llvm::cast<mlir::func::ReturnOp>(function.front().getTerminator());
   mlir::ValueRange returnedValues = returnOp.getOperands();
@@ -1030,32 +1076,39 @@ static void collectResources(mlir::func::FuncOp function, ExportState& state,
           "QC to Qiskit export does not support duplicate result registers");
     }
   }
+  if (deviceTarget &&
+      (use == TargetUse::Explicit || state.quantumRegisters.empty())) {
+    state.quantumRegisters.push_back(
+        {.name = "q", .start = 0U, .size = state.numQubits});
+  }
   if (!state.quantumRegisters.empty()) {
-    std::ranges::sort(state.quantumRegisters, {},
-                      [](const Register& reg) { return reg.bits.front(); });
-    std::vector<Register> registers;
-    uint32_t next = state.quantumRegisters.front().bits.front();
+    std::ranges::sort(state.quantumRegisters, {}, &QuantumRegister::start);
+    std::vector<QuantumRegister> registers;
+    uint32_t next = state.quantumRegisters.front().start;
     size_t generated = 0;
-    const auto fillGap = [&](const uint32_t end) {
-      if (next == end) {
-        return;
-      }
+    const auto addGap = [&](const uint32_t end) {
       std::string name;
       do {
         name = "_mqt_q" + std::to_string(generated++);
       } while (!usedNames.insert(name).second);
-      Register reg{.name = std::move(name)};
-      reg.bits.resize(end - next);
-      std::iota(reg.bits.begin(), reg.bits.end(), next);
-      registers.push_back(std::move(reg));
-      next = end;
+      registers.push_back(
+          {.name = std::move(name), .start = next, .size = end - next});
     };
+    llvm::StringSet<> registerNames;
     for (auto& reg : state.quantumRegisters) {
-      fillGap(reg.bits.front());
-      next = reg.bits.back() + 1U;
+      validateRegisterName(reg.name, registerNames, "quantum");
+      if (reg.start < next) {
+        throw std::runtime_error("Qiskit quantum registers must not overlap");
+      }
+      if (next < reg.start) {
+        addGap(reg.start);
+      }
+      next = reg.start + reg.size;
       registers.push_back(std::move(reg));
     }
-    fillGap(state.numQubits);
+    if (next < state.numQubits) {
+      addGap(state.numQubits);
+    }
     state.quantumRegisters = std::move(registers);
   }
   llvm::SmallVector<mlir::Value> registers;
@@ -1122,6 +1175,7 @@ static void collectResources(mlir::func::FuncOp function, ExportState& state,
     state.classicalRegisters.push_back(std::move(reg));
     state.numClbits = checkedAdd(state.numClbits, size, "classical-bit");
   }
+  return target;
 }
 
 [[nodiscard]] static std::optional<uint64_t>
@@ -2105,13 +2159,19 @@ static void prepareMeasurementStores(mlir::func::FuncOp function) {
     auto destination = destinations.lookup(measure);
     mlir::OpBuilder builder(measure);
     if (destination) {
-      if (auto* definition = destination.getIndex().getDefiningOp();
-          definition && definition->getBlock() == measure->getBlock() &&
-          measure->isBeforeInBlock(definition)) {
-        destination.getIndexMutable().assign(
-            mlir::arith::ConstantIndexOp::create(
-                builder, measure.getLoc(),
-                *mlir::getConstantIntValue(destination.getIndex())));
+      // Scan the few operations up to the store instead of querying the block
+      // order, which each move invalidates for the whole block.
+      auto* const definition = destination.getIndex().getDefiningOp();
+      for (auto* between = measure->getNextNode();
+           between != nullptr && between != destination.getOperation();
+           between = between->getNextNode()) {
+        if (between == definition) {
+          destination.getIndexMutable().assign(
+              mlir::arith::ConstantIndexOp::create(
+                  builder, measure.getLoc(),
+                  *mlir::getConstantIntValue(destination.getIndex())));
+          break;
+        }
       }
       destination->moveAfter(measure);
     } else {
@@ -2249,6 +2309,36 @@ collectResultBlock(mlir::Block& block, mlir::ValueRange results,
                       isConditionOperation);
 }
 
+[[noreturn]] static void throwControlFlowCapabilityError(ControlFlowKind kind) {
+  throw std::runtime_error("Qiskit output requires target capability '" +
+                           controlFlowCapability(kind).str() +
+                           "' and must meet its limits");
+}
+
+[[nodiscard]] static bool isUnitaryBranch(const ExportedCircuit& circuit) {
+  return llvm::all_of(circuit.instructions, [](const auto& instruction) {
+    switch (instruction.kind) {
+    case ExportedInstruction::Kind::Measure:
+    case ExportedInstruction::Kind::Reset:
+    case ExportedInstruction::Kind::Store:
+      return false;
+    default:
+      return !instruction.controlFlow ||
+             llvm::all_of(instruction.controlFlow->blocks, isUnitaryBranch);
+    }
+  });
+}
+
+static void validateBranch(const PayloadControlSupport* support,
+                           mlir::Value condition, size_t depth,
+                           const ExportedControlFlow& branch) {
+  if (support != nullptr && !support->coversBranch(condition, depth, [&] {
+        return llvm::all_of(branch.blocks, isUnitaryBranch);
+      })) {
+    throwControlFlowCapabilityError(ControlFlowKind::IfElse);
+  }
+}
+
 [[nodiscard]] static std::unique_ptr<ExportedControlFlow>
 collectIf(mlir::scf::IfOp ifOp, ExportedCircuit& containing, ExportState& state,
           const size_t controlFlowDepth) {
@@ -2266,6 +2356,8 @@ collectIf(mlir::scf::IfOp ifOp, ExportedCircuit& containing, ExportState& state,
                                                 ifOp.getResults(), state,
                                                 controlFlowDepth + 1U));
   }
+  validateBranch(state.controlSupport, ifOp.getCondition(),
+                 controlFlowDepth + 1U, *result);
   return result;
 }
 
@@ -2288,6 +2380,13 @@ collectFor(mlir::scf::ForOp loop, ExportedCircuit& containing,
         "Qiskit for-loop export requires constant bounds and a positive step");
   }
 
+  const auto count = rangeLength(*lower, *upper, *step);
+  if (state.controlSupport != nullptr &&
+      !state.controlSupport->coversIteration(
+          PayloadControlFeature::CountedIteration, controlFlowDepth + 1U,
+          llvm::APInt(64U, count))) {
+    throwControlFlowCapabilityError(ControlFlowKind::For);
+  }
   auto result = std::make_unique<ExportedControlFlow>();
   result->kind = ControlFlowKind::For;
   result->loop = {
@@ -2330,7 +2429,6 @@ collectFor(mlir::scf::ForOp loop, ExportedCircuit& containing,
   if (projection && loopParameter &&
       circuitUsesParameterName(body, loopParameterName)) {
     result->loop.parameter = *loopParameter;
-    const auto count = rangeLength(*lower, *upper, *step);
     if (count != 0U) {
       result->loop.start =
           checkedAffine(projection->multiplier, *lower, projection->offset,
@@ -2359,6 +2457,12 @@ collectFor(mlir::scf::ForOp loop, ExportedCircuit& containing,
 collectWhile(mlir::scf::WhileOp loop, ExportedCircuit& containing,
              ExportState& state, const size_t controlFlowDepth) {
   validateControlFlowDepth(controlFlowDepth);
+  if (state.controlSupport != nullptr &&
+      !state.controlSupport->coversIteration(
+          PayloadControlFeature::ConditionalLoop, controlFlowDepth + 1U,
+          std::nullopt)) {
+    throwControlFlowCapabilityError(ControlFlowKind::While);
+  }
   auto& before = loop.getBefore().front();
   auto& after = loop.getAfter().front();
   auto condition = llvm::cast<mlir::scf::ConditionOp>(before.getTerminator());
@@ -2418,6 +2522,7 @@ collectWhile(mlir::scf::WhileOp loop, ExportedCircuit& containing,
   assignEdge(before.getArguments(), yield.getResults(), tail, state,
              *yield.getOperation());
   exit->blocks.push_back(std::move(tail));
+  validateBranch(state.controlSupport, {}, controlFlowDepth + 2U, *exit);
   body.instructions.push_back({
       .kind = ExportedInstruction::Kind::ControlFlow,
       .controlFlow = std::move(exit),
@@ -2437,6 +2542,11 @@ collectSwitch(mlir::scf::IndexSwitchOp switchOp, ExportedCircuit& containing,
               ExportState& state, const size_t controlFlowDepth) {
   declareLocals(switchOp.getResults(), containing, state);
   validateControlFlowDepth(controlFlowDepth);
+  if (state.controlSupport != nullptr &&
+      !state.controlSupport->coversMultiwayBranching(controlFlowDepth + 1U,
+                                                     switchOp.getNumCases())) {
+    throwControlFlowCapabilityError(ControlFlowKind::Switch);
+  }
   auto result = std::make_unique<ExportedControlFlow>();
   result->kind = ControlFlowKind::Switch;
   result->target =
@@ -2637,6 +2747,22 @@ collectSwitch(mlir::scf::IndexSwitchOp switchOp, ExportedCircuit& containing,
         });
         continue;
       }
+      if (auto delay = llvm::dyn_cast<mlir::qc::DelayOp>(operation)) {
+        DelayDuration duration{.unit = delay.getUnit()};
+        if (const auto ticks =
+                llvm::dyn_cast<mlir::IntegerAttr>(delay.getDuration())) {
+          duration.value = ticks.getValue().getZExtValue();
+        } else {
+          duration.value = llvm::cast<mlir::FloatAttr>(delay.getDuration())
+                               .getValueAsDouble();
+        }
+        circuit.instructions.push_back({
+            .kind = ExportedInstruction::Kind::Delay,
+            .qubits = mapQubits(delay.getQubit(), state.qubits),
+            .delay = std::make_unique<DelayDuration>(duration),
+        });
+        continue;
+      }
       if (auto reset = llvm::dyn_cast<mlir::qc::ResetOp>(operation)) {
         circuit.instructions.push_back({
             .kind = ExportedInstruction::Kind::Reset,
@@ -2741,9 +2867,12 @@ collectSwitch(mlir::scf::IndexSwitchOp switchOp, ExportedCircuit& containing,
   return circuit;
 }
 
-static void validateCircuit(const ExportedCircuit& circuit,
-                            const VersionedTranslation& translation,
-                            const mlir::PayloadSpecification* payload) {
+static void
+validateCircuit(const ExportedCircuit& circuit,
+                const VersionedTranslation& translation, bool allowsAssignment,
+                llvm::StringSet<>& calledGates,
+                const mlir::CompilerTarget* executableTarget = nullptr) {
+  using Kind = ExportedInstruction::Kind;
   for (const auto& instruction : circuit.instructions) {
     if (instruction.kind == ExportedInstruction::Kind::Gate &&
         !translation.supportsGate(instruction.gate)) {
@@ -2759,6 +2888,7 @@ static void validateCircuit(const ExportedCircuit& circuit,
       if (instruction.customGate.empty()) {
         throw std::runtime_error("Qiskit custom Gate has an empty name");
       }
+      calledGates.insert(instruction.customGate);
       for (const auto qubit : instruction.qubits) {
         if (!qubits.insert(qubit).second) {
           throw std::runtime_error("Qiskit custom Gate '" +
@@ -2767,20 +2897,29 @@ static void validateCircuit(const ExportedCircuit& circuit,
         }
       }
     }
-    if (instruction.kind != ExportedInstruction::Kind::ControlFlow) {
-      continue;
+    if (!allowsAssignment &&
+        instruction.kind == ExportedInstruction::Kind::Store) {
+      throw std::runtime_error(
+          "Qiskit output requires target capability 'classical-assignment'");
     }
-    const auto capability =
-        controlFlowCapability(instruction.controlFlow->kind);
-    if (payload != nullptr && !capability.empty() &&
-        llvm::none_of(payload->capabilities(), [&](const auto& supported) {
-          return supported.id == capability && supported.value == 0;
-        })) {
-      throw std::runtime_error("Qiskit output requires target capability '" +
-                               capability.str() + "'");
+    if (executableTarget != nullptr && (instruction.kind == Kind::Measure ||
+                                        instruction.kind == Kind::Reset)) {
+      const llvm::StringRef name =
+          instruction.kind == Kind::Measure ? "measure" : "reset";
+      const mlir::CompilerTarget::SiteId site = instruction.qubits.front();
+      if (!executableTarget->supportsOperation(name, 1, 0,
+                                               llvm::ArrayRef(site))) {
+        throw std::runtime_error(
+            ("target operation cannot be emitted as native Qiskit " + name +
+             " on qubit " + llvm::Twine(site))
+                .str());
+      }
     }
-    for (const auto& block : instruction.controlFlow->blocks) {
-      validateCircuit(block, translation, payload);
+    if (instruction.controlFlow) {
+      for (const auto& block : instruction.controlFlow->blocks) {
+        validateCircuit(block, translation, allowsAssignment, calledGates,
+                        executableTarget);
+      }
     }
   }
 }
@@ -2802,6 +2941,9 @@ static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer) {
       break;
     case ExportedInstruction::Kind::Measure:
       writer.addMeasure(instruction.qubits.at(0), instruction.clbit);
+      break;
+    case ExportedInstruction::Kind::Delay:
+      writer.addDelay(instruction.qubits.front(), *instruction.delay);
       break;
     case ExportedInstruction::Kind::Reset:
       writer.addReset(instruction.qubits.at(0));
@@ -2838,7 +2980,7 @@ static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer) {
 [[nodiscard]] static size_t gateParameterCount(mlir::func::FuncOp function) {
   size_t numParameters = 0U;
   while (numParameters < function.getNumArguments() &&
-         function.getArgument(numParameters).getType().isF64()) {
+         function.getArgumentTypes()[numParameters].isF64()) {
     ++numParameters;
   }
   return numParameters;
@@ -2903,12 +3045,14 @@ collectGateFunctions(mlir::ModuleOp moduleOp, mlir::func::FuncOp entryPoint) {
 }
 
 [[nodiscard]] static ExportedGateDefinition
-collectGateDefinition(mlir::func::FuncOp function) {
+collectGateDefinition(mlir::func::FuncOp function,
+                      const PayloadControlSupport* controlSupport) {
   const auto numParameters = gateParameterCount(function);
-  ExportState state;
-  for (size_t index = 0; index < numParameters; ++index) {
-    auto parameter = Parameter::symbol("p" + std::to_string(index));
-    state.parameters[function.getArgument(index)] = parameter;
+  ExportState state(controlSupport);
+  for (auto argument : function.getArguments().take_front(numParameters)) {
+    auto parameter =
+        Parameter::symbol("p" + std::to_string(argument.getArgNumber()));
+    state.parameters[argument] = parameter;
     state.inputParameters.push_back(std::move(parameter));
   }
   const auto numQubits = function.getNumArguments() - numParameters;
@@ -2937,18 +3081,13 @@ collectGateDefinition(mlir::func::FuncOp function) {
 }
 
 [[nodiscard]] static nb::object
-exportCircuitImpl(mlir::QCProgram program,
-                  const mlir::CompilerTarget* const target,
-                  const mlir::PayloadSpecification* const payload) {
-  const bool deviceTarget = target != nullptr && target->hasDeviceConstraints();
+exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
+                  const mlir::PayloadSpecification* const payload,
+                  const TargetUse use) {
   auto moduleOp = program.module();
   auto function = mlir::mqt::getEntryPoint(moduleOp);
-  if (!function) {
-    throw std::runtime_error(
-        "QC to Qiskit export requires an mqt.entry_point function");
-  }
   std::optional<mlir::mqt::QubitLayout> layout;
-  if (const auto attr = moduleOp->getAttr("mqt.layout")) {
+  if (const auto attr = moduleOp->getAttr(mlir::mqt::kLayoutAttr)) {
     auto parsed = mlir::mqt::QubitLayout::fromAttr(
         attr, [&] { return moduleOp.emitError(); });
     if (failed(parsed)) {
@@ -2962,8 +3101,18 @@ exportCircuitImpl(mlir::QCProgram program,
   mlir::scf::WhileOp::getCanonicalizationPatterns(patterns,
                                                   moduleOp.getContext());
   // Fold scalar control flow without applying resource or snapshot rewrites.
-  if (mlir::failed(
-          mlir::applyPatternsGreedily(moduleOp, std::move(patterns)))) {
+  // Gates and constants have neither folders nor matching patterns, so only
+  // the remaining operations need a visit.
+  llvm::SmallVector<mlir::Operation*> scalarOperations;
+  moduleOp.walk([&](mlir::Operation* operation) {
+    if (operation != moduleOp &&
+        !llvm::isa<mlir::qc::UnitaryOpInterface, mlir::arith::ConstantOp>(
+            operation)) {
+      scalarOperations.push_back(operation);
+    }
+  });
+  if (mlir::failed(mlir::applyOpPatternsGreedily(scalarOperations,
+                                                 std::move(patterns)))) {
     throw std::runtime_error("failed to normalize arithmetic for Qiskit");
   }
   if (function.getBody().empty() ||
@@ -2971,57 +3120,60 @@ exportCircuitImpl(mlir::QCProgram program,
     throw std::runtime_error(
         "QC to Qiskit export requires a single-block entry function");
   }
-  if (payload == nullptr || payload->format().id != "qpy") {
-    bool externalCall = false;
-    moduleOp.walk([&](mlir::func::CallOp call) {
-      auto callee = moduleOp.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
-      externalCall |= !callee || callee.isExternal();
-    });
-    if (externalCall) {
-      throw std::runtime_error("Opaque native calls require QPY serialization");
-    }
-  }
+  const auto support =
+      payload != nullptr
+          ? std::optional(PayloadControlSupport::forPayload(*payload))
+          : std::nullopt;
+  const auto* controlSupport = support ? &*support : nullptr;
   const auto gateFunctions = collectGateFunctions(moduleOp, function);
   std::vector<ExportedGateDefinition> gateDefinitions;
   gateDefinitions.reserve(gateFunctions.size());
   for (auto gateFunction : gateFunctions) {
-    gateDefinitions.push_back(collectGateDefinition(gateFunction));
+    gateDefinitions.push_back(
+        collectGateDefinition(gateFunction, controlSupport));
   }
-  ExportState state;
-  collectParameters(function, state, function.getNumArguments());
-  if (deviceTarget) {
-    state.numQubits = checkedIndex(
-        static_cast<uint64_t>(*llvm::max_element(target->siteIds())) + 1,
-        "target address width");
-  }
+  ExportState state(controlSupport);
+  collectParameters(function, state);
   materializeBooleanResults(function);
   prepareMeasurementStores(function);
-  collectResources(function, state, deviceTarget ? target : nullptr);
+  target = collectResources(function, state, target, use);
   indexWrites(function.getBody().front(), state.writes);
   auto circuit = collectBlock(function.getBody().front(), state, 0U);
   llvm::StringSet<> usedNames;
   validateExportParameters(circuit, usedNames);
-  if (deviceTarget) {
-    Register reg{.name = "q"};
-    reg.bits.resize(state.numQubits);
-    std::iota(reg.bits.begin(), reg.bits.end(), 0U);
-    state.quantumRegisters.push_back(std::move(reg));
-  }
-  const auto looseQubits = validateRegisterLayout(state.quantumRegisters,
-                                                  state.numQubits, "quantum");
+  const auto looseQubits = state.quantumRegisters.empty()
+                               ? state.numQubits
+                               : state.quantumRegisters.front().start;
   const auto looseClbits = validateRegisterLayout(state.classicalRegisters,
                                                   state.numClbits, "classical");
 
   auto translation = selectTranslation();
+  const bool allowsAssignment =
+      payload == nullptr ||
+      llvm::any_of(payload->capabilities(), [](const auto& capability) {
+        return capability.id == mlir::ProgramCapability::CLASSICAL_ASSIGNMENT &&
+               capability.value == 0;
+      });
+  llvm::StringSet<> calledGates;
+  for (const auto& definition : gateDefinitions) {
+    validateCircuit(definition.circuit, *translation, allowsAssignment,
+                    calledGates);
+  }
+  const auto* executableTarget = use == TargetUse::QPY && target != nullptr &&
+                                         target->hasDeviceConstraints()
+                                     ? target
+                                     : nullptr;
+  validateCircuit(circuit, *translation, allowsAssignment, calledGates,
+                  executableTarget);
   for (auto external : moduleOp.getOps<mlir::func::FuncOp>()) {
-    if (!external.isExternal()) {
+    if (!external.isExternal() || !calledGates.contains(external.getName())) {
       continue;
     }
-    size_t numParameters = 0;
-    while (numParameters < external.getNumArguments() &&
-           external.getArgumentTypes()[numParameters].isF64()) {
-      ++numParameters;
+    if (payload == nullptr ||
+        payload->format().id != mlir::mqt::QPY_FORMAT_ID) {
+      throw std::runtime_error("Opaque native calls require QPY serialization");
     }
+    const auto numParameters = gateParameterCount(external);
     if (external.getNumResults() != 0 ||
         !llvm::all_of(external.getArgumentTypes().drop_front(numParameters),
                       [](mlir::Type type) {
@@ -3036,10 +3188,6 @@ exportCircuitImpl(mlir::QCProgram program,
                                     sourceName ? sourceName.str()
                                                : external.getName().str());
   }
-  for (const auto& definition : gateDefinitions) {
-    validateCircuit(definition.circuit, *translation, payload);
-  }
-  validateCircuit(circuit, *translation, payload);
   for (auto& definition : gateDefinitions) {
     auto definitionWriter =
         translation->createCircuit(definition.numQubits, 0U);
@@ -3050,8 +3198,7 @@ exportCircuitImpl(mlir::QCProgram program,
   }
   auto writer = translation->createCircuit(looseQubits, looseClbits, target);
   for (const auto& reg : state.quantumRegisters) {
-    writer->addQuantumRegister(reg.name,
-                               static_cast<uint32_t>(reg.bits.size()));
+    writer->addQuantumRegister(reg.name, reg.size);
   }
   for (const auto& reg : state.classicalRegisters) {
     writer->addClassicalRegister(reg.name,
@@ -3066,9 +3213,16 @@ exportCircuitImpl(mlir::QCProgram program,
     for (auto& site : layout->initial) {
       site = sites[static_cast<size_t>(site)];
     }
-    for (uint32_t site = 0; site < state.numQubits; ++site) {
-      if (!llvm::is_contained(sites, site)) {
-        layout->initial.push_back(site);
+    if (sites.size() < state.numQubits) {
+      llvm::BitVector occupied(state.numQubits);
+      for (const auto site : sites) {
+        occupied.set(static_cast<uint32_t>(site));
+      }
+      layout->initial.reserve(state.numQubits);
+      for (uint32_t site = 0; site < state.numQubits; ++site) {
+        if (!occupied.test(site)) {
+          layout->initial.push_back(site);
+        }
       }
     }
     if (layout->routing) {
@@ -3082,22 +3236,54 @@ exportCircuitImpl(mlir::QCProgram program,
     }
     layout->sites.reset();
     writer->setLayout(*layout);
-  } else if (layout && layout->initial.size() == state.numQubits &&
-             !layout->sites && target == nullptr) {
+  } else if (layout && !layout->sites &&
+             (layout->initial.size() == state.numQubits ||
+              (target != nullptr && target->hasDeviceConstraints() &&
+               layout->initial.size() < state.numQubits))) {
+    // Circuit-wire layouts already use physical indices. Extra target wires
+    // keep their own positions in both permutations.
+    const auto extend = [&](std::vector<int64_t>& permutation) {
+      const auto width = static_cast<ptrdiff_t>(permutation.size());
+      permutation.resize(state.numQubits);
+      std::iota(permutation.begin() + width, permutation.end(), width);
+    };
+    extend(layout->initial);
+    if (layout->routing) {
+      extend(*layout->routing);
+    }
     writer->setLayout(*layout);
   }
   return writer->finish();
 }
 
-nb::object exportCircuit(mlir::QCProgram program,
-                         const mlir::CompilerTarget* target) {
-  return exportCircuitImpl(std::move(program), target, nullptr);
+[[nodiscard]] static nb::object exportAttachedCircuit(mlir::QCProgram program,
+                                                      TargetUse use) {
+  if (!program.module()->hasAttr(mlir::mqt::TargetEnvAttr::name)) {
+    return exportCircuitImpl(std::move(program), nullptr, nullptr, use);
+  }
+  const mlir::TargetEnvironmentAnalysis attached(program.module());
+  if (!attached) {
+    throw nb::value_error(attached.error().str().c_str());
+  }
+  const auto& environment = attached.environment();
+  if (environment.dropsGlobalPhases() &&
+      failed(mlir::mqt::normalizeAndDropEntryPhase(program.module()))) {
+    throw std::runtime_error("failed to discard the global phase");
+  }
+  return exportCircuitImpl(std::move(program), &environment.target(),
+                           &environment.payloadSpecification(), use);
 }
 
 nb::object exportCircuit(mlir::QCProgram program,
-                         const mlir::TargetEnvironment& environment) {
-  return exportCircuitImpl(std::move(program), &environment.target(),
-                           &environment.payloadSpecification());
+                         const mlir::CompilerTarget* target) {
+  return target != nullptr
+             ? exportCircuitImpl(std::move(program), target, nullptr,
+                                 TargetUse::Explicit)
+             : exportAttachedCircuit(std::move(program), TargetUse::Inspection);
+}
+
+nb::object exportCircuitForQPY(mlir::QCProgram program) {
+  return exportAttachedCircuit(std::move(program), TargetUse::QPY);
 }
 
 } // namespace mqt::bindings::qiskit

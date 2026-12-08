@@ -35,11 +35,15 @@ void forEachVirtualCZ(
 
 /// Lower static virtual QC CZs using the attached execution target.
 ///
-/// Insert closed MOVE/CZ/MOVE sequences and schedule independent terminal
-/// readout after them. Without a target, leave the module unchanged. Diagnose
-/// invalid target environments. Run after QCO-to-QC conversion.
-/// Resonators must be idle at each virtual CZ; native MOVE sequences must not
-/// leave a resonator occupied across a virtual CZ. The pass does not check this
+/// On a single resonator, schedule compatible virtual CZs and single-qubit R
+/// rotations within function body blocks to share MOVEs. Lower other virtual
+/// CZs with a closed MOVE pair.
+/// Follow the target's native CZ operand order and schedule independent
+/// terminal readout after MOVEs. Run after QCO-to-QC conversion.
+///
+/// Without a target, leave the module unchanged. Diagnose invalid target
+/// environments. A resonator used for a virtual CZ must not already hold a
+/// state from an explicit MOVE in the input. The pass assumes this
 /// precondition.
 [[nodiscard]] std::unique_ptr<Pass> createLowerResonatorCZPass();
 

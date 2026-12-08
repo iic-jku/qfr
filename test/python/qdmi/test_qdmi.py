@@ -15,7 +15,7 @@ import struct
 import subprocess
 import sys
 from collections import Counter
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -33,6 +33,7 @@ from mqt.core.qdmi import (
     Session,
     device_ids,
     is_binary_program_format,
+    open_ddsim_device,
     open_device,
 )
 
@@ -59,13 +60,18 @@ def test_custom_integer_overflow_preserves_type(ddsim_device: Device, parameter:
 @pytest.fixture
 def ddsim_device() -> Device:
     """Return a local simulator session sized for these binding tests."""
-    return open_device("mqt.ddsim.default", custom1="2")
+    return open_ddsim_device(2)
 
 
 @pytest.mark.parametrize("device_id", ["mqt.ddsim.default", "mqt.sc.default"])
 def test_device_catalog(device_id: str) -> None:
     """Read local device metadata and retain its site and operation handles."""
-    device = open_device(device_id, custom1="2") if device_id == "mqt.ddsim.default" else open_device(device_id)
+    if device_id == "mqt.ddsim.default":
+        device = open_ddsim_device(2)
+        assert device.qubits_num() == 2
+    else:
+        device = open_device(device_id)
+    assert device.is_fully_connected() is (device_id == "mqt.ddsim.default")
     assert device.id == device_id
     assert device.name()
     assert device.version()
@@ -77,7 +83,14 @@ def test_device_catalog(device_id: str) -> None:
     assert not device.child_devices()
     operations = device.operations()
     assert operations
-    assert all(operation.name() for operation in operations)
+    placement = {operation.name(): operation.is_applicable_everywhere() for operation in operations}
+    assert all(placement)
+    if device_id == "mqt.ddsim.default":
+        assert placement["gphase"] is True
+        assert placement["mcx"] is True
+        assert all(placement.values())
+    else:
+        assert placement["cz"] is False
     for operation in operations:
         operation_sites = operation.sites()
         if operation_sites is not None:
@@ -92,7 +105,7 @@ def test_custom_property_types(ddsim_device: Device) -> None:
         assert ddsim_device.query_custom_property(CustomProperty.CUSTOM5, value_type) is None
     assert ddsim_device.query_custom_operations(CustomProperty.CUSTOM5) is None
     with pytest.raises(TypeError, match="value_type must be exactly"):
-        ddsim_device.query_custom_property(CustomProperty.CUSTOM1, cast("type[bytes]", list))
+        ddsim_device.query_custom_property(CustomProperty.CUSTOM1, list)  # ty: ignore[no-matching-overload] Exercise an unsupported type.
 
 
 def test_job_lifecycle(ddsim_device: Device) -> None:
@@ -149,7 +162,7 @@ cx q[0], q[1];
 c = measure q;
 """
     job = submit_program(
-        qasm3_program, target=ddsim_device, program_format=ProgramFormat.QIR_BASE_STRING, num_shots=32, custom1=17
+        qasm3_program, target=ddsim_device, program_format=ProgramFormat.QIR_BASE_STRING, num_shots=32, seed=17
     )
     assert job.program_format == ProgramFormat.QIR_BASE_STRING
     job.wait()
@@ -188,12 +201,12 @@ c = measure q;
 def test_device_submit_job_handles_custom_parameters(ddsim_device: Device) -> None:
     """Test that submit_job forwards custom job parameters to DDSIM."""
     job = ddsim_device.submit_job(
-        "OPENQASM 3.0; qubit q; bit c = measure q;", ProgramFormat.QASM3, 1, custom1=7, custom3=2
+        "OPENQASM 3.0; qubit q; bit c = measure q;", ProgramFormat.QASM3, 1, seed=7, custom3=2
     )
     job.wait()
     assert job.check() == Job.Status.DONE
 
-    with pytest.raises(ValueError, match=r"Setting custom parameter: Invalid argument\."):
+    with pytest.raises(RuntimeError, match=r"Setting custom parameter: Not supported\."):
         ddsim_device.submit_job("OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom1="value")
     with pytest.raises(ValueError, match=r"Setting custom parameter: Invalid argument\."):
         ddsim_device.submit_job("OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom2="value")
@@ -209,22 +222,22 @@ def test_device_submit_job_handles_custom_parameters(ddsim_device: Device) -> No
 def test_custom_parameter_bytes_preserve_seed(ddsim_device: Device, submission: str) -> None:
     """Packed native values reach direct and compiler submission unchanged."""
     source = 'OPENQASM 3.0; include "stdgates.inc"; qubit q; bit c; h q; c = measure q;'
-    seed = struct.pack("@i", 1234567)
+    packed_workers = struct.pack("@i", 1)
     if submission == "text":
-        expected = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, custom1=1234567)
-        actual = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, custom1=seed)
+        expected = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, seed=0, custom3=1)
+        actual = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, seed=0, custom3=packed_workers)
     elif submission == "binary":
         compiled = compile_program(source, output=OutputFormat.QIR_BASE)
         payload = compiled.to_bitcode()
-        expected = ddsim_device.submit_job(payload, ProgramFormat.QIR_BASE_MODULE, 64, custom1=1234567)
-        actual = ddsim_device.submit_job(payload, ProgramFormat.QIR_BASE_MODULE, 64, custom1=seed)
+        expected = ddsim_device.submit_job(payload, ProgramFormat.QIR_BASE_MODULE, 64, seed=0, custom3=1)
+        actual = ddsim_device.submit_job(payload, ProgramFormat.QIR_BASE_MODULE, 64, seed=0, custom3=packed_workers)
     elif submission == "compiled":
         compiled = compile_program(source, target=ddsim_device)
-        expected = submit_program(compiled, target=ddsim_device, num_shots=64, custom1=1234567)
-        actual = submit_program(compiled, target=ddsim_device, num_shots=64, custom1=seed)
+        expected = submit_program(compiled, target=ddsim_device, num_shots=64, seed=0, custom3=1)
+        actual = submit_program(compiled, target=ddsim_device, num_shots=64, seed=0, custom3=packed_workers)
     else:
-        expected = submit_program(source, target=ddsim_device, num_shots=64, custom1=1234567)
-        actual = submit_program(source, target=ddsim_device, num_shots=64, custom1=seed)
+        expected = submit_program(source, target=ddsim_device, num_shots=64, seed=0, custom3=1)
+        actual = submit_program(source, target=ddsim_device, num_shots=64, seed=0, custom3=packed_workers)
     expected.wait()
     actual.wait()
     assert actual.get_shots() == expected.get_shots()
@@ -260,6 +273,8 @@ def test_empty_qasm_program_retains_zero_qubit_state(ddsim_device: Device) -> No
     sample_job.wait()
     assert sample_job.get_shots() == [""] * 4
     assert sample_job.get_counts() == {}
+    # QDMI_JOB_RESULT_HIST_KEYS reports an empty result for zero-width outcomes.
+    assert sample_job.get_results(1) == b""
     assert sample_job.get_dense_statevector() == [1 + 0j]
     assert sample_job.get_sparse_statevector() == {"": 1 + 0j}
 
@@ -282,6 +297,8 @@ def test_simulator_job_result_bindings(ddsim_device: Device) -> None:
     assert state_vector.shape == (4,)
     assert state_vector.flags.c_contiguous
     assert state_vector == pytest.approx([inv_sqrt2, 0, 0, inv_sqrt2])
+    # QDMI_JOB_RESULT_STATEVECTOR_DENSE as raw bytes.
+    assert np.array_equal(np.frombuffer(job.get_results(3), np.complex128), state_vector)
 
     probabilities = job.get_dense_probabilities()
     assert probabilities.dtype == np.float64

@@ -15,6 +15,7 @@ from typing import Annotated
 
 import numpy as np
 from numpy.typing import NDArray
+from typing_extensions import override
 
 class Control:
     """Control a raw matrix DD operation with one qubit.
@@ -41,8 +42,11 @@ class Control:
     def type_(self) -> Control.Type:
         """Control polarity."""
 
+    @override
     def __eq__(self, arg: object, /) -> bool: ...
+    @override
     def __ne__(self, arg: object, /) -> bool: ...
+    @override
     def __hash__(self) -> int: ...
 
 class VectorDD:
@@ -398,7 +402,7 @@ class DDPackage:
             The resulting state is guaranteed to have its reference count increased.
         """
 
-    def measure_collapsing(self, vec: VectorDD, qubit: int) -> str:
+    def measure_collapsing(self, vec: VectorDD, qubit: int, *, seed: int | None = None) -> str:
         """Measure a qubit and collapse the DD.
 
         Notes:
@@ -408,12 +412,13 @@ class DDPackage:
         Args:
             vec: The input DD.
             qubit: The qubit to measure.
+            seed: Optional seed for this measurement.
 
         Returns:
             The measurement outcome.
         """
 
-    def measure_all(self, vec: VectorDD, collapse: bool = False) -> str:
+    def measure_all(self, vec: VectorDD, collapse: bool = False, *, seed: int | None = None) -> str:
         """Measure all qubits.
 
         Notes:
@@ -423,6 +428,7 @@ class DDPackage:
         Args:
             vec: The input DD.
             collapse: Whether to collapse the DD.
+            seed: Optional seed for this measurement.
 
         Returns:
             The measurement outcome.

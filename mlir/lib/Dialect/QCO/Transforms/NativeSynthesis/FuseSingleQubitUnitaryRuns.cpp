@@ -17,7 +17,6 @@
 #include "mqt/Dialect/QCO/Transforms/NativeSynthesis/SingleQubitFusion.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
-#include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h" // IWYU pragma: keep (Passes.h.inc)
 
 #include "mlir/Dialect/Arith/IR/Arith.h" // IWYU pragma: keep (Passes.h.inc)
@@ -35,6 +34,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <complex>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -51,6 +51,7 @@ namespace {
 struct FusableRunScan {
   Matrix2x2 composed = Matrix2x2::identity();
   size_t gateCount = 0;
+  size_t nonDiagonalGates = 0;
   bool hasNonBasisGate = false;
   UnitaryOpInterface tail;
 };
@@ -62,44 +63,35 @@ static bool isRunMemberCandidate(UnitaryOpInterface gate) {
   return gate && gate.isSingleQubit() && !isa<BarrierOp>(gate.getOperation());
 }
 
-/// Returns the matrix when `gate` can take part in a fusable
-/// single-qubit run.
-static std::optional<Matrix2x2> getRunMemberMatrix(UnitaryOpInterface gate) {
-  if (!isRunMemberCandidate(gate)) {
-    return std::nullopt;
-  }
-  return gate.getUnitaryMatrix<Matrix2x2>();
+static UnitaryOpInterface nextGate(UnitaryOpInterface gate) {
+  return dyn_cast<UnitaryOpInterface>(*gate.getOutputQubit(0).user_begin());
 }
 
-/// Walks the wire from @p head, composing the run's matrix and metadata.
-///
-/// @param head First gate of the run.
-/// @param headMatrix Matrix already obtained while identifying the run head.
-/// @param basis Single-qubit synthesis basis.
-/// @return Composed matrix, gate count, and run tail.
+static bool getRunMemberMatrix(UnitaryOpInterface gate, Matrix2x2& matrix) {
+  return isRunMemberCandidate(gate) && gate.getUnitaryMatrix2x2(matrix);
+}
+
+/// Compose the numeric segment starting at @p head.
 static FusableRunScan
-scanFusableRun(UnitaryOpInterface head, const Matrix2x2& headMatrix,
+scanFusableRun(UnitaryOpInterface head, Matrix2x2 matrix,
                const decomposition::SingleQubitBasis basis,
                const CompilerTarget* target) {
   FusableRunScan scan;
-  for (auto* op : WireRange(head.getOutputQubit(0))) {
-    auto member = dyn_cast<UnitaryOpInterface>(op);
-    if (!member) {
-      break;
-    }
-    const auto matrix = op == head.getOperation() ? std::optional{headMatrix}
-                                                  : getRunMemberMatrix(member);
-    if (!matrix) {
-      break;
-    }
-    scan.composed.premultiplyBy(*matrix);
+  auto member = head;
+  do {
+    scan.composed.premultiplyBy(matrix);
     scan.hasNonBasisGate =
         scan.hasNonBasisGate ||
-        (target != nullptr ? !target->supports(op)
-                           : !decomposition::isSingleQubitBasisGate(op, basis));
+        (target != nullptr
+             ? !target->supports(member.getOperation())
+             : !decomposition::isSingleQubitBasisGate(member, basis));
     scan.tail = member;
     ++scan.gateCount;
-  }
+    if (std::norm(matrix(1, 0)) > MATRIX_TOLERANCE * MATRIX_TOLERANCE) {
+      ++scan.nonDiagonalGates;
+    }
+    member = nextGate(member);
+  } while (getRunMemberMatrix(member, matrix));
   return scan;
 }
 
@@ -120,18 +112,20 @@ static void eraseFusableRun(RewriterBase& rewriter, UnitaryOpInterface head,
   rewriter.eraseOp(head);
 }
 
-static LogicalResult fuseRun(RewriterBase& rewriter, UnitaryOpInterface head,
-                             FusableRunScan& run,
-                             const CompilerTarget::SynthesisBasis& basis) {
+static LogicalResult
+fuseRun(RewriterBase& rewriter, UnitaryOpInterface head, FusableRunScan& run,
+        const CompilerTarget::SynthesisBasis& basis,
+        decomposition::SynthesisPhases* phases = nullptr,
+        std::optional<size_t> maxNonZSteps = std::nullopt) {
   rewriter.setInsertionPoint(head);
   const auto synthesized = decomposition::synthesizeUnitary1QEuler(
       rewriter, head.getLoc(), head.getInputQubit(0), run.composed,
-      run.gateCount, run.hasNonBasisGate, basis);
+      run.gateCount, run.hasNonBasisGate, basis, maxNonZSteps);
   if (!synthesized) {
     return failure();
   }
   decomposition::emitGPhaseIfNeeded(rewriter, head.getLoc(),
-                                    synthesized->globalPhase);
+                                    synthesized->globalPhase, phases);
   rewriter.replaceAllUsesWith(run.tail.getOutputQubit(0), synthesized->qubit);
   eraseFusableRun(rewriter, head, run.tail);
   return success();
@@ -144,11 +138,14 @@ struct FuseSingleQubitUnitaryRunsPattern final
     : OpInterfaceRewritePattern<UnitaryOpInterface> {
   FuseSingleQubitUnitaryRunsPattern(MLIRContext* context,
                                     const CompilerTarget::SynthesisBasis& basis,
-                                    const CompilerTarget* target)
-      : OpInterfaceRewritePattern(context), basis(basis), target(target) {}
+                                    const CompilerTarget* target,
+                                    decomposition::SynthesisPhases* phases)
+      : OpInterfaceRewritePattern(context), basis(basis), target(target),
+        phases(phases) {}
 
   CompilerTarget::SynthesisBasis basis;
   const CompilerTarget* target;
+  decomposition::SynthesisPhases* phases;
 
   /// Fuses the run anchored at `op` when beneficial.
   ///
@@ -168,26 +165,43 @@ struct FuseSingleQubitUnitaryRunsPattern final
     if (!isRunMemberCandidate(op)) {
       return failure();
     }
-    if (target != nullptr && !isRunMemberCandidate(dyn_cast<UnitaryOpInterface>(
-                                 *op.getOutputQubit(0).user_begin()))) {
+    if (target != nullptr && !isRunMemberCandidate(nextGate(op))) {
       return failure();
     }
     auto predecessor = dyn_cast_or_null<UnitaryOpInterface>(
         op.getInputQubit(0).getDefiningOp());
-    if (getRunMemberMatrix(predecessor)) {
+    Matrix2x2 matrix;
+    if (getRunMemberMatrix(predecessor, matrix) ||
+        !getRunMemberMatrix(op, matrix)) {
       return failure();
     }
-    const auto headMatrix = getRunMemberMatrix(op);
-    if (!headMatrix) {
-      return failure();
-    }
-
-    FusableRunScan run =
-        scanFusableRun(op, *headMatrix, basis.singleQubit, target);
+    auto run = scanFusableRun(op, matrix, basis.singleQubit, target);
     if (target != nullptr && run.gateCount == 1) {
       return failure();
     }
-    return fuseRun(rewriter, op, run, basis);
+    if (succeeded(fuseRun(rewriter, op, run, basis, phases))) {
+      return success();
+    }
+    // Try the incoming frame against the complete run after local fusion.
+    if (!predecessor || !decomposition::commutesWithZFrames(predecessor)) {
+      return failure();
+    }
+    auto frame = predecessor.getInputForOutput(op.getInputQubit(0))
+                     .getDefiningOp<RZOp>();
+    if (!frame || frame->getBlock() != op->getBlock()) {
+      return failure();
+    }
+    const auto angle = mqt::valueToConstantDouble(frame.getTheta());
+    if (!angle) {
+      return failure();
+    }
+    run.composed = run.composed * RZOp::unitaryMatrix(*angle);
+    if (failed(
+            fuseRun(rewriter, op, run, basis, phases, run.nonDiagonalGates))) {
+      return failure();
+    }
+    rewriter.replaceOp(frame, frame.getQubitIn());
+    return success();
   }
 };
 
@@ -285,14 +299,12 @@ LogicalResult SingleQubitRunFusion::apply(Operation* operation) {
   Value input = head.getInputQubit(0);
   if (isRunMemberCandidate(
           dyn_cast_or_null<UnitaryOpInterface>(input.getDefiningOp())) ||
-      (target_ != nullptr && !isRunMemberCandidate(dyn_cast<UnitaryOpInterface>(
-                                 *head.getOutputQubit(0).user_begin())))) {
+      (target_ != nullptr && !isRunMemberCandidate(nextGate(head)))) {
     return success();
   }
   bool hasRuntimeParameters = false;
   SmallVector<Operation*> members;
-  for (auto op = head; isRunMemberCandidate(op);
-       op = dyn_cast<UnitaryOpInterface>(*op.getOutputQubit(0).user_begin())) {
+  for (auto op = head; isRunMemberCandidate(op); op = nextGate(op)) {
     members.push_back(op.getOperation());
     hasRuntimeParameters =
         hasRuntimeParameters ||
@@ -315,14 +327,13 @@ LogicalResult SingleQubitRunFusion::apply(Operation* operation) {
   IRRewriter rewriter(input.getContext(), config_.getListener());
   auto op = dyn_cast<UnitaryOpInterface>(*input.user_begin());
   while (isRunMemberCandidate(op)) {
-    const auto matrix = getRunMemberMatrix(op);
-    if (!matrix) {
-      op = dyn_cast<UnitaryOpInterface>(*op.getOutputQubit(0).user_begin());
+    Matrix2x2 matrix;
+    if (!getRunMemberMatrix(op, matrix)) {
+      op = nextGate(op);
       continue;
     }
-    auto run = scanFusableRun(op, *matrix, basis_.singleQubit, target_);
-    auto next =
-        dyn_cast<UnitaryOpInterface>(*run.tail.getOutputQubit(0).user_begin());
+    auto run = scanFusableRun(op, matrix, basis_.singleQubit, target_);
+    auto next = nextGate(run.tail);
     if (target_ == nullptr || run.gateCount > 1) {
       static_cast<void>(fuseRun(rewriter, op, run, basis_));
     }
@@ -333,9 +344,9 @@ LogicalResult SingleQubitRunFusion::apply(Operation* operation) {
 
 void populateFuseSingleQubitUnitaryRunsPatterns(
     RewritePatternSet& patterns, const CompilerTarget::SynthesisBasis& basis,
-    const CompilerTarget* target) {
+    const CompilerTarget* target, SynthesisPhases* phases) {
   patterns.add<FuseSingleQubitUnitaryRunsPattern>(patterns.getContext(), basis,
-                                                  target);
+                                                  target, phases);
 }
 
 } // namespace mlir::qco::decomposition

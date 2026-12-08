@@ -32,6 +32,7 @@
 #include "jeff/IR/JeffDialect.h"
 #include "jeff/IR/JeffOps.h"
 #include "jeff/Translation/Deserialize.hpp"
+#include "jeff/Translation/Metadata.hpp"
 #include "jeff/Translation/Serialize.hpp"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -54,7 +55,6 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
-#include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -64,7 +64,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
+#include <iterator>
 #include <string>
 #include <utility>
 
@@ -79,22 +79,10 @@ struct JeffRoundTripTestCase {
   bool expectPowAfterCleanup = false;
 };
 
-class JeffRoundTripTest : public testing::TestWithParam<JeffRoundTripTestCase> {
-protected:
-  std::unique_ptr<MLIRContext> context;
-
-  JeffRoundTripTest() {
-    // Register all necessary dialects
-    DialectRegistry registry;
-    registry
-        .insert<mlir::mqt::MQTDialect, arith::ArithDialect, cbit::CBitDialect,
-                func::FuncDialect, mlir::jeff::JeffDialect,
-                memref::MemRefDialect, qco::QCODialect, scf::SCFDialect>();
-    context = std::make_unique<MLIRContext>();
-    context->appendDialectRegistry(registry);
-    context->loadAllAvailableDialects();
-  }
-};
+using JeffRoundTripTest = ::mqt::test::TestWithMLIRContext<
+    JeffRoundTripTestCase, mlir::mqt::MQTDialect, arith::ArithDialect,
+    cbit::CBitDialect, func::FuncDialect, mlir::jeff::JeffDialect,
+    memref::MemRefDialect, qco::QCODialect, scf::SCFDialect>;
 
 } // namespace
 
@@ -368,6 +356,98 @@ static LogicalResult convertJeffToQCO(ModuleOp moduleOp) {
   PassManager pm(moduleOp.getContext());
   pm.addPass(createJeffToQCO());
   return pm.run(moduleOp);
+}
+
+TEST_F(JeffRoundTripTest, PreservesPhysicalGateSites) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @main() attributes {mqt.entry_point} {
+        %a = qco.static 4294967297 : !qco.qubit
+        %b = qco.static 5 : !qco.qubit
+        %x = qco.x %a : !qco.qubit
+        %h = qco.h %b : !qco.qubit
+        %u = qco.reset %x : !qco.qubit
+        %v = qco.reset %h : !qco.qubit
+        qco.sink %u : !qco.qubit
+        qco.sink %v : !qco.qubit
+        return
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  ASSERT_TRUE(succeeded(runJeffCleanupPipeline(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+
+  auto invalid = OwningOpRef<ModuleOp>(program->clone());
+  auto allocs = invalid->lookupSymbol<func::FuncOp>("main")
+                    .getOps<mlir::jeff::QubitAllocOp>();
+  ASSERT_EQ(llvm::range_size(allocs), 2);
+  auto metadata = mlir::jeff::getMetadata((*allocs.begin()).getOperation());
+  ASSERT_TRUE(succeeded(metadata));
+  ASSERT_TRUE(*metadata);
+  ASSERT_EQ((*metadata).size(), 1U);
+  EXPECT_EQ(
+      cast<DictionaryAttr>((*metadata)[0]).getAs<StringAttr>("name").getValue(),
+      "mqt.static_site");
+  ASSERT_TRUE(succeeded(mlir::jeff::setMetadata(
+      (*std::next(allocs.begin())).getOperation(), *metadata)));
+  EXPECT_TRUE(failed(convertJeffToQCO(*invalid)));
+
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  auto xs = main.getOps<qco::XOp>();
+  auto hs = main.getOps<qco::HOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(xs));
+  ASSERT_TRUE(llvm::hasSingleElement(hs));
+  auto xSite = (*xs.begin()).getQubitIn().getDefiningOp<qco::StaticOp>();
+  auto hSite = (*hs.begin()).getQubitIn().getDefiningOp<qco::StaticOp>();
+  ASSERT_TRUE(xSite && hSite);
+  EXPECT_EQ(xSite.getIndex(), 4294967297ULL);
+  EXPECT_EQ(hSite.getIndex(), 5U);
+}
+
+TEST_F(JeffRoundTripTest, ReadsExternalLayoutMetadata) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module { func.func @main() attributes {mqt.entry_point} { return } }
+  )mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  OpBuilder builder(context.get());
+  auto textEntry = [&](StringRef name, StringRef text) {
+    auto payload = mlir::jeff::serializeTextMetadata(program->getLoc(), text);
+    return builder.getDictionaryAttr({
+        builder.getNamedAttr("name", builder.getStringAttr(name)),
+        builder.getNamedAttr("value", *payload),
+    });
+  };
+  auto foreign = textEntry("example.annotation", "preserve me");
+  auto layout = textEntry("mqt.layout", R"({"initial":[0],"input_count":1})");
+  auto invalid = textEntry("mqt.layout", R"({"initial":[1],"input_count":1})");
+  for (auto entries : {
+           builder.getArrayAttr({layout, layout}),
+           builder.getArrayAttr({invalid}),
+       }) {
+    auto copy = OwningOpRef<ModuleOp>(program->clone());
+    ASSERT_TRUE(
+        succeeded(mlir::jeff::setMetadata(copy->getOperation(), entries)));
+    EXPECT_TRUE(failed(convertJeffToQCO(*copy)));
+  }
+  ASSERT_TRUE(succeeded(mlir::jeff::setMetadata(
+      program->getOperation(), builder.getArrayAttr({layout, foreign}))));
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  auto attr = (*program)->getAttrOfType<DictionaryAttr>("mqt.layout");
+  ASSERT_TRUE(attr);
+  EXPECT_EQ(attr.get("initial"), builder.getDenseI64ArrayAttr({0}));
+  EXPECT_EQ(attr.get("input_count"), builder.getI64IntegerAttr(1));
+  EXPECT_FALSE(attr.get("routing"));
+  EXPECT_FALSE(attr.get("sites"));
+  auto remaining = mlir::jeff::getMetadata(program->getOperation());
+  ASSERT_TRUE(succeeded(remaining));
+  EXPECT_EQ(*remaining, builder.getArrayAttr({foreign}));
 }
 
 TEST(JeffRoundTripRegressionTest, PreservesOpenQASMArrayStorage) {
@@ -1489,11 +1569,7 @@ TEST_P(JeffRoundTripTest, ProgramEquivalence) {
   printer.record(program.get(), "Converted jeff IR" + name);
   EXPECT_TRUE(verify(*program).succeeded());
 
-  PassManager pm(context.get());
-  pm.addPass(createCanonicalizerPass());
-  pm.addPass(createCSEPass());
-  pm.addPass(createRemoveDeadValuesPass());
-  EXPECT_TRUE(pm.run(program.get()).succeeded());
+  ASSERT_TRUE(succeeded(runJeffCleanupPipeline(*program)));
 
   printer.record(program.get(), "Canonicalized Converted jeff IR" + name);
   EXPECT_TRUE(verify(*program).succeeded());

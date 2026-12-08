@@ -44,15 +44,6 @@ using llvm::Expected;
 namespace dd {
 namespace {
 
-Error checkMatrixWidth(const mEdge& edge, const size_t width) {
-  if (!edge.isTerminal() && width <= static_cast<size_t>(edge.p->v)) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Matrix width is smaller than the DD dimension.");
-  }
-  return Error::success();
-}
-
 void traverseVectorImpl(
     const vEdge& edge, const std::complex<fp>& amp, const size_t i,
     llvm::function_ref<void(size_t, const std::complex<fp>&)> f,
@@ -117,14 +108,20 @@ void traverseMatrixImpl(const mEdge& edge, const std::complex<fp>& amp,
 //                      \n General purpose methods \n
 //-----------------------------------------------------------------------------
 
+template <class Node> Error Edge<Node>::checkWidth(const size_t width) const {
+  if (width < minWidth()) {
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             "Width does not cover the DD.");
+  }
+  return Error::success();
+}
+
 template <class Node>
 Expected<std::complex<fp>>
 Edge<Node>::getValueByPath(const std::size_t numQubits,
                            const std::string& decisions) const {
-  if (!isTerminal() && numQubits <= static_cast<size_t>(p->v)) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Decision path does not cover the DD dimension.");
+  if (auto error = checkWidth(numQubits)) {
+    return error;
   }
   if (decisions.size() < numQubits) {
     return createStringError(
@@ -495,7 +492,7 @@ Edge<mNode> normalize(mNode* p, const std::array<Edge<mNode>, NEDGE>& e,
 Expected<std::complex<fp>> getValueByIndex(const mEdge& edge,
                                            const size_t numQubits,
                                            const size_t i, const size_t j) {
-  if (auto error = checkMatrixWidth(edge, numQubits)) {
+  if (auto error = edge.checkWidth(numQubits)) {
     return error;
   }
   if (numQubits < std::numeric_limits<size_t>::digits &&
@@ -530,7 +527,7 @@ Expected<std::complex<fp>> getValueByIndex(const mEdge& edge,
 
 Expected<CMat> getMatrix(const mEdge& edge, const size_t numQubits,
                          const fp threshold) {
-  if (auto error = checkMatrixWidth(edge, numQubits)) {
+  if (auto error = edge.checkWidth(numQubits)) {
     return error;
   }
   if (numQubits >= std::numeric_limits<size_t>::digits) {
@@ -557,7 +554,7 @@ Expected<CMat> getMatrix(const mEdge& edge, const size_t numQubits,
 
 Expected<SparseCMat> getSparseMatrix(const mEdge& edge, const size_t numQubits,
                                      const fp threshold) {
-  if (auto error = checkMatrixWidth(edge, numQubits)) {
+  if (auto error = edge.checkWidth(numQubits)) {
     return error;
   }
   if (numQubits == 0U) {
@@ -578,7 +575,7 @@ Expected<SparseCMat> getSparseMatrix(const mEdge& edge, const size_t numQubits,
 }
 
 Error printMatrix(const mEdge& edge, const size_t numQubits) {
-  if (auto error = checkMatrixWidth(edge, numQubits)) {
+  if (auto error = edge.checkWidth(numQubits)) {
     return error;
   }
   if (numQubits >= std::numeric_limits<size_t>::digits) {
@@ -620,7 +617,7 @@ Error traverseMatrix(const mEdge& edge, const std::complex<fp>& amp,
         std::make_error_code(std::errc::result_out_of_range),
         "Matrix basis indices do not fit in size_t.");
   }
-  if (auto error = checkMatrixWidth(edge, level)) {
+  if (auto error = edge.checkWidth(level)) {
     return error;
   }
   traverseMatrixImpl(edge, amp, i, j, f, level, threshold);

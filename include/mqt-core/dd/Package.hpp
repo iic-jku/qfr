@@ -486,10 +486,10 @@ public:
           std::make_error_code(std::errc::invalid_argument),
           "Matrix must have a length of a power of two.");
     }
-    const auto levels = std::bit_width(dimension) - 1;
+    const auto levels = static_cast<size_t>(std::bit_width(dimension) - 1);
     if (levels > qubits()) {
       return llvm::createStringError(
-          std::make_error_code(std::errc::state_not_recoverable),
+          std::make_error_code(std::errc::invalid_argument),
           "Matrix exceeds the package qubit capacity.");
     }
     if (levels == 0) {
@@ -861,7 +861,8 @@ public:
     const CachedEdge<Node> right{y.p, y.w / scale};
 
     auto& computeTable = getAddComputeTable<Node>();
-    if (const auto* r = computeTable.lookup(left, right); r != nullptr) {
+    const auto key = computeTable.hash(left, right);
+    if (const auto* r = computeTable.lookupAt(key, left, right); r != nullptr) {
       return {r->p, r->w * scale};
     }
 
@@ -872,7 +873,7 @@ public:
                      weightedSuccessor(right, var, i), var - 1);
     }
     auto r = makeDDNode(var, edge);
-    computeTable.insert(left, right, r);
+    computeTable.insertAt(key, left, right, r);
     r.w = r.w * scale;
     return r;
   }
@@ -913,7 +914,8 @@ public:
     const CachedEdge<Node> right{y.p, y.w / scale};
 
     auto& computeTable = getAddMagnitudesComputeTable<Node>();
-    if (const auto* r = computeTable.lookup(left, right); r != nullptr) {
+    const auto key = computeTable.hash(left, right);
+    if (const auto* r = computeTable.lookupAt(key, left, right); r != nullptr) {
       return {r->p, r->w * scale};
     }
 
@@ -924,7 +926,7 @@ public:
                               weightedSuccessor(right, var, i), var - 1);
     }
     auto r = makeDDNode(var, edge);
-    computeTable.insert(left, right, r);
+    computeTable.insertAt(key, left, right, r);
     r.w = r.w * scale;
     return r;
   }
@@ -1072,7 +1074,8 @@ private:
     }
 
     auto& computeTable = getMultiplicationComputeTable<RightOperandNode>();
-    if (const auto* r = computeTable.lookup(x.p, y.p); r != nullptr) {
+    const auto key = computeTable.hash(x.p, y.p);
+    if (const auto* r = computeTable.lookupAt(key, x.p, y.p); r != nullptr) {
       return {r->p, r->w * rWeight};
     }
 
@@ -1135,7 +1138,7 @@ private:
     }
 
     auto e = makeDDNode(var, edge);
-    computeTable.insert(x.p, y.p, e);
+    computeTable.insertAt(key, x.p, y.p, e);
 
     e.w = e.w * rWeight;
     return e;
@@ -1258,18 +1261,29 @@ public:
   /// @param incIdx Whether to shift the first DD above the second DD.
   ///
   /// Matrix widths include leading identity levels omitted from the DD.
+  /// Returns an error if the bottom matrix width is too small or the shifted
+  /// top exceeds the package capacity.
   /// The compute table is reused while the index shift remains unchanged.
   /// @return The resulting decision diagram after computing the Kronecker
   /// product.
   template <class Node>
-  Edge<Node> kronecker(const Edge<Node>& x, const Edge<Node>& y,
-                       const std::size_t yNumQubits, const bool incIdx = true) {
+  [[nodiscard]] llvm::Expected<Edge<Node>>
+  kronecker(const Edge<Node>& x, const Edge<Node>& y,
+            const std::size_t yNumQubits, const bool incIdx = true) {
     size_t shift = 0;
     if (incIdx) {
       if constexpr (IsMatrix<Node>) {
+        if (auto error = y.checkWidth(yNumQubits)) {
+          return error;
+        }
         shift = yNumQubits;
-      } else if (!y.isTerminal()) {
-        shift = static_cast<size_t>(y.p->v) + 1;
+      } else {
+        shift = y.minWidth();
+      }
+      if (!x.isTerminal() && shift > qubits() - x.minWidth()) {
+        return llvm::createStringError(
+            std::make_error_code(std::errc::invalid_argument),
+            "Kronecker product exceeds the package qubit capacity.");
       }
     }
     auto& cachedShift =
@@ -1323,7 +1337,8 @@ private:
 
     // check if we already computed the product before and return the result
     auto& computeTable = getKroneckerComputeTable<Node>();
-    if (const auto* r = computeTable.lookup(x.p, y.p); r != nullptr) {
+    const auto key = computeTable.hash(x.p, y.p);
+    if (const auto* r = computeTable.lookupAt(key, x.p, y.p); r != nullptr) {
       return {r->p, r->w * rWeight};
     }
 
@@ -1334,7 +1349,7 @@ private:
     }
 
     auto e = makeDDNode(static_cast<Qubit>(x.p->v + shift), edge);
-    computeTable.insert(x.p, y.p, {e.p, e.w});
+    computeTable.insertAt(key, x.p, y.p, {e.p, e.w});
     return {e.p, e.w * rWeight};
   }
 
@@ -1358,14 +1373,18 @@ public:
   /// @param eliminate A vector of booleans indicating which qubits to trace
   /// out.
   /// @return The normalized partial trace, divided by two per eliminated qubit.
-  mEdge partialTrace(const mEdge& a, const std::vector<bool>& eliminate);
+  /// Returns an error if the mask does not cover the matrix DD.
+  [[nodiscard]] llvm::Expected<mEdge>
+  partialTrace(const mEdge& a, const std::vector<bool>& eliminate);
 
   /// Computes the trace of a matrix decision diagram.
   ///
   /// @param a The decision diagram.
   /// @param numQubits The number of qubits in the decision diagram.
   /// @return The normalized trace, divided by the matrix dimension.
-  ComplexValue trace(const mEdge& a, std::size_t numQubits);
+  /// Returns an error if the width does not cover the matrix DD.
+  [[nodiscard]] llvm::Expected<ComplexValue> trace(const mEdge& a,
+                                                   std::size_t numQubits);
 
   /// Checks if a given matrix is close to the identity matrix.
   ///

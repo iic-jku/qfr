@@ -10,7 +10,11 @@
 
 /**
  * @file GateTable.def
- * @brief Central gate registry for QC, QCO, and QIR conversions.
+ * @brief Central registry of the standard gates.
+ *
+ * The `qc::StandardGate` enumeration and the conversions between QC, QCO, and
+ * QIR derive from this table. Source formats such as OpenQASM and Qiskit keep
+ * their own spellings and map them to `qc::StandardGate`.
  *
  * Define
  * `MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)` before

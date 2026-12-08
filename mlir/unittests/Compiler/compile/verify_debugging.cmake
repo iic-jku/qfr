@@ -65,6 +65,22 @@ endif()
 reject_compiler("Could not determine the input format" "${QASM_INPUT}" --input-format=qasm)
 reject_compiler("Unknown output format" "${QASM_INPUT}" --emit=mlir)
 
+# A register-only module also uses QCO value semantics.
+set(register_input "${OUTPUT_DIR}/register.mlir")
+file(
+  WRITE "${register_input}"
+  [=[func.func @main() attributes {mqt.entry_point} {
+  %size = arith.constant 1 : index
+  %r = qtensor.alloc(%size) : tensor<1x!qco.qubit>
+  qtensor.dealloc %r : tensor<1x!qco.qubit>
+  return
+}]=])
+run_compiler(0 "${register_input}" --emit=qco)
+file(APPEND "${register_input}"
+     "\nfunc.func private @unused(%q: !qc.qubit) { qc.x %q : !qc.qubit return }")
+reject_compiler("QCO programs must not contain QC" "${register_input}" --emit=qc
+                --decompose-multi-controlled)
+
 foreach(option IN ITEMS profile-actions-to log-actions-to)
   reject_compiler("Opening file for --${option} failed" "${QASM_INPUT}" "--${option}=${OUTPUT_DIR}")
 endforeach()
@@ -74,10 +90,12 @@ file(
   WRITE "${reduced}"
   [=[
 module {
-  func.func @f(%q: !qco.qubit) -> !qco.qubit {
+  func.func @f(%unused: index) attributes {mqt.entry_point} {
+    %q = qco.alloc : !qco.qubit
     %h0 = qco.h %q : !qco.qubit
     %h1 = qco.h %h0 : !qco.qubit
-    return %h1 : !qco.qubit
+    qco.sink %h1 : !qco.qubit
+    return
   }
 }
 ]=])
@@ -164,7 +182,7 @@ file(
   WRITE "${unsupported}"
   [=[
 module {
-  func.func @f() {
+  func.func @f() attributes {mqt.entry_point} {
     cf.br ^next
   ^next:
     return
@@ -243,10 +261,9 @@ foreach(profile IN ITEMS qir-base qir-adaptive)
   set(qir_reproducer "${OUTPUT_DIR}/${profile}-failure.mlir")
   file(REMOVE "${qir_reproducer}")
   reject_compiler(
-    "no main function with mqt.entry_point found" "${reduced}" "--emit=${profile}"
+    "QIR entry points do not support arguments" "${reduced}" "--emit=${profile}"
     --mlir-disable-threading "--mlir-pass-pipeline-crash-reproducer=${qir_reproducer}")
-  reject_compiler(
-    "no main function with mqt.entry_point found" "${qir_reproducer}" --run-reproducer)
+  reject_compiler("QIR entry points do not support arguments" "${qir_reproducer}" --run-reproducer)
 endforeach()
 
 # Register the named shrink and QIR cleanup passes for isolated pipelines too.

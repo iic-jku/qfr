@@ -10,211 +10,155 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Dialect/QCO/Transforms/Mapping/Placement.h"
-#include "mqt/Dialect/QCO/Utils/Graph.h"
 
-#include "mlir/IR/MLIRContext.h"
-#include "mlir/IR/Threading.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/BitVector.h"
-#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallVector.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <utility>
 
 namespace mlir::qco {
 namespace {
-using Adjacency = SmallVector<SmallVector<size_t>, 0>;
-
 struct SearchStep {
-  size_t vertex;
-  size_t degree;
+  size_t wire;
   SmallVector<size_t> previous;
-};
-
-// Search frames borrow immutable candidate lists.
-struct SearchFrame {
-  ArrayRef<size_t> candidates;
-  size_t next = 0;
 };
 } // namespace
 
-// Prefer vertices with more assigned neighbors, then higher degree.
-static SmallVector<SearchStep> planSearch(const Graph& graph,
-                                          ArrayRef<size_t> nodes) {
-  DenseMap<size_t, size_t> positions;
-  for (const auto [position, node] : llvm::enumerate(nodes)) {
-    positions[node] = position;
-  }
-  Adjacency adjacency(nodes.size());
-  for (size_t vertex = 0; vertex < nodes.size(); ++vertex) {
-    for (const auto neighbor : graph.getNeighbours(nodes[vertex])) {
-      adjacency[vertex].push_back(positions.at(neighbor));
+// Bind interacting wires first, preferring the most already-bound neighbors.
+static SmallVector<SearchStep> planSearch(ArrayRef<SmallVector<size_t>> graph,
+                                          bool includeIdle) {
+  SmallVector<size_t> remaining;
+  for (const auto [wire, neighbors] : llvm::enumerate(graph)) {
+    if (includeIdle || !neighbors.empty()) {
+      remaining.push_back(wire);
     }
-    llvm::sort(adjacency[vertex]);
   }
+  SmallVector<size_t> bound(graph.size(), 0);
+  llvm::BitVector selected(graph.size());
   SmallVector<SearchStep> steps;
-  llvm::BitVector selected(nodes.size());
-  SmallVector<size_t> bound(nodes.size());
-  for (size_t depth = 0; depth < nodes.size(); ++depth) {
-    size_t best = nodes.size();
-    std::pair<size_t, size_t> bestScore;
-    for (size_t vertex = 0; vertex < nodes.size(); ++vertex) {
-      const auto score = std::pair{bound[vertex], adjacency[vertex].size()};
-      if (!selected[vertex] && (best == nodes.size() || score > bestScore)) {
-        best = vertex;
-        bestScore = score;
-      }
-    }
-    SearchStep step{
-        .vertex = best,
-        .degree = adjacency[best].size(),
-        .previous = {},
+  while (!remaining.empty()) {
+    const auto rank = [&](size_t wire) {
+      return std::pair{bound[wire], graph[wire].size()};
     };
-    for (const auto neighbor : adjacency[best]) {
+    auto* const best = llvm::max_element(
+        remaining, [&](size_t a, size_t b) { return rank(a) < rank(b); });
+    const auto wire = *best;
+    remaining.erase(best);
+    auto& step = steps.emplace_back(SearchStep{wire, {}});
+    for (const auto neighbor : graph[wire]) {
       if (selected[neighbor]) {
         step.previous.push_back(neighbor);
       }
       ++bound[neighbor];
     }
-    selected.set(best);
-    steps.push_back(std::move(step));
+    selected.set(wire);
   }
   return steps;
 }
 
 static std::optional<SmallVector<size_t>>
-searchLayouts(ArrayRef<SearchStep> steps, const Adjacency& adjacency,
-              ArrayRef<size_t> sites, bool allToAll, size_t begin, size_t end,
-              size_t maxCandidates,
-              function_ref<bool(ArrayRef<size_t>)> visit) {
-  SmallVector<size_t> layout(steps.size());
+searchLayouts(ArrayRef<SmallVector<size_t>> graph, const CompilerTarget& target,
+              size_t budget, function_ref<bool(ArrayRef<size_t>)> visit) {
+  if (graph.size() > target.numSites() || graph.size() > budget ||
+      llvm::any_of(graph, [&](const auto& neighbors) {
+        return neighbors.size() > target.maxDegree();
+      })) {
+    return std::nullopt;
+  }
+  auto sites = llvm::to_vector(llvm::seq(target.numSites()));
+  const bool allToAll =
+      target.connectivityKind() == CompilerTarget::Connectivity::Kind::AllToAll;
+  if (!visit && allToAll) {
+    return sites;
+  }
+
+  if (visit && graph.empty()) {
+    visit({});
+    return std::nullopt;
+  }
+  const auto steps = planSearch(graph, static_cast<bool>(visit));
+  budget -= graph.size() - steps.size(); // Each idle wire takes one free site.
+  SmallVector<size_t> layout(visit ? graph.size() : sites.size(), sites.size());
   llvm::BitVector used(sites.size());
-  SmallVector<SearchFrame> frames(steps.size());
-  frames[0] = {.candidates = sites.slice(begin, end - begin), .next = 0};
+  // Each frame borrows the untried suffix of a sorted neighbor list.
+  SmallVector<ArrayRef<size_t>> candidates(steps.size() + 1);
+  candidates.front() = sites;
   size_t depth = 0;
-  while (true) {
-    auto& frame = frames[depth];
-    const auto& step = steps[depth];
-    if (frame.next == frame.candidates.size()) {
+  while (depth < steps.size()) {
+    auto& choices = candidates[depth];
+    if (choices.empty()) {
       if (depth == 0) {
         return std::nullopt;
       }
-      used.reset(layout[steps[--depth].vertex]);
+      used.reset(layout[steps[--depth].wire]);
       continue;
     }
-    if (maxCandidates == 0) {
+    if (budget == 0) {
       return std::nullopt;
     }
-    --maxCandidates;
-    const auto candidate = frame.candidates[frame.next++];
-    if (used[candidate] ||
-        (!allToAll && (adjacency[candidate].size() < step.degree ||
-                       llvm::any_of(step.previous, [&](size_t neighbor) {
-                         return !std::binary_search(
-                             adjacency[candidate].begin(),
-                             adjacency[candidate].end(), layout[neighbor]);
-                       })))) {
+    --budget;
+    const auto site = choices.front();
+    choices = choices.drop_front();
+    const auto& step = steps[depth];
+    if (used[site] ||
+        (!allToAll &&
+         target.explicitNeighbours(site).size() < graph[step.wire].size()) ||
+        llvm::any_of(step.previous, [&](size_t neighbor) {
+          return !target.areAdjacent(site, layout[neighbor]);
+        })) {
       continue;
     }
-    layout[step.vertex] = candidate;
-    if (depth + 1 == steps.size()) {
-      if (!visit || visit(layout)) {
-        return layout;
+    layout[step.wire] = site;
+    if (visit && depth + 1 == steps.size()) {
+      if (visit(layout)) {
+        return std::nullopt;
       }
       continue;
     }
-    used.set(candidate);
-    const auto& next = steps[++depth];
-    ArrayRef<size_t> candidates = sites;
-    if (!allToAll) {
-      for (const auto neighbor : next.previous) {
-        const auto& adjacent = adjacency[layout[neighbor]];
-        if (adjacent.size() < candidates.size()) {
-          candidates = adjacent;
+    used.set(site);
+    ++depth;
+    if (depth < steps.size()) {
+      auto& next = candidates[depth];
+      next = sites;
+      if (allToAll) {
+        continue;
+      }
+      for (const auto neighbor : steps[depth].previous) {
+        const auto adjacent = target.explicitNeighbours(layout[neighbor]);
+        if (adjacent.size() < next.size()) {
+          next = adjacent;
         }
       }
     }
-    frames[depth] = {.candidates = candidates, .next = 0};
   }
-}
-
-static std::optional<SmallVector<size_t>>
-findTopologyLayoutImpl(const Graph& graph, const CompilerTarget& target,
-                       MLIRContext& context, size_t maxCandidates,
-                       function_ref<bool(ArrayRef<size_t>)> visit = nullptr) {
-  auto nodes = graph.getNodes();
-  if (nodes.size() > target.numSites()) {
-    return std::nullopt;
-  }
-  llvm::sort(nodes);
-  if (nodes.empty()) {
-    if (visit) {
-      visit({});
-    }
-    return SmallVector<size_t>{};
-  }
-  const auto steps = planSearch(graph, nodes);
-  const bool allToAll =
-      target.connectivityKind() == CompilerTarget::Connectivity::Kind::AllToAll;
-  Adjacency adjacency;
-  if (!allToAll) {
-    adjacency.resize(target.numSites());
-    size_t maximumDegree = 0;
-    for (size_t vertex = 0; vertex < target.numSites(); ++vertex) {
-      target.forEachNeighbour(vertex, [&](size_t neighbor) {
-        adjacency[vertex].push_back(neighbor);
-      });
-      llvm::sort(adjacency[vertex]);
-      maximumDegree = std::max(maximumDegree, adjacency[vertex].size());
-    }
-    if (steps.front().degree > maximumDegree) {
-      return std::nullopt;
+  auto freeSite = used.find_first_unset();
+  for (auto& site : layout) {
+    if (site == sites.size()) {
+      site = static_cast<size_t>(freeSite);
+      freeSite = used.find_next_unset(freeSite);
     }
   }
-  const auto sites = llvm::to_vector(llvm::seq<size_t>(0, target.numSites()));
-  // Scheduling dominates small searches; a single vertex has no join work.
-  // Fixed ranges keep bounded-search results independent of thread count.
-  const auto tasks = !visit && sites.size() >= 64 && steps.size() > 1
-                         ? std::min(sites.size(), size_t{32})
-                         : size_t{1};
-  SmallVector<std::optional<SmallVector<size_t>>> results(tasks);
-  parallelFor(&context, 0, tasks, [&](size_t task) {
-    const auto begin =
-        sites.size() / tasks * task + std::min(sites.size() % tasks, task);
-    const auto end =
-        begin + sites.size() / tasks + (task < sites.size() % tasks ? 1 : 0);
-    const auto budget =
-        maxCandidates / tasks + (task < maxCandidates % tasks ? 1 : 0);
-    results[task] = searchLayouts(steps, adjacency, sites, allToAll, begin, end,
-                                  budget, visit);
-  });
-  for (auto& result : results) {
-    if (result) {
-      return std::move(result);
-    }
-  }
-  return std::nullopt;
+  return layout;
 }
 
 std::optional<SmallVector<size_t>>
-findTopologyLayout(const Graph& graph, const CompilerTarget& target,
-                   MLIRContext& context, size_t maxCandidates) {
-  return findTopologyLayoutImpl(graph, target, context, maxCandidates);
+findTopologyLayout(ArrayRef<SmallVector<size_t>> graph,
+                   const CompilerTarget& target, size_t budget) {
+  return searchLayouts(graph, target, budget, nullptr);
 }
 
-void enumerateTopologyLayouts(const Graph& graph, const CompilerTarget& target,
-                              MLIRContext& context, size_t maxCandidates,
+void enumerateTopologyLayouts(ArrayRef<SmallVector<size_t>> graph,
+                              const CompilerTarget& target, size_t budget,
                               function_ref<bool(ArrayRef<size_t>)> visit) {
-  std::ignore =
-      findTopologyLayoutImpl(graph, target, context, maxCandidates, visit);
+  std::ignore = searchLayouts(graph, target, budget, visit);
 }
 
 } // namespace mlir::qco

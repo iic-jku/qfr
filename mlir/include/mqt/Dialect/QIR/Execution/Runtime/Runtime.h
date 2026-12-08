@@ -184,10 +184,8 @@ private:
                   const char* label) const;
 
 public:
-  Runtime();
-  explicit Runtime(uint64_t randomSeed);
+  explicit Runtime(std::optional<uint64_t> randomSeed = std::nullopt);
 
-  [[nodiscard]] static uint64_t generateRandomSeed();
   /// Return the runtime bound to this thread.
   ///
   /// When no session is executing, a thread-local fallback keeps direct calls

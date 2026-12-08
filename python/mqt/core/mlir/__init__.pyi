@@ -582,16 +582,16 @@ class CompilerTarget:
 
         Args:
             source: Qiskit Target or BackendV2. Physical import requires a known positive qubit count.
-            operation_names: Qiskit Target operation names to retain. By default,
-                include every representable operation. Explicit selections must all be
-                representable.
+            operation_names: Qiskit Target operation names to retain. Default device
+                discovery includes CX, CY, and CZ among controlled gates. Explicitly
+                select additional supported controls by name.
             name: Override the target name. By default, use the backend name when
                 source is a BackendV2; a Target produces an unnamed snapshot.
 
         Returns:
             An independent compiler target. Unrepresentable gates are omitted with
-            warnings when operation_names is not set. Calibration and scheduling data
-            are not included.
+            warnings when operation_names is not set. Device targets retain available
+            gate fidelities, durations, and qubit coherence times.
 
         Raises:
             TypeError: If source is neither a Target nor a BackendV2.
@@ -631,6 +631,10 @@ class CompilerTarget:
 
         If the target supports measurement, these sites must also support readout.
         """
+
+    @property
+    def max_site_id(self) -> int | None:
+        """The largest physical site ID, or None for a gate-set target."""
 
     @property
     def num_sites(self) -> int:
@@ -684,9 +688,6 @@ class CompilerTarget:
                 unrestricted support.
         """
 
-def _native_r_gate(capability: CompilerTarget.OperationCapability) -> qiskit.circuit.Gate | None:
-    """Construct the Qiskit native pulse definition, if applicable."""
-
 class TargetEnvironment(Generic[_TargetResultT_co]):
     """A compiler target paired with an execution format and its restrictions.
 
@@ -718,7 +719,7 @@ class TargetEnvironment(Generic[_TargetResultT_co]):
             native_num_qubits: Build a gate-set target without device placement.
                 Pass the circuit's positive width to skip wider gates. None retains
                 the device topology.
-            strict: Raise ValueError for an applicable gate or constraint that Core
+            strict: Raise ValueError for an applicable gate or constraint that MQT Core
                 cannot represent. By default, warn and omit unsupported gates.
 
         Returns:
@@ -825,7 +826,7 @@ class CompilationOptions:
         enable_timing: bool = False,
         enable_statistics: bool = False,
         mapping: MappingOptions = ...,
-        trace_file: str | os.PathLike | None = None,
+        trace_file: str | bytes | os.PathLike[str | bytes] | None = None,
     ) -> None: ...
     @property
     def seed(self) -> int | None: ...
@@ -850,9 +851,8 @@ class CompilationOptions:
         The trace records MLIR actions, such as pass runs and pattern applications.
         Each call overwrites the file. Program sequences reject this option.
         """
-
     @trace_file.setter
-    def trace_file(self, arg: str | os.PathLike | None, /) -> None: ...
+    def trace_file(self, arg: str | bytes | os.PathLike[str | bytes] | None, /) -> None: ...
 
 class QuantumProgramInfo:
     """Quantum resources and static IR statistics.
@@ -886,7 +886,7 @@ class QuantumProgramInfo:
 
     @property
     def num_gates(self) -> int:
-        """Core's static entry-point gate count.
+        """MQT Core's static entry-point gate count.
 
         See :meth:`QCProgram.num_gates`.
         """
@@ -935,11 +935,29 @@ class QCProgram(Program):
 
     @staticmethod
     def from_mlir_str(source: str) -> QCProgram:
-        """Parse a QC MLIR source string."""
+        """Parse QC MLIR with a function marked ``mqt.entry_point``."""
 
     @staticmethod
-    def from_mlir_file(path: str | os.PathLike) -> QCProgram:
-        """Parse QC MLIR from a file."""
+    def from_mlir_file(path: str | bytes | os.PathLike[str | bytes]) -> QCProgram:
+        """Read a QC MLIR file with a function marked ``mqt.entry_point``."""
+
+    @staticmethod
+    def from_quake(source: str | bytes) -> QCProgram:
+        """Import a specialized CUDA-Q kernel as a QC program.
+
+        The kernel must have one straight-line entry point with statically sized qubit
+        allocations and terminal measurements. A measurement may precede operations on
+        other qubits. The result register contains the measured qubits in allocation
+        order. Importing the program does not require CUDA-Q to be installed.
+
+        Args:
+            source: Generic Quake MLIR assembly as text or UTF-8 bytes, or MLIR
+                bytecode. Write CUDA-Q bytecode with ``desired_version=4`` to include
+                the operation attributes needed for import.
+
+        Returns:
+            The QC program, ready for compilation or conversion to another format.
+        """
 
     @staticmethod
     def from_openqasm_str(source: str) -> QCProgram:
@@ -949,7 +967,7 @@ class QCProgram(Program):
         """
 
     @staticmethod
-    def from_openqasm_file(path: str | os.PathLike) -> QCProgram:
+    def from_openqasm_file(path: str | bytes | os.PathLike[str | bytes]) -> QCProgram:
         """Translate a supported OpenQASM file to QC MLIR.
 
         Accepts versionless input and versions 2.0, 3.0, and 3.1.
@@ -998,11 +1016,12 @@ class QCProgram(Program):
     def to_openqasm2(self, *, copy: bool = False) -> OpenQASMProgram:
         """Emit OpenQASM 2, discarding program-wide global phase.
 
-        Parameters must be bound, indices static, and classical storage limited to
-        output registers written by measurements. Register-equality conditions can guard
-        gates, resets, and measurements. Other runtime control flow and unsupported
-        modifiers raise an error. Use ``compile_program`` to lower static loops before
-        export.
+        Direct export preserves the program qubits. It inlines functions and unrolls
+        bounded loops, including loops with a bound supplied by the caller. Parameters
+        must be bound, indices static, and classical storage limited to output
+        registers written by measurements. Register-equality conditions can guard gates, resets, and
+        measurements. Other runtime control flow and modifiers without an OpenQASM 2
+        form raise an error.
 
         The source is consumed, including on failure. Set ``copy=True`` to preserve it.
 
@@ -1013,8 +1032,8 @@ class QCProgram(Program):
     def to_openqasm3(self, *, copy: bool = False) -> OpenQASMProgram:
         """Emit this QC program as OpenQASM 3.
 
-        Classical memory and control flow are legalized for the source format. Use
-        ``compile_program`` for optimization before export.
+        Direct export preserves the program qubits and emits reusable gate definitions.
+        It inlines other helpers. Use ``compile_program`` to optimize before export.
 
         The source is consumed, including when export fails. Set ``copy=True`` to preserve it.
 
@@ -1030,10 +1049,10 @@ class QCProgram(Program):
         selected target.
 
         Args:
-            target: Map static site IDs to qubit indices in target site order. All
-                qubits must be static sites of the target. Select applicable standard
-                gate names without checking device execution support. None applies no
-                target site mapping.
+            target: Select gate names and use static site IDs as physical qubit
+                indices. An explicit device target requires statically mapped qubits.
+                None uses the attached environment's payload limits and applies its
+                device mapping to statically mapped qubits.
             copy: Preserve the source program by exporting a copy.
         """
 
@@ -1058,9 +1077,11 @@ class QCProgram(Program):
         Entry results may be direct measurements or CBit registers. Adaptive Profile
         also supports computed Boolean (``i1``) results. Other scalar outputs are
         unsupported. The generated QIR returns a zero execution status.
-        Base conversion requires straight-line quantum operations; Adaptive retains loops.
-        Calls with quantum-register arguments must be inlined before conversion.
-        Use ``compile_program`` for inlining, modifier expansion, and Base loop unrolling.
+        Both profiles lower supported controls, inverses, and powers on individual operations.
+        Base requires straight-line quantum operations. Adaptive retains loops and promotes
+        eligible classical memory to SSA values. Use ``compile_program`` to inline calls
+        with quantum-register arguments and unroll eligible multi-operation modifiers and
+        bounded Base loops.
         The source is consumed even on failure. Set ``copy=True`` to preserve it.
         """
 
@@ -1072,7 +1093,7 @@ class QCProgram(Program):
         """
 
     def num_gates(self) -> int:
-        """Return Core's static gate count of the entry-point IR.
+        """Return MQT Core's static gate count of the entry-point IR.
 
         Unitary operations, measurements, and resets each count once. Barriers are
         excluded. Each modifier or call counts once without expanding its body. Gates
@@ -1150,11 +1171,11 @@ class QCOProgram(Program):
 
     @staticmethod
     def from_mlir_str(source: str) -> QCOProgram:
-        """Parse a QCO MLIR source string."""
+        """Parse QCO MLIR with a function marked ``mqt.entry_point``."""
 
     @staticmethod
-    def from_mlir_file(path: str | os.PathLike) -> QCOProgram:
-        """Parse QCO MLIR from a file."""
+    def from_mlir_file(path: str | bytes | os.PathLike[str | bytes]) -> QCOProgram:
+        """Read a QCO MLIR file with a function marked ``mqt.entry_point``."""
 
     def copy(self) -> QCOProgram:
         """Return an independent copy of this program."""
@@ -1207,11 +1228,12 @@ class QCOProgram(Program):
         """Prepare the program for qubit reuse and reuse eligible qubits."""
 
     def decompose_multi_controlled(self, *, min_qubits: int = 3) -> None:
-        """Decompose gates that act on at least min_qubits qubits.
+        """Clean up and decompose gates on at least min_qubits qubits.
 
-        Supports controlled X/Y/Z/P/SWAP and RX/RY/RZ gates and qco.rccx. min_qubits must be
-        at least 3. The pass borrows and restores ancilla qubits when this reduces the
-        estimated entangling cost. It allocates no additional qubits.
+        The cleanup keeps unused qubits available as ancillas. Supports controlled
+        X/Y/Z/P/SWAP and RX/RY/RZ gates and qco.rccx. min_qubits must be at least 3.
+        The pass borrows and restores ancilla qubits when this reduces the estimated
+        entangling cost. It allocates no additional qubits.
         """
 
     def compile_for_target(self, target_environment: TargetEnvironment, *, options: CompilationOptions = ...) -> None:
@@ -1242,10 +1264,10 @@ class QCOProgram(Program):
         selected target.
 
         Args:
-            target: Map static site IDs to qubit indices in target site order. All
-                qubits must be static sites of the target. Select applicable standard
-                gate names without checking device execution support. None applies no
-                target site mapping.
+            target: Select gate names and use static site IDs as physical qubit
+                indices. An explicit device target requires statically mapped qubits.
+                None uses the attached environment's payload limits and applies its
+                device mapping to statically mapped qubits.
             copy: Preserve the source program by exporting a copy.
         """
 
@@ -1269,7 +1291,7 @@ class QCOProgram(Program):
         """
 
     def num_gates(self) -> int:
-        """Return Core's static gate count of the entry-point IR.
+        """Return MQT Core's static gate count of the entry-point IR.
 
         Unitary operations, measurements, and resets each count once. Barriers are
         excluded. Each modifier or call counts once without expanding its body. Gates
@@ -1352,7 +1374,7 @@ class QCOProgram(Program):
         """
 
     def simulate(
-        self, initial_state: mqt.core.dd.VectorDD, dd_package: mqt.core.dd.DDPackage, seed: int = 0
+        self, initial_state: mqt.core.dd.VectorDD, dd_package: mqt.core.dd.DDPackage, seed: int | None = None
     ) -> mqt.core.dd.VectorDD:
         """Simulate a QCO program on a DD state.
 
@@ -1361,8 +1383,7 @@ class QCOProgram(Program):
                 has a live reference in ``dd_package``. Higher wires are preserved. A
                 valid input reference is consumed.
             dd_package: DD package with enough qubits for the program.
-            seed: RNG seed. ``0`` (default) selects nondeterministic seeding. Any other
-                value produces reproducible measurement and reset results.
+            seed: Optional unsigned 32-bit seed. An explicit value produces reproducible results.
 
         Returns:
             Output state DD.
@@ -1396,13 +1417,12 @@ class QCOProgram(Program):
                 uncollapsed state, or an expectation is not finite.
         """
 
-    def sample(self, shots: int = 1024, seed: int = 0) -> dict[str, int]:
+    def sample(self, shots: int = 1024, seed: int | None = None) -> dict[str, int]:
         """Sample the declared outputs of a QCO program.
 
         Args:
             shots: Number of shots (default 1024).
-            seed: RNG seed. ``0`` (default) selects nondeterministic seeding. Any other
-                value produces reproducible results.
+            seed: Optional unsigned 32-bit seed. An explicit value produces reproducible results.
 
         Returns:
             Histogram keys use conventional count-string order. The last returned
@@ -1438,7 +1458,7 @@ class JeffProgram(Program):
         """Deserialize a ``jeff`` program from bytes."""
 
     @staticmethod
-    def from_file(path: str | os.PathLike) -> JeffProgram:
+    def from_file(path: str | bytes | os.PathLike[str | bytes]) -> JeffProgram:
         """Read a ``jeff`` program from a file."""
 
     def copy(self) -> JeffProgram:
@@ -1457,7 +1477,7 @@ class JeffProgram(Program):
     def to_bytes(self) -> bytes:
         """Serialize this program to its ``jeff`` byte representation."""
 
-    def write(self, path: str | os.PathLike) -> None:
+    def write(self, path: str | bytes | os.PathLike[str | bytes]) -> None:
         """Write this program to a ``jeff`` file."""
 
     def to_qco(self, *, copy: bool = False) -> QCOProgram:
@@ -1473,7 +1493,7 @@ class IQMJSONProgram:
     def source(self) -> str:
         """The emitted IQM JSON source."""
 
-    def write(self, path: str | os.PathLike) -> None:
+    def write(self, path: str | bytes | os.PathLike[str | bytes]) -> None:
         """Write the IQM JSON source to a file."""
 
 class OpenQASMProgram:
@@ -1483,7 +1503,7 @@ class OpenQASMProgram:
     def source(self) -> str:
         """The emitted OpenQASM 3 source."""
 
-    def write(self, path: str | os.PathLike) -> None:
+    def write(self, path: str | bytes | os.PathLike[str | bytes]) -> None:
         """Write the emitted source to a file."""
 
 class QIRProgram(Program):
@@ -1496,8 +1516,16 @@ class QIRProgram(Program):
     def simulate(self) -> Annotated[NDArray[np.complex128], {"shape": (None,), "order": "C", "device": "cpu"}]:
         """Return the uncollapsed statevector in QIR runtime qubit order; reset and measurement-dependent feedback are unsupported."""
 
-    def sample(self, shots: int = 1024, seed: int = 0) -> dict[str, int]:
-        """Sample recorded outputs. Zero selects random seeding; fixed seeds must fit a positive signed 32-bit integer."""
+    def sample(self, shots: int = 1024, seed: int | None = None) -> dict[str, int]:
+        """Sample the recorded outputs of a QIR program.
+
+        Args:
+            shots: Number of shots. Zero returns an empty histogram.
+            seed: Optional unsigned 32-bit seed. An explicit value produces reproducible results.
+
+        Returns:
+            Counts keyed by the recorded output bitstrings.
+        """
 
     def copy(self) -> QIRProgram:
         """Return an independent copy of this program."""
@@ -1527,7 +1555,7 @@ class QIRProgram(Program):
             copy: Preserve the source program by exporting a copy.
         """
 
-    def write_bitcode(self, path: str | os.PathLike, *, copy: bool = False) -> None:
+    def write_bitcode(self, path: str | bytes | os.PathLike[str | bytes], *, copy: bool = False) -> None:
         """Consume this program and write LLVM bitcode to a file.
 
         The source is consumed even on failure. Set ``copy=True`` to preserve it.
@@ -1606,15 +1634,14 @@ def sample(
     | QIRProgram
     | bytes,
     shots: int = 1024,
-    seed: int = 0,
+    seed: int | None = None,
 ) -> dict[str, int]:
     """Sample a supported compiler input or QIR program.
 
     An existing QCO program is used without copying. See :meth:`QCOProgram.sample`
     for shot counts, seeds, result ordering, and errors. QIR text and bitcode run in
     the bundled DDSIM worker, which reads the profile and version from the module
-    metadata. For QIR, use seed 0 for randomness or a positive signed 32-bit integer
-    for reproducible sampling. Execute only trusted QIR: its profile declaration
+    metadata. Execute only trusted QIR: its profile declaration
     does not validate arbitrary LLVM code.
     """
 
@@ -2052,14 +2079,20 @@ def serialize_program(
     """Serialize an already native circuit without compiling or routing it.
 
     Use this for a circuit that already uses the device's native gates and physical
-    sites. The caller must validate those gates and placements. For programs with
-    fixed physical sites, serialization arranges final measurements in site order and
-    records how to restore the requested output order. Dynamically allocated programs
-    retain their classical outputs. The input remains available after serialization.
+    sites. Serialization rejects unknown physical sites and operations, parameter
+    values, or ordered placements that the device does not advertise. For programs
+    with fixed physical sites, serialization arranges final measurements in site
+    order and records how to restore the requested output order. Dynamically
+    allocated programs retain their classical outputs. The input remains available
+    after serialization.
 
     Args:
         program: A native Qiskit circuit or QC program with static target sites.
         target: The destination device, registered device ID, or TargetEnvironment.
+
+    Raises:
+        ValueError: If the device or the selected payload format does not support
+            an operation, its placement, or a physical site.
     """
 
 def submit_program(
@@ -2075,6 +2108,7 @@ def submit_program(
     target: str | mqt.core.qdmi.Device,
     num_shots: int = 1024,
     program_format: mqt.core.qdmi.ProgramFormat | None = None,
+    seed: int | None = None,
     custom1: str | bool | float | bytes | None = None,
     custom2: str | bool | float | bytes | None = None,
     custom3: str | bool | float | bytes | None = None,

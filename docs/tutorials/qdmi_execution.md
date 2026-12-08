@@ -90,7 +90,7 @@ Compilation does not submit a job. Name the destination explicitly when calling
 `submit_program`:
 
 ```{code-cell} ipython3
-job = submit_program(compiled, target=device, num_shots=shots, custom1=seed)
+job = submit_program(compiled, target=device, num_shots=shots, seed=seed)
 assert job.wait()
 print("Final job status:", job.check().name)
 counts = job.get_counts()
@@ -100,9 +100,7 @@ print(counts)
 ```
 
 `job.wait()` waits for completion and reports a failed execution. A finite
-`timeout` lets a client stop waiting without cancelling the job. DDSIM uses
-`custom1` as a positive integer random seed; custom parameters are defined by
-each device, not by the generic QDMI interface.
+`timeout` lets a client stop waiting without cancelling the job.
 
 Compare the sampled distribution with the analytic prediction:
 
@@ -167,7 +165,7 @@ with a smaller shot count; no recompilation is needed while the target
 requirements still match:
 
 ```{code-cell} ipython3
-small_job = submit_program(compiled, target=device, num_shots=128, custom1=seed)
+small_job = submit_program(compiled, target=device, num_shots=128, seed=seed)
 assert small_job.wait()
 assert sum(small_job.get_counts().values()) == 128
 assert job.get_counts() == counts
@@ -184,7 +182,7 @@ To select an exact execution format, pass `program_format` to `submit_program`.
 This compiles and submits the source in one call:
 
 ```{code-cell} ipython3
-qasm_job = submit_program(source, target=device, program_format=ProgramFormat.QASM3, num_shots=shots, custom1=seed)
+qasm_job = submit_program(source, target=device, program_format=ProgramFormat.QASM3, num_shots=shots, seed=seed)
 assert qasm_job.wait()
 qasm_counts = qasm_job.get_counts()
 assert sum(qasm_counts.values()) == shots
