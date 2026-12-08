@@ -68,11 +68,10 @@ Keep conversation and iteration history out of docs, comments, and PR bodies.
 Follow the
 [release documentation policy](docs/development.md#release-documentation):
 describe user-facing changes and released-API migrations in PR descriptions. For
-noteworthy changes, propose a gitmoji-prefixed changelog entry or link the PR
-whose entry should include the change. Remove the proposed-entry section when no
-entry is needed. Edit `CHANGELOG.md` or `UPGRADING.md` only for release
-preparation or on request; changelog entries credit the PR and all contributing
-authors.
+each noteworthy change, propose a stand-alone changelog bullet with a gitmoji or
+link the PR whose entry should include it. Remove the section when no entry is
+needed. Edit `CHANGELOG.md` or `UPGRADING.md` only for release preparation or on
+request; changelog entries credit the PR and all contributing authors.
 
 ## Testing
 

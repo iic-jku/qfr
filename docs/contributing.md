@@ -632,11 +632,13 @@ These documents are maintained during
 {ref}`release preparation <releasing-new-version>`. You do not need to update
 them manually in feature or fix PRs. Include user-facing effects, limitations,
 and migration instructions in your PR description so maintainers can collect
-that information during release preparation. For noteworthy changes, use the PR
-template's "Proposed changelog entry" section to propose text starting with an
-appropriate gitmoji and using imperative mood, or write
-`Associate with <PR link>` to include the change in that PR's existing entry.
-Remove the section when no changelog entry is needed. See the
+that information during release preparation.
+
+In the PR template's "Proposed changelog entries" section, write a separate list
+item for each noteworthy change. Start each item with `-`, a gitmoji, and an
+imperative verb. Each entry should make sense on its own. To include a change in
+another PR's entry, write `Associate with <PR link>` instead. Remove the section
+when no changelog entry is needed. See the
 [release documentation policy](development.md#release-documentation) for
 details, and apply the relevant labels for Release Drafter.
 
