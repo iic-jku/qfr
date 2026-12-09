@@ -504,6 +504,7 @@ TEST(CompilerQDMIAdapterTest,
         llvm::cantFail(mlir::targetEnvironmentFromDevice(device));
     const auto baseline = llvm::cantFail(
         mlir::payloadSpecificationForProgramFormat(formats.back()));
+    EXPECT_TRUE(environment.payloadSpecification().optionalCapabilitiesKnown());
     EXPECT_EQ(environment.payloadSpecification().format(), baseline.format());
     EXPECT_EQ(environment.payloadSpecification().capabilities(),
               baseline.capabilities());
@@ -601,7 +602,16 @@ TEST(CompilerQDMIAdapterTest,
   const auto adaptive =
       llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
           QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE));
-  ASSERT_EQ(adaptive.capabilities().size(), 12);
+  EXPECT_TRUE(llvm::any_of(adaptive.capabilities(), [](const auto& capability) {
+    return capability.id == "qir.writable-results";
+  }));
+  const auto unreported =
+      llvm::cantFail(mlir::parsePayloadCapabilities("", adaptive));
+  EXPECT_FALSE(unreported.optionalCapabilitiesKnown());
+  EXPECT_TRUE(
+      llvm::none_of(unreported.capabilities(), [](const auto& capability) {
+        return capability.id == "qir.writable-results";
+      }));
   EXPECT_EQ(adaptive.capabilities().front().id, "forward-branching");
   const auto qasm = llvm::cantFail(
       mlir::payloadSpecificationForProgramFormat(QDMI_PROGRAM_FORMAT_QASM3));

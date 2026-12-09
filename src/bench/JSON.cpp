@@ -21,6 +21,7 @@
 #include "bench/MagicStateDistillation.hpp"
 #include "bench/ModularMultiplier.hpp"
 #include "bench/Multiplexer.hpp"
+#include "bench/QAE.hpp"
 #include "bench/QAOA.hpp"
 #include "bench/QFT.hpp"
 #include "bench/QFTAdder.hpp"
@@ -420,6 +421,41 @@ parseMultiplexerParameters(const Json& parameters, std::string_view source) {
   return withParameterSource(source, Multiplexer::create(options));
 }
 
+[[nodiscard]] llvm::Expected<QAE> parseQAEParameters(const Json& parameters,
+                                                     std::string_view source) {
+  QAEProblem problem{};
+  const auto diagnosticSource = std::string(source) + ":$/parameters";
+  llvm::json::Path::Root diagnostic(diagnosticSource);
+  llvm::json::Path path(diagnostic);
+  llvm::json::ObjectMapper object(parameters, path);
+  if (!object || !object.map("good_states", problem.goodStates) ||
+      !object.map("amplitude", problem.amplitude)) {
+    return diagnostic.getError();
+  }
+  const auto readMethod = [&](llvm::StringRef key,
+                              auto method) -> llvm::Expected<QAE> {
+    auto& [value] = method;
+    if (!keys(parameters, {"good_states", "amplitude", key}, path) ||
+        !sizeValue(parameters, key, value, path)) {
+      return diagnostic.getError();
+    }
+    return withParameterSource(source,
+                               QAE::create({std::move(problem), method}));
+  };
+  const auto& fields = *parameters.getAsObject();
+  if (fields.get("precision") != nullptr) {
+    return readMethod("precision", QAECanonical{});
+  }
+  if (fields.get("round_index") != nullptr) {
+    return readMethod("round_index", QAEMaximumLikelihood{});
+  }
+  if (fields.get("iterations") != nullptr) {
+    return readMethod("iterations", QAEIterative{});
+  }
+  path.report("expected one of precision, round_index, or iterations");
+  return diagnostic.getError();
+}
+
 [[nodiscard]] llvm::Expected<QAOA>
 parseQAOAParameters(const Json& parameters, std::string_view source) {
   QAOAOptions options{};
@@ -698,6 +734,24 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
   return llvm::json::Object{{"qubits", benchmark.options().qubits}};
 }
 
+[[nodiscard]] Json parametersJSON(const QAE& benchmark) {
+  const auto& options = benchmark.options();
+  llvm::json::Object parameters{
+      {"amplitude", options.problem.amplitude},
+      {"good_states", llvm::json::Array(options.problem.goodStates)},
+  };
+  if (const auto* canonical = std::get_if<QAECanonical>(&options.method)) {
+    parameters["precision"] = canonical->precision;
+  } else if (const auto* ml =
+                 std::get_if<QAEMaximumLikelihood>(&options.method)) {
+    parameters["round_index"] = ml->roundIndex;
+  } else {
+    parameters["iterations"] =
+        std::get<QAEIterative>(options.method).iterations;
+  }
+  return parameters;
+}
+
 [[nodiscard]] Json parametersJSON(const QAOA& benchmark) {
   const auto& options = benchmark.options();
   return llvm::json::Object{
@@ -782,6 +836,13 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
     reference["success_outcome"] = std::string(*successOutcome);
   }
   return reference;
+}
+
+[[nodiscard]] Json referenceJSON(const QAE& benchmark) {
+  return analyticReferenceJSON(benchmark.output(),
+                               benchmark.groverIterations()
+                                   ? "qae_amplification"
+                                   : "qae_phase_estimation");
 }
 
 [[nodiscard]] Json referenceJSON(const QAOA& benchmark) {
@@ -991,6 +1052,15 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
   };
 }
 
+[[nodiscard]] Json bitstringSchema(size_t minLength, size_t maxLength) {
+  return llvm::json::Object{
+      {"type", "string"},
+      {"pattern", "^[01]+$"},
+      {"minLength", minLength},
+      {"maxLength", maxLength},
+  };
+}
+
 [[nodiscard]] Json bellInstanceSpecificationSchema() {
   return baseInstanceSpecificationSchema<Bell>(llvm::json::Object{
       {
@@ -1015,15 +1085,7 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
       {
           "properties",
           llvm::json::Object{
-              {
-                  "hidden_bitstring",
-                  llvm::json::Object{
-                      {"maxLength", BVOptions::MAX_BITS},
-                      {"minLength", 1},
-                      {"pattern", "^[01]+$"},
-                      {"type", "string"},
-                  },
-              },
+              {"hidden_bitstring", bitstringSchema(1, BVOptions::MAX_BITS)},
               {
                   "method",
                   llvm::json::Object{
@@ -1042,15 +1104,7 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
       {
           "properties",
           llvm::json::Object{
-              {
-                  "mask",
-                  llvm::json::Object{
-                      {"maxLength", DJOptions::MAX_BITS},
-                      {"minLength", 1},
-                      {"pattern", "^[01]+$"},
-                      {"type", "string"},
-                  },
-              },
+              {"mask", bitstringSchema(1, DJOptions::MAX_BITS)},
               {
                   "offset",
                   llvm::json::Object{{"default", false}, {"type", "boolean"}},
@@ -1162,15 +1216,7 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
                       {"type", "integer"},
                   },
               },
-              {
-                  "marked_bitstring",
-                  llvm::json::Object{
-                      {"maxLength", 62},
-                      {"minLength", 2},
-                      {"pattern", "^[01]+$"},
-                      {"type", "string"},
-                  },
-              },
+              {"marked_bitstring", bitstringSchema(2, 62)},
           },
       },
       {"required", llvm::json::Array{"marked_bitstring"}},
@@ -1185,15 +1231,8 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
               llvm::json::Object{
                   {
                       "marked_bitstring",
-                      llvm::json::Object{
-                          {
-                              "maxLength",
-                              GroverWeakMeasurementOptions::MAX_QUBITS,
-                          },
-                          {"minLength", 2},
-                          {"pattern", "^[01]+$"},
-                          {"type", "string"},
-                      },
+                      bitstringSchema(2,
+                                      GroverWeakMeasurementOptions::MAX_QUBITS),
                   },
                   {
                       "measurement_strength",
@@ -1264,12 +1303,7 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
               },
               {
                   "multiplier",
-                  llvm::json::Object{
-                      {"maxLength", ModularMultiplierOptions::MAX_BITS},
-                      {"minLength", 2},
-                      {"pattern", "^[01]+$"},
-                      {"type", "string"},
-                  },
+                  bitstringSchema(2, ModularMultiplierOptions::MAX_BITS),
               },
           },
       },
@@ -1296,6 +1330,52 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
           },
       },
       {"required", llvm::json::Array{"qubits"}},
+  });
+}
+
+[[nodiscard]] Json qaeInstanceSpecificationSchema() {
+  llvm::json::Object properties{
+      {
+          "good_states",
+          llvm::json::Object{
+              {"type", "array"},
+              {"minItems", 1},
+              {"uniqueItems", true},
+              {"items", bitstringSchema(1, QAEProblem::MAX_QUBITS)},
+              {
+                  "description",
+                  "Distinct, equal-width bitstrings leaving at least "
+                  "one bad state.",
+              },
+          },
+      },
+      {
+          "amplitude",
+          llvm::json::Object{
+              {"type", "number"},
+              {"minimum", 0},
+              {"maximum", 1},
+          },
+      },
+  };
+  llvm::json::Array alternatives;
+  const auto addMethod = [&](llvm::StringRef key, size_t minimum,
+                             size_t maximum) {
+    properties[key] = llvm::json::Object{
+        {"type", "integer"},
+        {"minimum", minimum},
+        {"maximum", maximum},
+    };
+    alternatives.push_back(
+        llvm::json::Object{{"required", llvm::json::Array{key}}});
+  };
+  addMethod("precision", 1, QAEOptions::MAX_PRECISION);
+  addMethod("round_index", 0, QAEOptions::MAX_ROUND);
+  addMethod("iterations", 0, QAEOptions::MAX_ITERATIONS);
+  return baseInstanceSpecificationSchema<QAE>(llvm::json::Object{
+      {"properties", std::move(properties)},
+      {"required", llvm::json::Array{"amplitude", "good_states"}},
+      {"oneOf", std::move(alternatives)},
   });
 }
 
@@ -1373,15 +1453,7 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
               {"pattern", "^[01+]+$"},
           },
       },
-      {
-          "accumulator",
-          llvm::json::Object{
-              {"type", "string"},
-              {"minLength", 1},
-              {"maxLength", QFTAdderOptions::MAX_QUBITS},
-              {"pattern", "^[01]+$"},
-          },
-      },
+      {"accumulator", bitstringSchema(1, QFTAdderOptions::MAX_QUBITS)},
       {
           "method",
           llvm::json::Object{
@@ -1583,12 +1655,7 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
           llvm::json::Object{
               {
                   "message",
-                  llvm::json::Object{
-                      {"maxLength", SuperdenseCodingOptions::MAX_BITS},
-                      {"minLength", 2},
-                      {"pattern", "^[01]+$"},
-                      {"type", "string"},
-                  },
+                  bitstringSchema(2, SuperdenseCodingOptions::MAX_BITS),
               },
           },
       },
@@ -1641,33 +1708,34 @@ template <class Benchmark>
   }
 #include "bench/BenchmarkFamilies.inc"
 
-[[nodiscard]] std::string evaluationToJSON(const std::string_view caseIdValue,
-                                           const Evaluation& evaluation) {
-  Json success = nullptr;
-  if (evaluation.successProbability) {
-    success = *evaluation.successProbability;
-  }
-  return llvm::formatv("{0}",
-                       llvm::json::Value(llvm::json::Object{
-                           {"case_id", std::string(caseIdValue)},
-                           {
-                               "metrics",
-                               llvm::json::Object{
-                                   {
-                                       "squared_hellinger_fidelity",
-                                       evaluation.squaredHellingerFidelity,
-                                   },
-                                   {"success_probability", std::move(success)},
-                                   {
-                                       "total_variation_distance",
-                                       evaluation.totalVariationDistance,
-                                   },
-                               },
-                           },
-                           {"schema_version", SCHEMA_VERSION},
-                           {"shots", evaluation.shots},
-                       }))
+[[nodiscard]] std::string
+referenceEvaluationToJSON(std::string_view caseIdValue,
+                          const Evaluation& evaluation,
+                          llvm::json::Object metrics) {
+  metrics["squared_hellinger_fidelity"] = evaluation.squaredHellingerFidelity;
+  metrics["total_variation_distance"] = evaluation.totalVariationDistance;
+  metrics["success_probability"] = evaluation.successProbability
+                                       ? Json(*evaluation.successProbability)
+                                       : Json(nullptr);
+  return llvm::formatv("{0}", Json(llvm::json::Object{
+                                  {"case_id", std::string(caseIdValue)},
+                                  {"metrics", std::move(metrics)},
+                                  {"schema_version", SCHEMA_VERSION},
+                                  {"shots", evaluation.shots},
+                              }))
       .str();
+}
+[[nodiscard]] std::string evaluationToJSON(std::string_view caseIdValue,
+                                           const Evaluation& evaluation) {
+  return referenceEvaluationToJSON(caseIdValue, evaluation, {});
+}
+[[nodiscard]] std::string evaluationToJSON(std::string_view caseIdValue,
+                                           const QAEEvaluation& evaluation) {
+  llvm::json::Object metrics;
+  if (evaluation.estimate) {
+    metrics["estimate"] = *evaluation.estimate;
+  }
+  return referenceEvaluationToJSON(caseIdValue, evaluation, std::move(metrics));
 }
 
 [[nodiscard]] std::string evaluationToJSON(const std::string_view caseIdValue,

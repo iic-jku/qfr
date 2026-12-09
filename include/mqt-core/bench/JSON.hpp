@@ -21,6 +21,7 @@
 #include "bench/MagicStateDistillation.hpp"
 #include "bench/ModularMultiplier.hpp"
 #include "bench/Multiplexer.hpp"
+#include "bench/QAE.hpp"
 #include "bench/QAOA.hpp"
 #include "bench/QFT.hpp"
 #include "bench/QFTAdder.hpp"
@@ -44,8 +45,8 @@ namespace mqt::bench {
 /// One validated benchmark instance from the JSON registry.
 using BenchmarkInstance =
     std::variant<Bell, BV, DJ, FanOut, GHZ, Grover, GroverWeakMeasurement,
-                 MagicStateDistillation, ModularMultiplier, Multiplexer, QAOA,
-                 QFT, QFTAdder, QPE, RepeatUntilSuccess, Shor, Simon,
+                 MagicStateDistillation, ModularMultiplier, Multiplexer, QAE,
+                 QAOA, QFT, QFTAdder, QPE, RepeatUntilSuccess, Shor, Simon,
                  SuperdenseCoding, Teleportation, WState>;
 
 /// Owns a validated benchmark and its canonical manifest metadata.
