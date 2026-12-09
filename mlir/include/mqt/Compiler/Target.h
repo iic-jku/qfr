@@ -350,7 +350,6 @@ public:
     ZXZ,  ///< `RZ(φ) * RX(θ) * RZ(λ)`.
     GPI,  ///< R(π, φ) and R(π/2, φ) with unrestricted φ; GPi export corrects
           ///< phase.
-    HZ,   ///< Hadamard and an arbitrary Z rotation.
   };
 
   /// Native RX, RY, or R(theta, 0) quarter turns for the ZSXX Euler recipe.
@@ -387,6 +386,8 @@ public:
     bool hasHalfTurn = true;
     /// Emit Z rotations as phase gates with their compensating global phase.
     bool phaseRotation = false;
+    /// Realize the X rotation in ZXZ as H RZ H.
+    bool xRotationViaHadamard = false;
 
     friend bool operator==(const SynthesisBasis&,
                            const SynthesisBasis&) = default;

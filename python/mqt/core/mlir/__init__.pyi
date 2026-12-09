@@ -463,8 +463,6 @@ class CompilerTarget:
 
         ZXZ = 6
 
-        HZ = 8
-
     class AngleSupport(enum.Enum):
         """Angle domain used by native entangler synthesis."""
 

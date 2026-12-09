@@ -48,23 +48,26 @@
 
 namespace mlir::qco::decomposition {
 
-bool isSingleQubitBasisGate(Operation* op, SingleQubitBasis basis) {
+bool isSingleQubitBasisGate(Operation* op,
+                            const CompilerTarget::SynthesisBasis& synthesis) {
+  const auto basis = synthesis.singleQubit;
   return TypeSwitch<Operation*, bool>(op)
+      .Case([&](POp) { return synthesis.phaseRotation; })
       .Case([&](RZOp) {
-        return basis == SingleQubitBasis::HZ ||
-               basis == SingleQubitBasis::ZYZ ||
-               basis == SingleQubitBasis::ZXZ ||
-               basis == SingleQubitBasis::XZX ||
-               basis == SingleQubitBasis::ZSXX;
+        return !synthesis.phaseRotation && (basis == SingleQubitBasis::ZYZ ||
+                                            basis == SingleQubitBasis::ZXZ ||
+                                            basis == SingleQubitBasis::XZX ||
+                                            basis == SingleQubitBasis::ZSXX);
       })
       .Case([&](RYOp) {
         return basis == SingleQubitBasis::ZYZ || basis == SingleQubitBasis::XYX;
       })
       .Case([&](RXOp) {
-        return basis == SingleQubitBasis::ZXZ ||
+        return (basis == SingleQubitBasis::ZXZ &&
+                !synthesis.xRotationViaHadamard) ||
                basis == SingleQubitBasis::XZX || basis == SingleQubitBasis::XYX;
       })
-      .Case([&](HOp) { return basis == SingleQubitBasis::HZ; })
+      .Case([&](HOp) { return synthesis.xRotationViaHadamard; })
       .Case([&](UOp) { return basis == SingleQubitBasis::U; })
       .Case<SXOp, SXdgOp, XOp>(
           [&](auto) { return basis == SingleQubitBasis::ZSXX; })
@@ -223,7 +226,6 @@ void emitGPhaseIfNeeded(OpBuilder& builder, Location loc, const double phase,
 EulerAngles anglesFromUnitary(const Matrix2x2& matrix,
                               const SingleQubitBasis basis) {
   switch (basis) {
-  case SingleQubitBasis::HZ:
   case SingleQubitBasis::ZYZ:
   case SingleQubitBasis::ZSXX:
   case SingleQubitBasis::R:
@@ -439,8 +441,8 @@ planEulerAngles(OpBuilder& builder, Location loc,
   const auto add = [&](const RotationParameter& a, const RotationParameter& b) {
     return addRotationParameters(builder, loc, a, b);
   };
-  const auto rotation = [&](SynthesisStep::Kind kind,
-                            const RotationParameter& angle,
+  using Kind = SynthesisStep::Kind;
+  const auto rotation = [&](Kind kind, const RotationParameter& angle,
                             const RotationParameter& axis = 0.) {
     RotationParameter normalized = angle;
     if (const auto value = mqt::parameterToConstantDouble(angle)) {
@@ -454,9 +456,18 @@ planEulerAngles(OpBuilder& builder, Location loc,
       }
       normalized = wrapped;
     }
-    plan.steps.push_back({.kind = kind, .theta = normalized, .phi = axis});
+    if (kind == Kind::RX && basis.xRotationViaHadamard) {
+      // Bound the P correction before adding it to the outer rotations' phase.
+      if (basis.phaseRotation) {
+        normalized = normalizeRotationParameter(builder, loc, normalized);
+      }
+      plan.steps.push_back({.kind = Kind::H});
+      plan.steps.push_back({.kind = Kind::RZ, .theta = normalized});
+      plan.steps.push_back({.kind = Kind::H});
+    } else {
+      plan.steps.push_back({.kind = kind, .theta = normalized, .phi = axis});
+    }
   };
-  using Kind = SynthesisStep::Kind;
   if (basis.singleQubit == SingleQubitBasis::GPI) {
     constexpr double pi = std::numbers::pi;
     if (isConstantParameter(theta)) {
@@ -541,7 +552,6 @@ planEulerAngles(OpBuilder& builder, Location loc,
   }
   if (isConstantParameter(theta)) {
     switch (basis.singleQubit) {
-    case SingleQubitBasis::HZ:
     case SingleQubitBasis::ZYZ:
     case SingleQubitBasis::ZXZ:
     case SingleQubitBasis::ZSXX:
@@ -566,19 +576,6 @@ planEulerAngles(OpBuilder& builder, Location loc,
     return plan;
   }
   switch (basis.singleQubit) {
-  case SingleQubitBasis::HZ: {
-    // RY(theta) = RZ(pi/2) H RZ(theta) H RZ(-pi/2).
-    constexpr double halfPi = std::numbers::pi / 2.;
-    rotation(Kind::RZ, add(lambda, -halfPi));
-    plan.steps.push_back({.kind = Kind::H});
-    // Bound the phase correction before combining it with the outer angles.
-    rotation(Kind::RZ, basis.phaseRotation
-                           ? normalizeRotationParameter(builder, loc, theta)
-                           : theta);
-    plan.steps.push_back({.kind = Kind::H});
-    rotation(Kind::RZ, add(phi, halfPi));
-    break;
-  }
   case SingleQubitBasis::ZYZ:
   case SingleQubitBasis::ZXZ:
     rotation(Kind::RZ, lambda);
@@ -733,7 +730,6 @@ std::optional<SingleQubitBasis> parseSingleQubitBasis(StringRef basis) {
       .Case("zsxx", SingleQubitBasis::ZSXX)
       .Case("r", SingleQubitBasis::R)
       .Case("gpi", SingleQubitBasis::GPI)
-      .Case("hz", SingleQubitBasis::HZ)
       .Default(std::nullopt);
 }
 
@@ -813,8 +809,12 @@ Value synthesizePauliRotation1Q(OpBuilder& builder, Location loc, Value qubit,
     return result->qubit;
   }
   Value rotationAngle = std::get<Value>(angle);
-  if (basis.singleQubit == SingleQubitBasis::GPI ||
-      basis.singleQubit == SingleQubitBasis::HZ) {
+  if (basis.xRotationViaHadamard && axis != PauliAxis::Z) {
+    const double phi = axis == PauliAxis::Y ? std::numbers::pi / 2. : 0.;
+    return emitParameterizedEulerAngles(builder, loc, qubit,
+                                        {angle, phi, -phi, 0.}, basis);
+  }
+  if (basis.singleQubit == SingleQubitBasis::GPI) {
     constexpr double halfPi = std::numbers::pi / 2.;
     angle = normalizeRotationParameter(builder, loc, angle);
     const std::array<RotationParameter, 4> angles =
@@ -982,9 +982,7 @@ void synthesizeParameterizedUnitary1Q(
     RewriterBase& rewriter, Operation* op,
     const CompilerTarget::SynthesisBasis& basis) {
   assert(canSynthesizeParameterizedUnitary1Q(op));
-  if ((isSingleQubitBasisGate(op, basis.singleQubit) &&
-       !(basis.phaseRotation && isa<RZOp>(op))) ||
-      (basis.phaseRotation && isa<POp>(op))) {
+  if (isSingleQubitBasisGate(op, basis)) {
     return;
   }
   auto unitary = cast<UnitaryOpInterface>(op);
@@ -1000,8 +998,7 @@ void synthesizeParameterizedUnitary1Q(
     emitGPhaseIfNeeded(rewriter, loc,
                        rewriter.createOrFold<arith::MulFOp>(loc, angle, half));
   };
-  if (basis.singleQubit == SingleQubitBasis::HZ ||
-      basis.singleQubit == SingleQubitBasis::U ||
+  if (basis.singleQubit == SingleQubitBasis::U ||
       basis.singleQubit == SingleQubitBasis::ZYZ ||
       basis.singleQubit == SingleQubitBasis::ZXZ ||
       basis.singleQubit == SingleQubitBasis::R ||

@@ -355,14 +355,18 @@ TEST_F(TargetSynthesisTest, HadamardAndVariablePhasePreserveFullUnitary) {
   for (const auto* phaseGate : {"rz", "p"}) {
     SCOPED_TRACE(phaseGate);
     const auto target = valid(
-        Target::create(1, Connectivity::allToAll(),
+        Target::create(2, Connectivity::allToAll(),
                        NativeOperations::fromOperations({
                            valid(OperationCapability::create("h", 1, 0)),
                            valid(OperationCapability::create(phaseGate, 1, 1)),
                            valid(OperationCapability::create("gphase", 0, 1)),
                        })));
+    ASSERT_TRUE(target.synthesisBasis());
+    EXPECT_EQ(target.synthesisBasis()->singleQubit,
+              Target::SingleQubitBasis::ZXZ);
     auto expected = build([theta](QCOProgramBuilder& builder) {
       builder.sink(builder.u(theta, .42, -.31, builder.staticQubit(0)));
+      builder.sink(builder.rx(theta, builder.staticQubit(1)));
       return llvm::SmallVector<Value>{};
     });
     for (const bool runtime : {false, true}) {
@@ -372,15 +376,17 @@ TEST_F(TargetSynthesisTest, HadamardAndVariablePhasePreserveFullUnitary) {
       if (runtime) {
         ASSERT_TRUE(mlir::succeeded(function.insertArgument(
             0, mlir::Float64Type::get(context.get()), {}, function.getLoc())));
-        auto gate = *function.getOps<UOp>().begin();
-        gate.getThetaMutable().assign(function.getArgument(0));
+        auto u = *function.getOps<UOp>().begin();
+        auto rx = *function.getOps<mlir::qco::RXOp>().begin();
+        u.getThetaMutable().assign(function.getArgument(0));
+        rx.getThetaMutable().assign(function.getArgument(0));
       }
       ASSERT_TRUE(mlir::succeeded(runTargetPass(
           *actual, target, mlir::qco::createTargetNativeSynthesis())));
       ASSERT_TRUE(mlir::succeeded(
           runPass(*actual, mlir::qco::createVerifyTargetConformance())));
-      EXPECT_EQ(countOps<HOp>(*actual), 2U);
-      EXPECT_EQ(countOps<RZOp>(*actual) + countOps<POp>(*actual), 3U);
+      EXPECT_EQ(countOps<HOp>(*actual), 4U);
+      EXPECT_EQ(countOps<RZOp>(*actual) + countOps<POp>(*actual), 4U);
       if (runtime) {
         ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(*actual, theta)));
       }

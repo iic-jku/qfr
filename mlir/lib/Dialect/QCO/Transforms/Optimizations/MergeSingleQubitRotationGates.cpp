@@ -576,15 +576,15 @@ struct MergeSingleQubitRotationGatesPattern final
   }
 
   static size_t
-  parameterizedSynthesisGateCount(decomposition::SingleQubitBasis basis) {
-    switch (basis) {
+  parameterizedSynthesisGateCount(const CompilerTarget::SynthesisBasis& basis) {
+    switch (basis.singleQubit) {
     case decomposition::SingleQubitBasis::U:
       return 1;
-    case decomposition::SingleQubitBasis::HZ:
     case decomposition::SingleQubitBasis::ZSXX:
       return 5;
-    case decomposition::SingleQubitBasis::ZYZ:
     case decomposition::SingleQubitBasis::ZXZ:
+      return basis.xRotationViaHadamard ? 5 : 3;
+    case decomposition::SingleQubitBasis::ZYZ:
     case decomposition::SingleQubitBasis::XZX:
     case decomposition::SingleQubitBasis::XYX:
     case decomposition::SingleQubitBasis::GPI:
@@ -595,12 +595,13 @@ struct MergeSingleQubitRotationGatesPattern final
     llvm_unreachable("invalid single-qubit synthesis basis"); // LCOV_EXCL_LINE
   }
 
-  static bool shouldComposeForFusion(ArrayRef<UnitaryOpInterface> chain,
-                                     decomposition::SingleQubitBasis basis) {
+  static bool
+  shouldComposeForFusion(ArrayRef<UnitaryOpInterface> chain,
+                         const CompilerTarget::SynthesisBasis& basis) {
     if (!hasDynamicParameter(chain)) {
       return false;
     }
-    const bool hasNonBasisGate = llvm::any_of(chain, [basis](auto chainOp) {
+    const bool hasNonBasisGate = llvm::any_of(chain, [&basis](auto chainOp) {
       return !decomposition::isSingleQubitBasisGate(chainOp.getOperation(),
                                                     basis);
     });
@@ -899,7 +900,7 @@ struct MergeSingleQubitRotationGatesPattern final
     rewriter.setInsertionPointAfter(chain.back().getOperation());
 
     if (fusionBasis) {
-      if (!shouldComposeForFusion(chain, fusionBasis->singleQubit)) {
+      if (!shouldComposeForFusion(chain, *fusionBasis)) {
         return failure();
       }
       // A multi-gate control body is not itself a native operation.

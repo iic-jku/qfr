@@ -1632,8 +1632,7 @@ Returns:
       .value("XZX", mlir::CompilerTarget::SingleQubitBasis::XZX)
       .value("XYX", mlir::CompilerTarget::SingleQubitBasis::XYX)
       .value("ZYZ", mlir::CompilerTarget::SingleQubitBasis::ZYZ)
-      .value("ZXZ", mlir::CompilerTarget::SingleQubitBasis::ZXZ)
-      .value("HZ", mlir::CompilerTarget::SingleQubitBasis::HZ);
+      .value("ZXZ", mlir::CompilerTarget::SingleQubitBasis::ZXZ);
 
   nb::enum_<mlir::CompilerTarget::AngleSupport>(
       compilerTarget, "AngleSupport",
