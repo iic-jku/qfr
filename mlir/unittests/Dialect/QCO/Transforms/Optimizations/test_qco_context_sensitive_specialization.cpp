@@ -138,6 +138,51 @@ TEST_F(QCOContextSensitiveSpecializationTest, SharesCopiesForMixedContexts) {
   }
 }
 
+TEST_F(QCOContextSensitiveSpecializationTest, PreservesExactAngleArguments) {
+  using namespace mlir;
+  auto parsed = parseModule(R"mlir(
+    !q = !qco.qubit
+    func.func private @gate(%a: f64, %q: !q) -> (f64, !q) {
+      %r = qco.rz(%a) %q : !q
+      return %a, %r : f64, !q
+    }
+    func.func @caller(%q: !q) -> (f64, !q) {
+      %half = arith.constant 1.5707963267948966 : f64
+      %near = arith.constant 1.5707963269 : f64
+      %pi = arith.constant 3.141592653589793 : f64
+      %pos = arith.constant 0.0 : f64
+      %neg = arith.constant -0.0 : f64
+      %a, %q0 = func.call @gate(%half, %q) : (f64, !q) -> (f64, !q)
+      %b, %q1 = func.call @gate(%near, %q0) : (f64, !q) -> (f64, !q)
+      %c, %q2 = func.call @gate(%pi, %q1) : (f64, !q) -> (f64, !q)
+      %d, %q3 = func.call @gate(%half, %q2) : (f64, !q) -> (f64, !q)
+      %e, %q4 = func.call @gate(%pos, %q3) : (f64, !q) -> (f64, !q)
+      %f, %q5 = func.call @gate(%neg, %q4) : (f64, !q) -> (f64, !q)
+      return %b, %q5 : f64, !q
+    }
+  )mlir");
+  ASSERT_TRUE(parsed);
+  ASSERT_TRUE(specialize(*parsed, {.maxSpecializations = 4}));
+  auto caller = parsed->lookupSymbol<func::FuncOp>("caller");
+  auto generic = parsed->lookupSymbol<func::FuncOp>("gate");
+  for (auto [i, call] : llvm::enumerate(caller.getOps<func::CallOp>())) {
+    auto callee = parsed->lookupSymbol<func::FuncOp>(call.getCalleeAttr());
+    ASSERT_TRUE(callee);
+    if (i == 1) {
+      EXPECT_EQ(callee, generic);
+      continue;
+    }
+    auto returned =
+        cast<func::ReturnOp>(callee.front().getTerminator()).getOperand(0);
+    auto angle = returned.getDefiningOp<arith::ConstantOp>();
+    ASSERT_TRUE(angle);
+    EXPECT_EQ(angle.getValue(),
+              call.getOperand(0).getDefiningOp<arith::ConstantOp>().getValue());
+    EXPECT_EQ((*callee.getOps<qco::RZOp>().begin()).getTheta(), returned);
+  }
+  EXPECT_EQ(llvm::range_size(parsed->getOps<func::FuncOp>()), 6U);
+}
+
 TEST_F(QCOContextSensitiveSpecializationTest,
        FollowsCliffordStatesAndKeepsPhase) {
   using namespace mlir;
@@ -273,22 +318,25 @@ TEST_F(QCOContextSensitiveSpecializationTest, PreservesControlBodyEvaluation) {
   EXPECT_FALSE(enabled.getOps<qco::RZOp>().empty());
 }
 
-TEST_F(QCOContextSensitiveSpecializationTest, SpecializesForwardUnitaryCall) {
+TEST_F(QCOContextSensitiveSpecializationTest,
+       SpecializesAnglesAcrossModifiers) {
   using namespace mlir;
   auto parsed = parseAndSpecialize(R"mlir(
     !q = !qco.qubit
-    func.func private @gate(%q : !q) -> !q
+    func.func private @gate(%angle : f64, %q : !q) -> !q
         attributes {mqt.unitary} {
       %z = qco.z %q : !q
       %h = qco.h %z : !q
-      return %h : !q
+      %r = qco.rz(%angle) %h : !q
+      return %r : !q
     }
     func.func @main() attributes {mqt.entry_point} {
       %a = qco.alloc : !q
       %b = qco.alloc : !q
-      %f = qco.call @gate(%a) : (!q) -> !q
+      %angle = arith.constant 0.0 : f64
+      %f = qco.call @gate(%angle, %a) : (f64, !q) -> !q
       %i = qco.inv (%arg = %b) {
-        %r = qco.call @gate(%arg) : (!q) -> !q
+        %r = qco.call @gate(%angle, %arg) : (f64, !q) -> !q
         qco.yield %r : !q
       } : {!q} -> {!q}
       %one = arith.constant 1.0 : f64
@@ -296,14 +344,14 @@ TEST_F(QCOContextSensitiveSpecializationTest, SpecializesForwardUnitaryCall) {
       %target = qco.alloc : !q
       %c, %t = qco.ctrl(%f) targets(%arg = %target) {
         %p = qco.pow(%one) (%v = %arg) {
-          %r = qco.call @gate(%v) : (!q) -> !q
+          %r = qco.call @gate(%angle, %v) : (f64, !q) -> !q
           qco.yield %r : !q
         } : {!q} -> {!q}
         qco.yield %p : !q
       } : ({!q}, {!q})
       %fresh = qco.alloc : !q
       %p = qco.pow(%two) (%v = %fresh) {
-        %r = qco.call @gate(%v) : (!q) -> !q
+        %r = qco.call @gate(%angle, %v) : (f64, !q) -> !q
         qco.yield %r : !q
       } : {!q} -> {!q}
       qco.sink %c : !q
@@ -322,11 +370,18 @@ TEST_F(QCOContextSensitiveSpecializationTest, SpecializesForwardUnitaryCall) {
   EXPECT_TRUE(specialized.getOps<qco::ZOp>().empty());
   auto inverse = *entry.getOps<qco::InvOp>().begin();
   auto inverseCall = *inverse.getRegion().front().getOps<qco::CallOp>().begin();
-  EXPECT_EQ(inverseCall.getCallee(), "gate");
+  auto angleOnly = parsed->lookupSymbol<func::FuncOp>(inverseCall.getCallee());
+  ASSERT_TRUE(angleOnly);
+  EXPECT_NE(angleOnly.getName(), "gate");
+  EXPECT_FALSE(angleOnly.getOps<qco::ZOp>().empty());
+  EXPECT_TRUE((*angleOnly.getOps<qco::RZOp>().begin())
+                  .getTheta()
+                  .getDefiningOp<arith::ConstantOp>());
   entry.walk([&](qco::PowOp power) {
     auto call = *power.getBody()->getOps<qco::CallOp>().begin();
-    EXPECT_EQ(call.getCallee(),
-              power.getExponentValue() == 1. ? specialized.getName() : "gate");
+    EXPECT_EQ(call.getCallee(), power.getExponentValue() == 1.
+                                    ? specialized.getName()
+                                    : angleOnly.getName());
   });
 }
 

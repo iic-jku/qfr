@@ -15,8 +15,10 @@
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Dialect/QTensor/Utils/TensorIterator.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
@@ -42,6 +44,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <numbers>
 #include <optional>
 #include <utility>
 
@@ -130,6 +133,18 @@ getQubitStateTransition(Operation* operation) {
   };
   auto it = GATES.find(operation->getName().getTypeID());
   return it == GATES.end() ? nullptr : &it->second;
+}
+
+static FloatAttr matchAngle(Value operand) {
+  auto constant = operand.getDefiningOp<arith::ConstantOp>();
+  if (!constant) {
+    return {};
+  }
+  auto angle = cast<FloatAttr>(constant.getValue());
+  constexpr auto pi = std::numbers::pi;
+  constexpr std::array angles{0., pi / 2., pi, 1.5 * pi, 2. * pi};
+  return llvm::is_contained(angles, angle.getValueAsDouble()) ? angle
+                                                              : FloatAttr{};
 }
 
 namespace {
@@ -346,24 +361,39 @@ private:
   }
 };
 
-using Context = SmallVector<State>;
+using Angles = SmallVector<std::pair<uint32_t, FloatAttr>>;
+using Context = std::pair<SmallVector<State>, Angles>;
 
 struct Callee {
   explicit Callee(func::FuncOp fn) : function(fn) {}
   func::FuncOp function;
   SmallVector<Argument> arguments;
+  SmallVector<uint32_t> angleArguments;
   DenseMap<Operation*, bool> speculatable;
   DenseMap<Context, func::FuncOp> copies;
 
-  void specializeCall(CallOpInterface call, CallerQubitStates& states,
+  void specializeCall(CallOpInterface call, CallerQubitStates* states,
                       Context& context, uint32_t limit,
                       std::optional<SymbolTable>& symbols) {
     auto operands = call.getArgOperands();
-    context.clear();
-    for (auto& arg : arguments) {
-      context.push_back(arg.match(operands[arg.index], states, speculatable));
+    auto& [inputs, angles] = context;
+    inputs.clear();
+    angles.clear();
+    for (auto index : angleArguments) {
+      if (auto angle = matchAngle(operands[index])) {
+        angles.emplace_back(index, angle);
+      }
     }
-    if (llvm::all_of(context, [](State s) { return s == State::Unknown; })) {
+    if (states == nullptr && angles.empty()) {
+      return;
+    }
+    for (auto& arg : arguments) {
+      inputs.push_back(states != nullptr ? arg.match(operands[arg.index],
+                                                     *states, speculatable)
+                                         : State::Unknown);
+    }
+    if (angles.empty() &&
+        llvm::all_of(inputs, [](State s) { return s == State::Unknown; })) {
       return;
     }
     auto copy = copies.lookup(context);
@@ -411,13 +441,20 @@ static void removeEnabledControls(CtrlOp ctrl, llvm::SmallBitVector enabled,
 }
 
 static void specialize(func::FuncOp callee, func::FuncOp copy,
-                       ArrayRef<Argument> arguments, ArrayRef<State> context) {
+                       ArrayRef<Argument> arguments, const Context& context) {
   IRMapping mapping;
   callee.getBody().cloneInto(&copy.getBody(), mapping);
   IRRewriter rewriter(copy.getContext());
+  const auto& [inputs, angles] = context;
+  rewriter.setInsertionPointToStart(&copy.front());
+  for (auto [index, angle] : angles) {
+    auto arg = copy.getArgument(index);
+    arg.replaceAllUsesWith(
+        arith::ConstantOp::create(rewriter, arg.getLoc(), angle));
+  }
   // Multiple arguments can simplify one control. A disabled control wins.
   llvm::MapVector<Operation*, llvm::SmallBitVector> pending;
-  for (auto [arg, state] : llvm::zip_equal(arguments, context)) {
+  for (auto [arg, state] : llvm::zip_equal(arguments, inputs)) {
     if (state == State::Unknown) {
       continue;
     }
@@ -465,9 +502,11 @@ static Callees findCallees(ModuleOp moduleOp) {
         if (!plan.edits.empty()) {
           callee.arguments.push_back(std::move(plan));
         }
+      } else if (arg.getType().isF64() && !arg.use_empty()) {
+        callee.angleArguments.push_back(arg.getArgNumber());
       }
     }
-    if (!callee.arguments.empty()) {
+    if (!callee.arguments.empty() || !callee.angleArguments.empty()) {
       callees.try_emplace(fn.getSymNameAttr(), std::move(callee));
     }
   }
@@ -475,22 +514,20 @@ static Callees findCallees(ModuleOp moduleOp) {
 }
 
 // Most circuit operations are regionless gates. Visit their block directly.
-static void walkForwardCalls(Region& region,
-                             function_ref<void(CallOpInterface)> visit) {
+static void walkCalls(Region& region, bool forward,
+                      function_ref<void(CallOpInterface, bool)> visit) {
   for (auto& block : region) {
     for (auto& op : block) {
       auto id = op.getName().getTypeID();
       if (id == TypeID::get<func::CallOp>() || id == TypeID::get<CallOp>()) {
-        visit(cast<CallOpInterface>(op));
+        visit(cast<CallOpInterface>(op), forward);
       } else if (op.getNumRegions() != 0 &&
-                 !op.hasTrait<OpTrait::SymbolTable>() &&
-                 id != TypeID::get<InvOp>()) {
-        if (auto power = dyn_cast<PowOp>(op);
-            power && power.getExponentValue() != 1.) {
-          continue;
-        }
+                 !op.hasTrait<OpTrait::SymbolTable>()) {
+        auto power = dyn_cast<PowOp>(op);
+        bool forwardBody = forward && id != TypeID::get<InvOp>() &&
+                           (!power || power.getExponentValue() == 1.);
         for (auto& child : op.getRegions()) {
-          walkForwardCalls(child, visit);
+          walkCalls(child, forwardBody, visit);
         }
       }
     }
@@ -515,14 +552,16 @@ protected:
     if (!callees.empty()) {
       CallerQubitStates states;
       Context context;
-      walkForwardCalls(moduleOp.getBodyRegion(), [&](CallOpInterface call) {
-        auto name =
-            cast<SymbolRefAttr>(call.getCallableForCallee()).getRootReference();
-        if (auto it = callees.find(name); it != callees.end()) {
-          it->second.specializeCall(call, states, context, maxSpecializations,
-                                    symbols);
-        }
-      });
+      walkCalls(moduleOp.getBodyRegion(), true,
+                [&](CallOpInterface call, bool forward) {
+                  auto name = cast<SymbolRefAttr>(call.getCallableForCallee())
+                                  .getRootReference();
+                  if (auto it = callees.find(name); it != callees.end()) {
+                    it->second.specializeCall(call, forward ? &states : nullptr,
+                                              context, maxSpecializations,
+                                              symbols);
+                  }
+                });
     }
     if (!symbols) {
       markAllAnalysesPreserved();

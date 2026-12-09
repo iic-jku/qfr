@@ -791,7 +791,7 @@ def DecomposeMultiControlled
 
 def ContextSensitiveSpecialization
     : Pass<"quantum-context-sensitive-specialization", "mlir::ModuleOp"> {
-  let summary = "Elide gates using qubit states known at call sites";
+  let summary = "Specialize helpers for known qubit states and constant angles";
   let description = [{
     Suppose a helper applies a Z gate to its first argument. If the caller
     passes a freshly allocated qubit, Z leaves its state `|0⟩` unchanged.
@@ -806,13 +806,16 @@ def ContextSensitiveSpecialization
     `|1⟩` can be dropped. A control in `|0⟩` can skip the whole operation
     when it is safe to skip the body's classical computations as well.
 
-    Direct function and unitary calls can share a copy when the same argument
-    states permit the same edits. By default, the first two distinct contexts
-    that can simplify a helper get a copy. Set `max-specializations` to change
-    this limit per helper or to zero to disable specialization.
-    Calls inside a controlled operation or a power of one can use a copy.
-    An inverse runs the gates in reverse order, and other powers need the
-    helper's action beyond a single forward application.
+    A caller can also supply an exact `f64` constant for a used parameter.
+    For 0, π/2, π, 3π/2, and 2π, the copy uses the caller's constant
+    throughout its body. This lets later passes fold rotations even when
+    different callers supply different angles.
+
+    Both direct function calls and unitary calls can share a copy. The first
+    two distinct contexts that simplify a helper get a copy by default. Set
+    `max-specializations` to change this limit or to zero to disable the pass.
+    Calls inside an inverse or a power other than one can specialize angles.
+    Qubit-state specialization requires a forward application of the helper.
   }];
   let options = [Option<"maxSpecializations", "max-specializations", "uint32_t",
                         "2", "Maximum number of private copies per helper">];
