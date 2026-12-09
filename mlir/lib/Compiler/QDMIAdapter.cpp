@@ -70,10 +70,6 @@ using llvm::Expected;
 
 namespace mlir {
 
-// TODO(#2367): Replace CUSTOM1 when QDMI describes the number of controls.
-constexpr StringLiteral ARBITRARY_POSITIVE_CONTROLS_METADATA =
-    "mqt.compiler-target.v1:arbitrary-positive-controls";
-
 [[nodiscard]] static StringRef metadataText(StringRef text) {
   return text.ends_with('\0') ? text.drop_back() : text;
 }
@@ -86,16 +82,6 @@ metadataText(const std::optional<std::vector<std::byte>>& metadata) {
   StringRef text(reinterpret_cast<const char*>(metadata->data()),
                  metadata->size());
   return metadataText(text);
-}
-
-[[nodiscard]] static Expected<bool>
-hasArbitraryPositiveControlsMetadata(const qdmi::Operation& operation) {
-  auto metadata = operation.queryCustomProperty<std::vector<std::byte>>(
-      qdmi::CustomProperty::Custom1);
-  if (!metadata) {
-    return metadata.takeError();
-  }
-  return metadataText(*metadata) == ARBITRARY_POSITIVE_CONTROLS_METADATA;
 }
 
 [[nodiscard]] static Error requireAdapterInput(bool condition,
@@ -290,21 +276,18 @@ snapshotOperationApplicability(const qdmi::Operation& operation,
     return applicability.takeError();
   }
   const bool everywhere = applicability->value_or(false);
-  auto hasArbitraryPositiveControlsResult =
-      hasArbitraryPositiveControlsMetadata(operation);
-  if (!hasArbitraryPositiveControlsResult) {
-    return hasArbitraryPositiveControlsResult.takeError();
+  auto controls = operation.supportsArbitraryControls();
+  if (!controls) {
+    return controls.takeError();
   }
-  const bool hasArbitraryPositiveControls = *hasArbitraryPositiveControlsResult;
+  const bool arbitraryControls = controls->value_or(false);
   if (auto error = requireRepresentableOperation(
-          !hasArbitraryPositiveControls || (*arity > 0 && everywhere),
-          deviceName, operationName,
-          "arbitrary positive controls require a positive base arity and "
-          "homogeneous operation support")) {
+          !arbitraryControls || everywhere, deviceName, operationName,
+          "arbitrary controls require homogeneous operation support")) {
     return error;
   }
   const auto targetArity =
-      hasArbitraryPositiveControls
+      arbitraryControls
           ? CompilerTarget::OperationCapability::Arity::variadic(*arity)
           : CompilerTarget::OperationCapability::Arity::fixed(*arity);
   OperationApplicability result{

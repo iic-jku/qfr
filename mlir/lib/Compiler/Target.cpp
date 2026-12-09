@@ -366,10 +366,6 @@ CompilerTarget::OperationCapability::create(
           validateFidelity(fidelity, "Compiler target operation fidelity")) {
     return std::move(error);
   }
-  if (arity.kind() == Arity::Kind::Variadic && arity.value() == 0) {
-    return invalidTarget(
-        "Compiler target operation variadic minimum must be positive");
-  }
   if (arity.kind() == Arity::Kind::Variadic && !siteTuples.empty()) {
     return invalidTarget(
         "Compiler target variadic operation cannot contain site tuples");

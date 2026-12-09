@@ -240,14 +240,14 @@ A `True` result lets you skip the corresponding site list. For `False` or
 `None`, query the coupling map or the operation's site list when you need the
 supported tuples. Duration and fidelity can still vary by tuple.
 
+Use `Operation.supports_arbitrary_controls()` to check whether a gate accepts
+any number of additional positive controls that fit on the device. DDSIM
+supports this for gates such as X, SWAP, and the zero-qubit global phase. A
+fixed CX alone makes no guarantee about additional controls.
+
 ## Temporary compiler metadata
 
-These versioned properties carry compiler facts until QDMI standardizes them.
-Device execution capabilities are opt-in: a program format alone does not enable
-control flow or classical assignment. DDSIM advertises its supported
+The device property `CUSTOM3` carries the `mqt.payload-capabilities.v1` JSON
+object. Device execution capabilities are opt-in: a program format alone does
+not enable control flow or classical assignment. DDSIM advertises its supported
 capabilities; hardware-only SC models do not accept programs for execution.
-
-| Property            | Meaning                                              |
-| ------------------- | ---------------------------------------------------- |
-| Device `CUSTOM3`    | `mqt.payload-capabilities.v1` JSON                   |
-| Operation `CUSTOM1` | `mqt.compiler-target.v1:arbitrary-positive-controls` |

@@ -193,12 +193,9 @@ TEST(CompilerQDMIAdapterTest, InfersDDSIMTargetFacts) {
             CompilerTarget::Connectivity::Kind::AllToAll);
   EXPECT_EQ(target.nativeOperationsKind(),
             CompilerTarget::NativeOperations::Kind::Explicit);
-  const auto& gphase = findOperation(target, "gphase");
-  EXPECT_EQ(gphase.arity().kind(),
-            CompilerTarget::OperationCapability::Arity::Kind::Fixed);
-  EXPECT_EQ(gphase.arity().value(), 0);
   for (const auto [name, minimum] :
        std::initializer_list<std::pair<llvm::StringRef, size_t>>{
+           {"gphase", 0},
            {"id", 1},
            {"h", 1},
            {"rx", 1},
@@ -1582,6 +1579,30 @@ TEST(CompilerQDMIAdapterTest, NativeAliasDevicesUseTheirOwnSignatures) {
       ASSERT_TRUE(llvm::cantFail(job.wait()));
       EXPECT_EQ(llvm::cantFail(job.getShots()),
                 std::vector<std::string>(8, "11"));
+    }
+  }
+}
+
+TEST(CompilerQDMIAdapterTest, ExecutesControlledGlobalPhaseOnDDSIM) {
+  const auto device = openTwoQubitDdsimDevice();
+  const mlir::OpenQASMProgram source(
+      "OPENQASM 3; include \"stdgates.inc\"; qubit[2] q; h q[0]; h q[1]; "
+      "gphase(pi/2); ctrl(2) @ gphase(pi) q[0], q[1];");
+  for (const auto format : {
+           QDMI_PROGRAM_FORMAT_QASM3,
+           QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING,
+       }) {
+    SCOPED_TRACE(format);
+    auto compiled = mlir::compileProgram(source, device, format);
+    MQT_ASSERT_SUCCESS(compiled);
+    auto job = llvm::cantFail(
+        device.submitJob(compiled->payload(), format, {.shots = 0}));
+    ASSERT_TRUE(llvm::cantFail(job.wait()));
+    const auto state = llvm::cantFail(job.getDenseStateVector());
+    ASSERT_EQ(state.size(), 4U);
+    for (size_t i = 0; i < state.size(); ++i) {
+      const std::complex<double> expected{0., i == 3 ? -0.5 : 0.5};
+      EXPECT_NEAR(std::abs(state[i] - expected), 0., 1e-12) << i;
     }
   }
 }
