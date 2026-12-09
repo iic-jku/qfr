@@ -1638,18 +1638,27 @@ static bool isWithinTargetNativeUnitary(UnitaryOpInterface op,
 
 namespace {
 
+struct ControlSelection {
+  uint64_t minQubits;
+  uint64_t minControls;
+
+  [[nodiscard]] bool includes(CtrlOp op) const {
+    return op.getNumQubits() >= minQubits && op.getNumControls() >= minControls;
+  }
+};
+
 template <typename ModifierOp>
 struct UnrollControlledModifier final : OpRewritePattern<ModifierOp> {
-  UnrollControlledModifier(MLIRContext* context, uint64_t minQubits,
+  UnrollControlledModifier(MLIRContext* context, ControlSelection selection,
                            const CompilerTarget* target,
                            StaticSites* staticSites)
-      : OpRewritePattern<ModifierOp>(context), minQubits_(minQubits),
+      : OpRewritePattern<ModifierOp>(context), selection_(selection),
         target_(target), staticSites_(staticSites) {}
 
   LogicalResult matchAndRewrite(ModifierOp op,
                                 PatternRewriter& rewriter) const override {
     auto control = op->template getParentOfType<CtrlOp>();
-    if (!control || control.getNumQubits() < minQubits_ ||
+    if (!control || !selection_.includes(control) ||
         isWithinTargetNativeUnitary(op, target_, staticSites_)) {
       return failure();
     }
@@ -1657,22 +1666,22 @@ struct UnrollControlledModifier final : OpRewritePattern<ModifierOp> {
   }
 
 private:
-  uint64_t minQubits_;
+  ControlSelection selection_;
   const CompilerTarget* target_;
   StaticSites* staticSites_;
 };
 
 struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
   explicit DecomposeControlledGatePattern(MLIRContext* context,
-                                          uint64_t minQubits,
+                                          ControlSelection selection,
                                           const CompilerTarget* target,
                                           StaticSites* staticSites)
-      : OpRewritePattern<CtrlOp>(context), minQubits_(minQubits),
+      : OpRewritePattern<CtrlOp>(context), selection_(selection),
         target_(target), staticSites_(staticSites) {}
 
   LogicalResult matchAndRewrite(CtrlOp op,
                                 PatternRewriter& rewriter) const override {
-    if (op.getNumQubits() < minQubits_) {
+    if (!selection_.includes(op)) {
       return failure();
     }
     if (isWithinTargetNativeUnitary(op, target_, staticSites_)) {
@@ -1798,23 +1807,20 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
   }
 
 private:
-  uint64_t minQubits_;
+  ControlSelection selection_;
   const CompilerTarget* target_;
   StaticSites* staticSites_;
 };
 
 struct DecomposeRCCXPattern final : OpRewritePattern<RCCXOp> {
-  explicit DecomposeRCCXPattern(MLIRContext* context, uint64_t minQubits,
+  explicit DecomposeRCCXPattern(MLIRContext* context,
                                 const CompilerTarget* target,
                                 StaticSites* staticSites)
-      : OpRewritePattern<RCCXOp>(context), minQubits_(minQubits),
-        target_(target), staticSites_(staticSites) {}
+      : OpRewritePattern<RCCXOp>(context), target_(target),
+        staticSites_(staticSites) {}
 
   LogicalResult matchAndRewrite(RCCXOp op,
                                 PatternRewriter& rewriter) const override {
-    if (RCCXOp::getNumQubits() < minQubits_) {
-      return failure();
-    }
     if (isWithinTargetNativeUnitary(op, target_, staticSites_)) {
       return failure();
     }
@@ -1826,7 +1832,6 @@ struct DecomposeRCCXPattern final : OpRewritePattern<RCCXOp> {
   }
 
 private:
-  uint64_t minQubits_;
   const CompilerTarget* target_;
   StaticSites* staticSites_;
 };
@@ -1849,6 +1854,10 @@ protected:
       return;
     }
 
+    const ControlSelection selection{
+        .minQubits = minQubits,
+        .minControls = minControls,
+    };
     const auto* target = target_ ? &*target_ : nullptr;
     if (useTarget) {
       const auto& environment = getAnalysis<TargetEnvironmentAnalysis>();
@@ -1889,7 +1898,7 @@ protected:
       getOperation().walk([&](CtrlOp op) {
         // Ancillas cannot improve three-qubit gates or fit beside a full
         // target.
-        if (op.getNumQubits() < std::max<uint64_t>(minQubits, 4) ||
+        if (op.getNumQubits() < 4 || !selection.includes(op) ||
             (target != nullptr && target->hasDeviceConstraints() &&
              op.getNumQubits() >= target->numSites())) {
           return;
@@ -1920,11 +1929,14 @@ protected:
     }
     StaticSites staticSites;
     RewritePatternSet patterns(&getContext());
+    auto* sites = traceStaticSites ? &staticSites : nullptr;
     patterns
-        .add<DecomposeControlledGatePattern, DecomposeRCCXPattern,
-             UnrollControlledModifier<InvOp>, UnrollControlledModifier<PowOp>>(
-            &getContext(), minQubits, nativeTarget,
-            traceStaticSites ? &staticSites : nullptr);
+        .add<DecomposeControlledGatePattern, UnrollControlledModifier<InvOp>,
+             UnrollControlledModifier<PowOp>>(&getContext(), selection,
+                                              nativeTarget, sites);
+    if (minQubits <= RCCXOp::getNumQubits() && minControls <= 2) {
+      patterns.add<DecomposeRCCXPattern>(&getContext(), nativeTarget, sites);
+    }
     CtrlOp::getLoweringPatterns(patterns, &getContext());
     InvOp::getLoweringPatterns(patterns, &getContext());
     PowOp::getLoweringPatterns(patterns, &getContext());

@@ -19,12 +19,10 @@
 #include <algorithm>
 #include <bitset>
 #include <cassert>
-#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <string_view>
 #include <system_error>
@@ -35,19 +33,6 @@ namespace {
 
 static_assert(ModularMultiplierOptions::MAX_BITS <
               static_cast<size_t>(std::numeric_limits<uint64_t>::digits));
-
-[[nodiscard]] std::optional<uint64_t>
-binaryValue(const std::string_view bitstring) {
-  uint64_t value = 0;
-  const auto* const begin = std::to_address(bitstring.begin());
-  const auto* const end = std::to_address(bitstring.end());
-  const auto [parsedEnd, error] =
-      std::from_chars(begin, end, value, /*base=*/2);
-  if (error != std::errc{} || parsedEnd != end) {
-    return std::nullopt;
-  }
-  return value;
-}
 
 [[nodiscard]] uint64_t multiplyModulo(const uint64_t multiplier,
                                       uint64_t multiplicand,
@@ -87,8 +72,8 @@ ModularMultiplier::create(ModularMultiplierOptions options) {
         std::errc::invalid_argument,
         "modular multiplier inputs must have equal widths");
   }
-  const auto multiplier = binaryValue(options.multiplier);
-  const auto modulus = binaryValue(options.modulus);
+  const auto multiplier = detail::parseBinaryValue(options.multiplier);
+  const auto modulus = detail::parseBinaryValue(options.modulus);
   if (!multiplier || !modulus) {
     return llvm::createStringError(
         std::errc::invalid_argument,
@@ -122,7 +107,8 @@ ModularMultiplier::create(ModularMultiplierOptions options) {
             ? uint64_t{0}
             : multiplyModulo(
                   *multiplier,
-                  binaryValue(benchmark.options_.multiplicand).value(),
+                  detail::parseBinaryValue(benchmark.options_.multiplicand)
+                      .value(),
                   *modulus);
     benchmark.expectedResult_ =
         benchmark.options_.control + benchmark.options_.multiplicand +
@@ -163,9 +149,10 @@ double ModularMultiplier::probability(const std::string_view outcome) const {
   const auto expected =
       control == '0'
           ? uint64_t{0}
-          : multiplyModulo(multiplierValue_, binaryValue(multiplicand).value(),
+          : multiplyModulo(multiplierValue_,
+                           detail::parseBinaryValue(multiplicand).value(),
                            modulusValue_);
-  if (binaryValue(accumulator).value() != expected) {
+  if (detail::parseBinaryValue(accumulator).value() != expected) {
     return 0.;
   }
   return std::ldexp(
