@@ -477,4 +477,4 @@ class DDSIMBackend(QDMIBackend):
     @staticmethod
     @override
     def _job_parameters(options: Mapping[str, Any]) -> QDMIJobParameters:
-        return ddsim.job_parameters(max_workers=options["max_workers"])
+        return ddsim.job_parameters(**options)

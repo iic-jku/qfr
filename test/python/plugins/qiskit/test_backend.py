@@ -847,10 +847,16 @@ def test_serial_seed_reproducibility_and_statistics() -> None:
     assert abs(first.get_counts()["1"] - 2048) < 6 * np.sqrt(4096 / 4)
 
 
-def test_invalid_worker_limit() -> None:
-    """Reject negative worker limits before submission."""
+def test_ddsim_validates_declared_options_before_submission() -> None:
+    """Pass all declared DDSIM options to the encoder before creating a job."""
+    backend = DDSIMBackend(num_qubits=1)
+    circuit = QuantumCircuit(1)
     with pytest.raises(ValueError, match="max_workers"):
-        DDSIMBackend(num_qubits=1).run(QuantumCircuit(1), max_workers=-1)
+        backend.run(circuit, max_workers=-1)
+    backend.options.update_options(unmapped=True)
+    with pytest.raises(TypeError, match="unexpected keyword argument 'unmapped'"):
+        backend.run(circuit)
+    assert backend.last_job is None
 
 
 @pytest.mark.parametrize("num_qubits", [0, 65536])
