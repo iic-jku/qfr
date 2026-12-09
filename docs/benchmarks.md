@@ -824,18 +824,24 @@ interpretation, execution, and the callback-based factoring workflow.
 ### Simon's algorithm
 
 Set `hidden_bitstring` to a nonzero binary string $s$ of length $n$ (1–1075).
-The `simon` benchmark uses two $n$-qubit registers. Its oracle maps $x$ and
-$x\oplus s$ to the same value. Measuring the input register gives each string
-$y$ with $y\cdot s=0\bmod 2$ probability $2^{1-n}$. All other outcomes have
-probability zero. The width limits for Simon's algorithm and Bell pairs keep
-nonzero probabilities representable in double precision.
+The `simon` benchmark interleaves each input qubit with its corresponding output
+qubit. Its oracle maps $x$ and $x\oplus s$ to the same value. Measuring the
+input register gives each string $y$ with $y\cdot s=0\bmod 2$ probability
+$2^{1-n}$. All other outcomes have probability zero. The width limits for
+Simon's algorithm and Bell pairs keep nonzero probabilities representable in
+double precision.
+
+MQT Bench puts input qubit zero at the left of `hidden_string`. MQT Core puts it
+at the right of `hidden_bitstring`. Reverse the string when porting an instance
+from MQT Bench to preserve the same measurement distribution.
 
 ```{code-cell} ipython3
 from mqt.core.bench import simon
 
-period = simon.Simon(simon.Options(hidden_bitstring="110"))
-assert period.probability("001") == 0.25
-assert period.probability("100") == 0.0
+hidden_string = "110"  # MQT Bench
+period = simon.Simon(simon.Options(hidden_bitstring=hidden_string[::-1]))
+assert period.probability("100") == 0.25
+assert period.probability("001") == 0.0
 ```
 
 ### Superdense coding

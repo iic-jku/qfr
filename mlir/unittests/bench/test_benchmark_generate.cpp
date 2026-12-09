@@ -20,6 +20,8 @@
 #include "bench/Simon.hpp"
 #include "bench/SuperdenseCoding.hpp"
 #include "bench/WState.hpp"
+#include "dd/Edge.hpp"
+#include "dd/Package.hpp"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
@@ -39,9 +41,11 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <string>
 #include <utility>
 #include <variant>
@@ -151,10 +155,40 @@ TEST(GenerateProgramTest, DecodesConstantAndBalancedDeutschJozsaOracles) {
   expectPortableExecution(llvm::cantFail(DJ::create({.mask = "011"})), 1);
 }
 
+TEST(GenerateProgramTest, DeutschJozsaOffsetChangesTheOraclePhase) {
+  // For a zero mask the state is (-1)^offset |0>|->. Counts lose the sign.
+  for (const bool offset : {false, true}) {
+    SCOPED_TRACE(offset);
+    auto program = test::generateQCO(
+        llvm::cantFail(DJ::create({.mask = "0", .offset = offset})));
+    ASSERT_TRUE(succeeded(program));
+    auto package = llvm::cantFail(dd::Package::create(0));
+    auto state = qco::simulateStatevector(
+        mlir::mqt::getEntryPoint(program->module()), *package);
+    ASSERT_TRUE(succeeded(state));
+    const auto amplitude = llvm::cantFail(state->getValueByPath(2, "00"));
+    EXPECT_NEAR(amplitude.real(), (offset ? -1. : 1.) / std::numbers::sqrt2,
+                1e-10);
+  }
+}
+
 TEST(GenerateProgramTest,
      SamplesSimonsOrthogonalSubspaceThroughJeffAndAdaptiveQIR) {
   expectPortableExecution(
       llvm::cantFail(Simon::create({.hiddenBitstring = "110"})), 2048);
+}
+
+TEST(GenerateProgramTest, KeepsSimonsDecisionDiagramCompact) {
+  const std::string hidden(10, '1');
+  auto program = test::generateQCO(
+      llvm::cantFail(Simon::create({.hiddenBitstring = hidden})));
+  ASSERT_TRUE(succeeded(program));
+  auto package = llvm::cantFail(dd::Package::create(0));
+  auto state = qco::simulateStatevector(
+      mlir::mqt::getEntryPoint(program->module()), *package);
+  ASSERT_TRUE(succeeded(state));
+  // Even a dense period needs only a few nodes per interleaved pair.
+  EXPECT_LE(state->size(), 8 * hidden.size());
 }
 
 TEST(GenerateProgramTest, RecoversTwoBitAndMultipartiteSuperdenseMessages) {

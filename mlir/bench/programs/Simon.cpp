@@ -15,6 +15,7 @@
 #include "Bitstring.h"
 #include "Programs.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
@@ -29,29 +30,40 @@ SmallVector<Value> simon(qc::QCProgramBuilder& builder,
                          const Simon& benchmark) {
   const auto& hidden = benchmark.options().hiddenBitstring;
   const auto width = static_cast<int64_t>(hidden.size());
-  auto query = builder.allocQubitRegisterStorage(width, "query");
-  auto output = builder.allocQubitRegisterStorage(width, "output");
+  // Keep entangled input and output wires adjacent in the decision diagram.
+  auto qubits = builder.allocQubitRegisterStorage(2 * width, "q");
   auto result =
       builder.allocClassicalBitRegister(width, benchmark.output().name);
   const detail::Bitstring bits(builder, hidden);
+  auto one = builder.indexConstant(1);
+  auto two = builder.indexConstant(2);
 
-  builder.scfFor(0, width, 1, [&](Value index) {
-    auto input = builder.loadQubit(query, index);
+  builder.scfFor(0, 2 * width, 2, [&](Value index) {
+    auto input = builder.loadQubit(qubits, index);
+    auto output = arith::AddIOp::create(builder, index, one);
     builder.h(input);
-    builder.cx(input, builder.loadQubit(output, index));
+    builder.cx(input, builder.loadQubit(qubits, output));
   });
   // For a set bit j of s, f(x) = x XOR (x_j * s) identifies x and x XOR s.
   const auto pivot = static_cast<int64_t>(hidden.size() - 1 - hidden.find('1'));
-  auto control = builder.loadQubit(query, builder.indexConstant(pivot));
+  auto control = builder.loadQubit(qubits, builder.indexConstant(2 * pivot));
   builder.scfFor(0, width, 1, [&](Value index) {
     builder.scfIf(bits[index], [&] {
-      builder.cx(control, builder.loadQubit(output, index));
+      auto input = arith::MulIOp::create(builder, index, two);
+      auto output = arith::AddIOp::create(builder, input, one);
+      builder.cx(control, builder.loadQubit(qubits, output));
     });
   });
-  builder.scfFor(0, width, 1, [&](Value index) {
-    builder.h(builder.loadQubit(query, index));
+  // Apply the final Hadamards from the DD root down for dense periods.
+  auto lastInput = builder.indexConstant(2 * (width - 1));
+  builder.scfFor(0, 2 * width, 2, [&](Value offset) {
+    auto input = arith::SubIOp::create(builder, lastInput, offset);
+    builder.h(builder.loadQubit(qubits, input));
   });
-  builder.measureQubitRegister(query, result, width);
+  builder.scfFor(0, width, 1, [&](Value index) {
+    auto input = arith::MulIOp::create(builder, index, two);
+    builder.measure(builder.loadQubit(qubits, input), result, index);
+  });
   return {result};
 }
 
