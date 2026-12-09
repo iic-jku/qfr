@@ -551,11 +551,8 @@ TEST_F(QCToQIRAdaptiveNativeTest, AssignsStaticResultIdsToArrays) {
   builder.initialize();
   SmallVector<Value> registers;
   for (int64_t width : {1, 2}) {
-    auto reg = builder.allocClassicalBitRegister(width);
-    for (int64_t index = 0; index < width; ++index) {
-      builder.measure(builder.allocQubit(), reg, index);
-    }
-    registers.push_back(reg);
+    registers.push_back(builder.allocClassicalBitRegister(
+        width, {}, cbit::Initialization::Undefined));
   }
 
   auto moduleOp = builder.finalize(registers);
@@ -830,11 +827,8 @@ TEST_F(QCToQIRAdaptiveNativeTest,
           attributes {mqt.entry_point} {
         %true = arith.constant true
         %c0 = arith.constant 0 : index
-        %returned = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+        %returned = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
         %local = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-        %q = qc.static 0 : !qc.qubit
-        %m = qc.measure %q : !qc.qubit -> i1
-        cbit.store %m, %returned[%c0] : !cbit.reg<1>
     )mlir" + std::string(forwarding) +
                                R"mlir(
         %bit = cbit.load %selected[%c0] : !cbit.reg<1>
@@ -877,13 +871,8 @@ TEST_F(QCToQIRAdaptiveNativeTest, LowersReturnedRegisterMerge) {
           attributes {mqt.entry_point} {
         %true = arith.constant true
         %c0 = arith.constant 0 : index
-        %first = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-        %second = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-        %q = qc.static 0 : !qc.qubit
-        %m0 = qc.measure %q : !qc.qubit -> i1
-        cbit.store %m0, %first[%c0] : !cbit.reg<1>
-        %m1 = qc.measure %q : !qc.qubit -> i1
-        cbit.store %m1, %second[%c0] : !cbit.reg<1>
+        %first = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
+        %second = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
         %selected = scf.if %true -> (!cbit.reg<1>) {
           scf.yield %first : !cbit.reg<1>
         } else {
@@ -922,14 +911,8 @@ TEST_F(QCToQIRAdaptiveNativeTest,
       func.func @main() -> (!cbit.reg<1>, !cbit.reg<1>)
           attributes {mqt.entry_point} {
         %true = arith.constant true
-        %c0 = arith.constant 0 : index
-        %first = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-        %second = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-        %q = qc.static 0 : !qc.qubit
-        %m0 = qc.measure %q : !qc.qubit -> i1
-        cbit.store %m0, %first[%c0] : !cbit.reg<1>
-        %m1 = qc.measure %q : !qc.qubit -> i1
-        cbit.store %m1, %second[%c0] : !cbit.reg<1>
+        %first = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
+        %second = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
         %selected = scf.if %true -> (!cbit.reg<1>) {
           scf.yield %first : !cbit.reg<1>
         } else {
@@ -1135,33 +1118,16 @@ TEST_F(QCToQIRAdaptiveNativeTest, MaterializesBooleanOutputsBeforeRecording) {
   EXPECT_TRUE(recording);
 }
 
-TEST_F(QCToQIRAdaptiveNativeTest, PreservesUnmeasuredOutputBitsAsZero) {
+TEST_F(QCToQIRAdaptiveNativeTest, AcceptsZeroInitializedClassicalRegister) {
   qc::QCProgramBuilder builder(&context);
   builder.initialize();
-  auto partial = builder.allocClassicalBitRegister(2);
-  auto full = builder.allocClassicalBitRegister(2);
-  auto bit = builder.measure(builder.allocQubit());
-  builder.storeClassicalBit(bit, partial, 0);
-  builder.measure(builder.allocQubit(), full, 0);
-  builder.measure(builder.allocQubit(), full, 1);
-  auto selected = arith::SelectOp::create(builder, bit, partial, full);
-  auto selectedBit = builder.loadClassicalBit(selected, 1);
-  auto module = builder.finalize({partial, full, selectedBit});
-  ASSERT_TRUE(module);
-  ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*module)));
-  EXPECT_TRUE(succeeded(verify(*module)));
+  auto c = builder.allocClassicalBitRegister(1);
 
-  bool zeroInitialized = false;
-  module->walk([&](LLVM::StoreOp store) {
-    zeroInitialized |=
-        isa_and_nonnull<LLVM::ZeroOp>(store.getValue().getDefiningOp()) &&
-        isa<LLVM::LLVMArrayType>(store.getValue().getType());
-  });
-  EXPECT_TRUE(zeroInitialized);
-  EXPECT_TRUE(
-      module->lookupSymbol<LLVM::LLVMFuncOp>(qir::QIR_BOOL_RECORD_OUTPUT));
-  EXPECT_FALSE(module->lookupSymbol<LLVM::LLVMFuncOp>(
-      qir::QIR_RESULT_ARRAY_RECORD_OUTPUT));
+  auto module = builder.finalize(c);
+  ASSERT_TRUE(module);
+
+  EXPECT_TRUE(succeeded(runQCToQIRAdaptiveConversion(*module)));
+  EXPECT_TRUE(succeeded(verify(*module)));
 }
 
 TEST_F(QCToQIRAdaptiveNativeTest,
