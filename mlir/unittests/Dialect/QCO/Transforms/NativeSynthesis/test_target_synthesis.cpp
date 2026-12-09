@@ -4474,38 +4474,31 @@ TEST_F(TargetSynthesisTest, NativePowShellHidesItsImplementationBody) {
   EXPECT_EQ(printModule(*module), before);
 }
 
-TEST_F(TargetSynthesisTest, RejectsUnsupportedMultiTargetControlShell) {
-  auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func @main() {
-        %q0 = qco.static 0 : !qco.qubit
-        %q1 = qco.static 1 : !qco.qubit
-        %r0, %r1 = "qco.ctrl"(%q0, %q1) <{
-          operandSegmentSizes = array<i32: 0, 2>,
-          resultSegmentSizes = array<i32: 0, 2>
-        }> ({
-        ^bb0(%a: !qco.qubit, %b: !qco.qubit):
-          %c, %t = qco.ctrl(%b) targets(%x = %a) {
-            %flipped = qco.x %x : !qco.qubit
-            qco.yield %flipped : !qco.qubit
-          } : ({!qco.qubit}, {!qco.qubit})
-          qco.yield %t, %c : !qco.qubit, !qco.qubit
-        }) : (!qco.qubit, !qco.qubit) -> (!qco.qubit, !qco.qubit)
-        qco.sink %r0 : !qco.qubit
-        qco.sink %r1 : !qco.qubit
-        return
+TEST_F(TargetSynthesisTest, SynthesizesTwoTargetBodyWithoutControls) {
+  const auto circuit = [&](bool wrapped) {
+    return build([&](QCOProgramBuilder& builder) {
+      auto a = builder.staticQubit(0);
+      auto b = builder.staticQubit(1);
+      const auto body = [&](ValueRange inputs) {
+        auto [control, target] = builder.cx(inputs[1], inputs[0]);
+        return llvm::SmallVector<Value>{builder.h(target), control};
+      };
+      if (wrapped) {
+        builder.ctrl(ValueRange{}, ValueRange{a, b}, body);
+      } else {
+        body(ValueRange{a, b});
       }
-    }
-  )mlir",
-                                                    context.get());
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
-  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
-  const auto target = makeUCxTarget();
-  const auto diagnostics = expectTargetFailure(
-      *moduleOp, target, mlir::qco::createTargetNativeSynthesis());
-  EXPECT_NE(diagnostics.find("unitary matrix is not available"),
-            std::string::npos);
+      return llvm::SmallVector<Value>{};
+    });
+  };
+  auto expected = circuit(false);
+  auto actual = circuit(true);
+  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*actual)));
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *actual, makeUCxTarget(), mlir::qco::createTargetNativeSynthesis())));
+  EXPECT_TRUE(mlir::succeeded(
+      runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+  expectEquivalent(expected, actual);
 }
 
 TEST_F(TargetSynthesisTest, MissingBasisIsDiagnosedOnlyWhenLoweringIsNeeded) {
