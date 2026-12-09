@@ -32,10 +32,10 @@ struct Interaction {
 ///
 /// Include only edges whose weight exceeds @p cutoff. Complete the
 /// permutation with the unused sites.
-/// Stop after @p maxCandidates attempted program-wire assignments.
+/// Deduct attempted program-wire assignments from @p budget.
 [[nodiscard]] std::optional<SmallVector<size_t>>
 findTopologyLayout(ArrayRef<SmallVector<Interaction>> interactions,
-                   const CompilerTarget& target, size_t maxCandidates,
+                   const CompilerTarget& target, size_t& budget,
                    size_t cutoff = 0);
 
 } // namespace qco

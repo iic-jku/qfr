@@ -57,7 +57,8 @@ TEST(TopologyEmbedding, MatchBruteForceOnEveryFiveWireGraph) {
     while (!embeds(permutation) &&
            std::ranges::next_permutation(permutation).found) {
     }
-    auto result = findTopologyLayout(graph, target, 100000);
+    size_t budget = 100'000;
+    auto result = findTopologyLayout(graph, target, budget);
     ASSERT_EQ(result.has_value(), embeds(permutation));
     if (result) {
       ASSERT_TRUE(std::ranges::is_permutation(*result, sites));
@@ -66,19 +67,20 @@ TEST(TopologyEmbedding, MatchBruteForceOnEveryFiveWireGraph) {
   }
 }
 
-TEST(TopologyEmbedding, FitFrequentEdgesOfAStarOnALine) {
+TEST(TopologyEmbedding, ReuseRemainingBudgetForFrequentEdges) {
   const auto target = llvm::cantFail(CompilerTarget::create(
       4, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}}),
       CompilerTarget::NativeOperations::unrestricted()));
-  SmallVector<SmallVector<Interaction>, 0> graph(4);
-  for (size_t leaf = 1; leaf < graph.size(); ++leaf) {
-    const size_t weight = leaf == 3 ? 1 : 2;
-    graph[0].emplace_back(leaf, weight);
-    graph[leaf].emplace_back(0, weight);
-  }
-
-  EXPECT_FALSE(findTopologyLayout(graph, target, 100));
-  auto layout = findTopologyLayout(graph, target, 100, /*cutoff=*/1);
+  // The triangle passes the degree check but cannot fit on a line.
+  SmallVector<SmallVector<Interaction>, 0> graph{
+      {{.neighbor = 1, .weight = 2}, {.neighbor = 2, .weight = 2}},
+      {{.neighbor = 0, .weight = 2}, {.neighbor = 2, .weight = 1}},
+      {{.neighbor = 0, .weight = 2}, {.neighbor = 1, .weight = 1}},
+  };
+  size_t budget = 100;
+  EXPECT_FALSE(findTopologyLayout(graph, target, budget));
+  EXPECT_LT(budget, 100U);
+  auto layout = findTopologyLayout(graph, target, budget, /*cutoff=*/1);
   ASSERT_TRUE(layout);
   EXPECT_TRUE(std::ranges::is_permutation(
       *layout, llvm::to_vector(llvm::seq(target.numSites()))));
@@ -99,9 +101,12 @@ TEST(TopologyEmbedding, ChargeIdleWiresOnceAndCompleteUnusedSites) {
     graph[leaf].emplace_back(0, 1);
     graph[0].emplace_back(leaf, 1);
   }
-  EXPECT_FALSE(findTopologyLayout(graph, target, graph.size() - 1));
-  auto layout = findTopologyLayout(graph, target, 100);
+  size_t budget = graph.size() - 1;
+  EXPECT_FALSE(findTopologyLayout(graph, target, budget));
+  budget = 100;
+  auto layout = findTopologyLayout(graph, target, budget);
   ASSERT_TRUE(layout);
+  EXPECT_LE(budget, 100U - graph.size());
   ASSERT_TRUE(std::ranges::is_permutation(
       *layout, llvm::to_vector(llvm::seq(target.numSites()))));
   for (const auto& leaf : graph[0]) {

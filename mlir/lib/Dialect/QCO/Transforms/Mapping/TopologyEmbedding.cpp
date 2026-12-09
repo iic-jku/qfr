@@ -69,7 +69,8 @@ planSearch(ArrayRef<SmallVector<Interaction>> graph, ArrayRef<size_t> degree,
 
 std::optional<SmallVector<size_t>>
 findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
-                   const CompilerTarget& target, size_t budget, size_t cutoff) {
+                   const CompilerTarget& target, size_t& budget,
+                   size_t cutoff) {
   if (graph.size() > target.numSites() || graph.size() > budget) {
     return std::nullopt;
   }
@@ -88,11 +89,12 @@ findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
   auto sites = llvm::to_vector(llvm::seq(target.numSites()));
   if (target.connectivityKind() ==
       CompilerTarget::Connectivity::Kind::AllToAll) {
+    budget -= graph.size();
     return sites;
   }
 
   const auto steps = planSearch(graph, degree, cutoff);
-  budget -= graph.size() - steps.size(); // Each idle wire takes one free site.
+  const size_t idle = graph.size() - steps.size();
   SmallVector<size_t> layout(sites.size(), sites.size());
   llvm::BitVector used(sites.size());
   // Each frame borrows the untried suffix of a sorted neighbor list.
@@ -108,7 +110,7 @@ findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
       used.reset(layout[steps[--depth].wire]);
       continue;
     }
-    if (budget == 0) {
+    if (budget == idle) {
       return std::nullopt;
     }
     --budget;
@@ -136,6 +138,7 @@ findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
       }
     }
   }
+  budget -= idle; // Each idle program wire takes one free site.
   auto freeSite = used.find_first_unset();
   for (auto& site : layout) {
     if (site == sites.size()) {

@@ -1395,31 +1395,20 @@ private:
   [[nodiscard]] static std::optional<Trial>
   embedInteractions(ArrayRef<SmallVector<Interaction>> graph,
                     const CompilerTarget& target, size_t cutoff) {
-    const auto embed = [&](size_t threshold,
-                           size_t budget) -> std::optional<Trial> {
-      auto vertices = findTopologyLayout(graph, target, budget, threshold);
-      if (!vertices) {
-        return std::nullopt;
-      }
-      SmallVector<QubitIndex> mapping(vertices->begin(), vertices->end());
-      return Trial{Layout<QubitIndex>::fromMapping(mapping), threshold == 0};
-    };
-
-    // Both searches share at most 100,000 attempted assignments.
-    size_t budget = 100'000;
-    if (llvm::all_of(graph, [&](const auto& edges) {
-          return edges.size() <= target.maxDegree();
-        })) {
-      const auto fullBudget = cutoff == 0 ? budget : budget / 2;
-      if (auto full = embed(0, fullBudget)) {
-        return full;
-      }
-      budget -= fullBudget;
+    constexpr size_t budget = 100'000;
+    const size_t reserved = cutoff == 0 ? 0 : budget / 2;
+    size_t remaining = budget - reserved;
+    auto vertices = findTopologyLayout(graph, target, remaining);
+    const bool adjacent = vertices.has_value();
+    if (!vertices && cutoff != 0) {
+      remaining += reserved;
+      vertices = findTopologyLayout(graph, target, remaining, cutoff);
     }
-    if (cutoff == 0) {
+    if (!vertices) {
       return std::nullopt;
     }
-    return embed(cutoff, budget);
+    SmallVector<QubitIndex> mapping(vertices->begin(), vertices->end());
+    return Trial{Layout<QubitIndex>::fromMapping(mapping), adjacent};
   }
 
   /// Generate at most two structured starts for the routing trials.
@@ -1507,7 +1496,7 @@ private:
         SmallVector<size_t> remaining(nhardware, 0);
         SmallVector<bool> usedHardware(nhardware, false);
         for (size_t hw = 0; hw < nhardware; ++hw) {
-          env.target.forEachNeighbour(hw, [&](size_t) { ++remaining[hw]; });
+          remaining[hw] = env.target.explicitNeighbours(hw).size();
         }
         auto current = static_cast<size_t>(
             std::distance(remaining.begin(), llvm::min_element(remaining)));
@@ -1517,10 +1506,9 @@ private:
         while (current != nhardware && placed < nprogram) {
           mapping[order[placed++]] = static_cast<QubitIndex>(current);
           usedHardware[current] = true;
-          env.target.forEachNeighbour(
-              current, [&](size_t neighbour) { --remaining[neighbour]; });
           size_t next = nhardware;
-          env.target.forEachNeighbour(current, [&](size_t neighbour) {
+          for (const auto neighbour : env.target.explicitNeighbours(current)) {
+            --remaining[neighbour];
             if (!usedHardware[neighbour] &&
                 (remaining[neighbour] != 0 || placed + 1 == nprogram) &&
                 (next == nhardware ||
@@ -1528,7 +1516,7 @@ private:
                      std::tie(remaining[next], next))) {
               next = neighbour;
             }
-          });
+          }
           current = next;
         }
         if (placed == nprogram) {
@@ -1557,13 +1545,15 @@ private:
     }
 
     const DistanceMatrix distances(env.target);
-    SmallVector<size_t> centrality(nhardware, 0);
-    SmallVector<size_t> hardwareDegree(nhardware, 0);
+    SmallVector<std::pair<size_t, size_t>> siteRank;
+    siteRank.reserve(nhardware);
     for (size_t hw = 0; hw < nhardware; ++hw) {
+      size_t centrality = 0;
       for (size_t other = 0; other < nhardware; ++other) {
-        centrality[hw] += distances(hw, other);
+        centrality += distances(hw, other);
       }
-      env.target.forEachNeighbour(hw, [&](size_t) { ++hardwareDegree[hw]; });
+      siteRank.emplace_back(
+          centrality, nhardware - env.target.explicitNeighbours(hw).size());
     }
 
     // The out-of-range hardware index marks an unplaced program qubit.
@@ -1594,9 +1584,7 @@ private:
           }
         }
         if (best == nhardware ||
-            std::tuple(cost, centrality[hw], nhardware - hardwareDegree[hw]) <
-                std::tuple(bestCost, centrality[best],
-                           nhardware - hardwareDegree[best])) {
+            std::tie(cost, siteRank[hw]) < std::tie(bestCost, siteRank[best])) {
           best = hw;
           bestCost = cost;
         }
@@ -1721,30 +1709,28 @@ private:
     parallelForEach(&getContext(), trials, [&, this](Trial& t) {
       Arena arena(env.target.numSites(), searchMemoryLimit);
       std::optional<Trial> best;
-      const auto retain = [&](const Layout<QubitIndex>& layout,
-                              RoutingState& state, const Statistics& stats) {
-        const auto score =
-            (state.costs ? state.costs->score() : std::nullopt)
-                .value_or(
-                    Score{std::numeric_limits<size_t>::max(), stats.nswaps});
-        if (!best || score <= best->score) {
-          best = Trial{layout, false, score};
-        }
+      const auto scoreForward = [&](RoutingState& state) {
+        const auto stats =
+            route<WireDirection::Forward>(block, state, arena, env);
+        return (state.costs ? state.costs->score() : std::nullopt)
+            .value_or(Score{std::numeric_limits<size_t>::max(), stats.nswaps});
       };
 
       if (!t.adjacent && niterations != 0) {
         auto state = RoutingState::fromLayout(wires, t.layout, env);
         for (size_t i = 0; i < niterations; ++i) {
-          const auto start = state.layout;
+          auto start = state.layout;
           const bool canRefineAgain = i + 1 < niterations;
           const auto startWires = canRefineAgain ? state.wires : Wires{};
-          const auto stats =
-              route<WireDirection::Forward>(block, state, arena, env);
-          retain(start, state, stats);
+          const auto score = scoreForward(state);
           route<WireDirection::Backward>(block, state, arena, env);
           // Another deterministic round from the same state cannot improve it.
-          if (canRefineAgain && state.layout == start &&
-              state.wires == startWires) {
+          const bool converged = canRefineAgain && state.layout == start &&
+                                 state.wires == startWires;
+          if (!best || score <= best->score) {
+            best = Trial{std::move(start), false, score};
+          }
+          if (converged) {
             break;
           }
         }
@@ -1755,17 +1741,17 @@ private:
       // preserving only the initial layout selected for final placement.
       auto state = RoutingState::fromLayout(wires, t.layout, env);
 
-      const auto score =
-          route<WireDirection::Forward>(block, state, arena, env);
-      retain(t.layout, state, score);
-      t = std::move(*best);
+      t.score = scoreForward(state);
+      if (best && best->score < t.score) {
+        t = std::move(*best);
+      }
     });
 
     Trial* const best = min_element(trials, [](const Trial& a, const Trial& b) {
       return a.score < b.score;
     });
 
-    return {best->layout, best->score};
+    return {std::move(best->layout), best->score};
   }
 
   /// Route the leading interaction with bounded A* node storage.
