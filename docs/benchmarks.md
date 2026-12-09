@@ -317,6 +317,40 @@ to the manifest's big-endian `result` order before evaluation.
 
 ## Benchmark families
 
+### Bell pairs
+
+Set `pairs` to the number of independent Bell pairs (1–1074). The `bell`
+benchmark prepares $(|00\rangle+|11\rangle)/\sqrt{2}$ on each pair of
+neighboring qubits. With $m$ pairs, each $2m$-bit outcome has probability
+$2^{-m}$ if both bits in every pair agree, and zero otherwise.
+
+```{code-cell} ipython3
+from mqt.core.bench import bell
+
+pairs = bell.Bell(bell.Options(pairs=2))
+assert pairs.probability("0011") == 0.25
+assert pairs.probability("0110") == 0.0
+```
+
+### Deutsch–Jozsa
+
+The `dj` benchmark uses an affine Boolean oracle
+$f(x)=(a\cdot x)\bmod 2 \oplus b$. Set `mask` to a binary string $a$ of
+1–1,000,000 bits and `offset` to the Boolean $b$ (default `False`). An all-zero
+mask gives a constant oracle. Any other mask gives a balanced oracle that
+computes the parity of the selected input bits, optionally inverted. The circuit
+uses one extra qubit for the oracle. The measured input register always returns
+the mask in an ideal run.
+
+```{code-cell} ipython3
+from mqt.core.bench import dj
+
+constant = dj.DJ(dj.Options(mask="000", offset=True))
+balanced = dj.DJ(dj.Options(mask="110"))
+assert constant.probability("000") == 1.0
+assert balanced.evaluate({"110": 90, "000": 10}).success_probability == 0.9
+```
+
 ### Fan-out
 
 The `fan-out` family implements the Hamming-weight rotation in Figure 5 of
@@ -730,6 +764,40 @@ distribution, TVD, or Hellinger fidelity. An unsuccessful phase is valid data;
 invalid outcomes and empty counts are rejected. The input limit bounds classical
 recovery, not simulation cost. See {doc}`getting_started` for phase
 interpretation, execution, and the callback-based factoring workflow.
+
+### Simon's algorithm
+
+Set `hidden_bitstring` to a nonzero binary string $s$ of length $n$ (1–1075).
+The `simon` benchmark uses two $n$-qubit registers. Its oracle maps $x$ and
+$x\oplus s$ to the same value. Measuring the input register gives each string
+$y$ with $y\cdot s=0\bmod 2$ probability $2^{1-n}$. All other outcomes have
+probability zero. The width limits for Simon's algorithm and Bell pairs keep
+nonzero probabilities representable in double precision.
+
+```{code-cell} ipython3
+from mqt.core.bench import simon
+
+period = simon.Simon(simon.Options(hidden_bitstring="110"))
+assert period.probability("001") == 0.25
+assert period.probability("100") == 0.0
+```
+
+### Superdense coding
+
+The `superdense-coding` benchmark accepts a binary `message` of 2–1,000,000
+bits. Alice and Bob share a GHZ state with one qubit per bit. Alice encodes the
+message on all but Bob's qubit and sends her qubits to Bob. Bob reverses the GHZ
+preparation and measures the entire register. The ideal output is the original
+message, including any leading zeros. Two bits give the standard Bell-pair
+protocol.
+
+```{code-cell} ipython3
+from mqt.core.bench import superdense_coding
+
+coding = superdense_coding.SuperdenseCoding(superdense_coding.Options(message="0010"))
+assert coding.probability("0010") == 1.0
+assert coding.generate().is_valid
+```
 
 ### W-state preparation
 

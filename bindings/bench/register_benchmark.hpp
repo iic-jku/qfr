@@ -13,6 +13,7 @@
 #include "bench/JSON.hpp"
 
 #include "nanobind/nanobind.h"
+#include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
 
@@ -72,6 +73,24 @@ auto benchmarkOutcome(T (Benchmark::*method)(std::string_view) const) {
     }
     return (self.*method)(outcome);
   };
+}
+
+template <class Benchmark>
+void registerReferenceBenchmark(nanobind::class_<Benchmark>& benchmark) {
+  namespace nb = nanobind;
+  using namespace nb::literals;
+
+  benchmark.def("__init__", benchmarkInit(&Benchmark::create), "options"_a)
+      .def_prop_ro("options", &Benchmark::options,
+                   nb::rv_policy::reference_internal,
+                   "The resolved benchmark parameters.")
+      .def_prop_ro("output", &Benchmark::output,
+                   nb::rv_policy::reference_internal,
+                   "The logical output register.")
+      .def("probability", benchmarkOutcome(&Benchmark::probability),
+           "outcome"_a, "Return the ideal probability of an outcome.")
+      .def("evaluate", benchmarkMethod(&Benchmark::evaluate), "counts"_a,
+           "Compare sampled counts with the ideal distribution.");
 }
 
 template <class Benchmark>

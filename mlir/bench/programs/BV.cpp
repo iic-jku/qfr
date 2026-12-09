@@ -12,55 +12,31 @@
 
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
+#include "Bitstring.h"
 #include "Programs.h"
 
-#include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/Tensor/IR/Tensor.h"
-#include "mlir/IR/BuiltinAttributes.h"
-#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Value.h"
-#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
-#include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/SmallVector.h"
-
 #include <cstdint>
-#include <ranges>
 
 namespace mqt::bench {
 
 using namespace mlir;
-
-[[nodiscard]] static Value hiddenBits(qc::QCProgramBuilder& builder,
-                                      const BV& benchmark) {
-  SmallVector<bool> bits;
-  bits.reserve(benchmark.options().hiddenBitstring.size());
-  for (const char bit :
-       benchmark.options().hiddenBitstring | std::views::reverse) {
-    bits.push_back(bit == '1');
-  }
-  const auto type = RankedTensorType::get({static_cast<int64_t>(bits.size())},
-                                          builder.getI1Type());
-  const auto value = DenseElementsAttr::get(type, ArrayRef<bool>(bits));
-  return arith::ConstantOp::create(builder, value).getResult();
-}
 
 SmallVector<Value> bv(qc::QCProgramBuilder& builder, const BV& benchmark) {
   const auto width = static_cast<int64_t>(benchmark.output().width);
   auto flag = builder.allocQubit();
   auto result =
       builder.allocClassicalBitRegister(width, benchmark.output().name);
-  auto hidden = hiddenBits(builder, benchmark);
+  const detail::Bitstring hidden(builder, benchmark.options().hiddenBitstring);
   builder.x(flag);
 
   if (benchmark.options().method == BVMethod::Dynamic) {
     auto query = builder.allocQubit();
     builder.scfFor(0, width, 1, [&](Value index) {
       builder.h(query);
-      auto bit = tensor::ExtractOp::create(builder, hidden, ValueRange{index})
-                     .getResult();
-      builder.scfIf(bit, [&] { builder.cz(query, flag); });
+      builder.scfIf(hidden[index], [&] { builder.cz(query, flag); });
       builder.h(query);
       builder.measure(query, result, index);
       builder.reset(query);
@@ -73,9 +49,7 @@ SmallVector<Value> bv(qc::QCProgramBuilder& builder, const BV& benchmark) {
     builder.h(builder.loadQubit(query, index));
   });
   builder.scfFor(0, width, 1, [&](Value index) {
-    auto bit = tensor::ExtractOp::create(builder, hidden, ValueRange{index})
-                   .getResult();
-    builder.scfIf(bit,
+    builder.scfIf(hidden[index],
                   [&] { builder.cz(builder.loadQubit(query, index), flag); });
   });
   builder.scfFor(0, width, 1, [&](Value index) {

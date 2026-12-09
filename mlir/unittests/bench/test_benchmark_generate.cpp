@@ -8,12 +8,16 @@
  * Licensed under the MIT License
  */
 
+#include "bench/Bell.hpp"
+#include "bench/DJ.hpp"
 #include "bench/GHZ.hpp"
 #include "bench/JSON.hpp"
 #include "bench/ModularMultiplier.hpp"
 #include "bench/QFTAdder.hpp"
 #include "bench/QPE.hpp"
 #include "bench/Shor.hpp"
+#include "bench/Simon.hpp"
+#include "bench/SuperdenseCoding.hpp"
 #include "bench/WState.hpp"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
@@ -133,6 +137,48 @@ static void expectPortableExecution(const Benchmark& benchmark, size_t shots) {
   MQT_ASSERT_SUCCESS(compiled);
   expectQIRSampling(benchmark, std::get<QIRProgram>(std::move(*compiled)),
                     shots);
+}
+
+TEST(GenerateProgramTest,
+     SamplesIndependentBellPairsThroughJeffAndAdaptiveQIR) {
+  expectPortableExecution(llvm::cantFail(Bell::create({.pairs = 2})), 2048);
+}
+
+TEST(GenerateProgramTest, DecodesConstantAndBalancedDeutschJozsaOracles) {
+  expectPortableExecution(
+      llvm::cantFail(DJ::create({.mask = "000", .offset = true})), 1);
+  expectPortableExecution(llvm::cantFail(DJ::create({.mask = "011"})), 1);
+}
+
+TEST(GenerateProgramTest,
+     SamplesSimonsOrthogonalSubspaceThroughJeffAndAdaptiveQIR) {
+  expectPortableExecution(
+      llvm::cantFail(Simon::create({.hiddenBitstring = "110"})), 2048);
+}
+
+TEST(GenerateProgramTest, RecoversTwoBitAndMultipartiteSuperdenseMessages) {
+  for (const auto* message : {"01", "1010", "0111"}) {
+    SCOPED_TRACE(message);
+    expectPortableExecution(
+        llvm::cantFail(SuperdenseCoding::create({.message = message})), 1);
+  }
+}
+
+TEST(GenerateProgramTest, KeepsPairAndBitstringCircuitsStructured) {
+  const auto expectCompact = [](const auto& benchmark) {
+    auto program = generate(benchmark);
+    ASSERT_TRUE(mlir::succeeded(program));
+    EXPECT_GT(test::countOps<scf::ForOp>(program->module()), 0U);
+    EXPECT_LT(test::countOperations(program->module()), 100U);
+  };
+  std::string bits(512, '0');
+  for (size_t index = 0; index < bits.size(); index += 2) {
+    bits[index] = '1';
+  }
+  expectCompact(llvm::cantFail(Bell::create({.pairs = 256})));
+  expectCompact(llvm::cantFail(DJ::create({.mask = bits})));
+  expectCompact(llvm::cantFail(Simon::create({.hiddenBitstring = bits})));
+  expectCompact(llvm::cantFail(SuperdenseCoding::create({.message = bits})));
 }
 
 TEST(GenerateProgramTest, ExecutesRuntimePhasesThroughJeffAndAdaptiveQIR) {
