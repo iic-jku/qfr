@@ -484,8 +484,10 @@ require allocations in the entry block. Scratch inside a loop must reach that
 block, for example through loop unrolling, before those stages.
 
 For ordinary calls and named gate calls ({code}`qco.call`), the pipeline
-specializes helpers for known input states at forward calls. It cancels inverse
-gate pairs across a private helper when every call has a matching inverse.
+specializes helpers for exact constant angles and, at forward calls, known qubit
+states. It cancels inverse gates at either end of a private helper. If only some
+callers cancel a leading fixed single-qubit gate, the pass moves it to the
+callers that still need it when the total gate count stays the same or falls.
 
 ## Serialize programs and generate QIR
 
