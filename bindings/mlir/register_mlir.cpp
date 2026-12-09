@@ -1464,9 +1464,7 @@ these hardware facts with the format and program features accepted for execution
       .def_static("variadic",
                   &mlir::CompilerTarget::OperationCapability::Arity::variadic,
                   "minimum"_a,
-                  R"pb(Create an operation arity with an inclusive minimum.
-
-Capability construction requires a positive minimum.)pb")
+                  "Create an operation arity with an inclusive minimum.")
       .def_prop_ro("kind",
                    &mlir::CompilerTarget::OperationCapability::Arity::kind,
                    "The arity kind.")

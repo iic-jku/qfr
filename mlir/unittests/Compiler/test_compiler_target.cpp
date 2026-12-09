@@ -736,8 +736,6 @@ TEST(CompilerTargetTest, RejectsInvalidMetadata) {
       "Compiler target site-tuple fidelity must be finite and in [0, 1]");
   expectInvalid(OperationCapability::create("", 1, 0),
                 "Compiler target operation name must not be empty");
-  expectInvalid(OperationCapability::create("x", Arity::variadic(0), 0),
-                "Compiler target operation variadic minimum must be positive");
   expectInvalid(
       OperationCapability::create(
           "gphase", Arity::fixed(0), 1,

@@ -732,7 +732,8 @@ def DecomposeMultiControlled
     | X/Z | 10–23 | da Silva-Park SP22 MCP(π) core (`H · MCP(π) · H` for X) |
     | X/Z | ≥24 | Huang-Palsberg (HP24) phase ladder with relative-phase partitioned incrementers |
     | Y | ≥3 | X decomposition with `S†` before and `S` after on the target |
-    | RX/RY/RZ | ≥3 | Relative-phase control halves with quarter-angle RZ rotations; basis changes give RX/RY |
+    | RX/RY/RZ | 3–4 | Gray-code rotations on the target |
+    | RX/RY/RZ | ≥5 | Relative-phase control halves with quarter-angle RZ rotations; basis changes give RX/RY |
     | RXX/RYY/RZX/RZZ | ≥3 | Pauli basis changes and two CX gates around a controlled RZ on the second target |
     | Phase | 3 | Optimized `C^2(P)` |
     | Phase | 4–9 | Relative-phase RZ construction with recursive scalar-phase correction |

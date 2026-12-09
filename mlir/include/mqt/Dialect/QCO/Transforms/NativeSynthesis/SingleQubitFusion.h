@@ -83,11 +83,12 @@ void populateParameterizedSingleQubitRunCompositionPatterns(
 /// gate.
 [[nodiscard]] bool commutesWithZFrames(UnitaryOpInterface gate);
 
-/// Merge Z rotations through diagonal gates on native RZ or equatorial targets.
+/// Propagate Z rotations on native RZ or equatorial targets.
 ///
-/// Equatorial targets fuse constant single-qubit runs, lower the remaining
-/// single-qubit factors, and absorb Z frames into R. Symbolic gates and
-/// barriers bound constant runs.
+/// Z rotations commute through diagonal gates and through the control wires of
+/// controlled gates. Equatorial targets fuse constant single-qubit runs, lower
+/// the remaining single-qubit factors, and absorb Z frames into R. Symbolic
+/// gates and barriers bound constant runs.
 LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
                                const CompilerTarget& target);
 

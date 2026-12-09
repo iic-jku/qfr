@@ -94,8 +94,7 @@ def test_computed_classical_outputs(ddsim_device: Device, program_format: Progra
     if capture:
         output = job.get_custom_result(CustomProperty.CUSTOM1, str)
         assert isinstance(output, str)
-        for index, value in enumerate(("false", "false", "true", "false")):
-            assert output.count(f"OUTPUT\tBOOL\t{value}\tcomputed_{index}\n") == 4
+        assert output.count("OUTPUT\tRESULT_ARRAY\t0010\tcomputed\n") == 4
 
 
 @pytest.mark.parametrize(

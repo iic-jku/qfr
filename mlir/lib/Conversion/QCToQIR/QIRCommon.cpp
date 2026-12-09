@@ -15,6 +15,7 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
@@ -76,6 +77,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/VersionTuple.h"
 
 #include <algorithm>
 #include <cassert>
@@ -163,6 +165,18 @@ prepareQIRTarget(ModuleOp moduleOp, QIRProfile profile, LoweringState& state,
       (adaptive ? ProgramFormat::QIRAdaptive : ProgramFormat::QIRBase)) {
     return std::optional<PayloadSpecification>{};
   }
+  const auto permits = [&](StringRef id) {
+    return llvm::any_of(attachedPayload.capabilities(),
+                        [&](const auto& capability) {
+                          return capability.id == id && capability.value == 0 &&
+                                 capability.constraints.empty();
+                        });
+  };
+  // Returned result registers use the QIR 2.1 array output function.
+  state.useWritableResults =
+      adaptive && attachedPayload.optionalCapabilitiesKnown() &&
+      attachedPayload.versionRange()->contains(llvm::VersionTuple(2, 1)) &&
+      permits("qir.writable-results") && permits("qir.arrays");
   auto payload = attachedPayload;
   if (adaptive &&
       llvm::any_of(payload.capabilities(), [](const auto& capability) {
@@ -922,6 +936,35 @@ SmallVector<cbit::StoreOp> getFusedStores(qc::MeasureOp measure) {
   return stores;
 }
 
+/// Initialize observable bits of a zero-initialized, result-backed register.
+/// Static QIR result IDs have no specified initial value.
+static void initializeWritableRegister(cbit::AllocOp alloc,
+                                       OpBuilder& builder) {
+  DenseSet<int64_t> assigned;
+  for (auto* user : alloc->getUsers()) {
+    auto store = dyn_cast<cbit::StoreOp>(user);
+    if (!store || store->getBlock() != alloc->getBlock()) {
+      // A read or forwarded handle may observe the register before a store.
+      assigned.clear();
+      break;
+    }
+    if (auto index = getConstantIntValue(store.getIndex())) {
+      assigned.insert(*index);
+    }
+  }
+  builder.setInsertionPointAfter(alloc);
+  Value zero;
+  for (int64_t i = 0; i < alloc.getType().getWidth(); ++i) {
+    if (!assigned.contains(i)) {
+      if (!zero) {
+        zero = arith::ConstantIntOp::create(builder, alloc.getLoc(), 0, 1);
+      }
+      auto index = arith::ConstantIndexOp::create(builder, alloc.getLoc(), i);
+      cbit::StoreOp::create(builder, alloc.getLoc(), zero, alloc, index);
+    }
+  }
+}
+
 LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
                                       bool allowComputedOutputs) {
   auto funcOp = mqt::getEntryPoint(cast<ModuleOp>(moduleOp));
@@ -1070,7 +1113,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     }
   }
 
-  if (allowComputedOutputs) {
+  if (allowComputedOutputs && !state.useWritableResults) {
     funcOp.walk([&](cbit::StoreOp storeOp) {
       auto allocOp = storeOp.getReg().getDefiningOp<cbit::AllocOp>();
       if (allocOp && !storeOp.getValue().getDefiningOp<MeasureOp>()) {
@@ -1080,11 +1123,13 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     });
   }
 
-  const auto useBooleanStorage = [&](size_t registerIndex) {
+  const auto preserveStore = [&](size_t registerIndex) {
     if (!allowComputedOutputs) {
       return false;
     }
-    state.cregs[registerIndex].booleanStorage = true;
+    if (!state.useWritableResults) {
+      state.cregs[registerIndex].booleanStorage = true;
+    }
     return true;
   };
 
@@ -1110,10 +1155,17 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     }
     auto measureOp = storeOp.getValue().getDefiningOp<MeasureOp>();
     if (!measureOp) {
+      if (state.useWritableResults) {
+        return;
+      }
       storeOp.emitError(
           "QIR conversion does not support non-measurement stores to "
           "returned CBit registers");
       hasInvalidMemory = true;
+      return;
+    }
+    // Writable registers can overwrite a separately returned measurement.
+    if (state.useWritableResults && state.measuredResults.contains(measureOp)) {
       return;
     }
     bool canFuse = measureOp->getBlock() == storeOp->getBlock();
@@ -1130,7 +1182,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
                                                measureOp, dominance));
     }
     if (!canFuse) {
-      if (useBooleanStorage(registerIndex)) {
+      if (preserveStore(registerIndex)) {
         return;
       }
       storeOp.emitError("QIR output cannot fuse this measurement/store pair: "
@@ -1145,7 +1197,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     const auto [it, inserted] =
         destinations.try_emplace(measureOp.getOperation(), destination);
     if (!inserted && it->second != destination) {
-      if (useBooleanStorage(registerIndex)) {
+      if (preserveStore(registerIndex)) {
         return;
       }
       storeOp.emitError("a measurement result cannot be stored in multiple "
@@ -1192,7 +1244,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       if (!index || dynamicStores.contains(destination.first) ||
           storedMeasurements.lookup({destination.first, *index}) !=
               measurement) {
-        if (useBooleanStorage(destination.first)) {
+        if (preserveStore(destination.first)) {
           continue;
         }
         measurement->emitError(
@@ -1226,6 +1278,14 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       rewriter.moveOpBefore(allocOp, measureOp);
     }
     storeOp->setAttr(QIR_FUSED_STORE_ATTR, rewriter.getUnitAttr());
+  }
+  if (state.useWritableResults) {
+    funcOp.walk([&](cbit::AllocOp alloc) {
+      if (state.cregs[state.cregIndices.at(alloc)].record &&
+          alloc.getInitialization() == cbit::Initialization::Zero) {
+        initializeWritableRegister(alloc, builder);
+      }
+    });
   }
   return success();
 }

@@ -70,10 +70,6 @@ using llvm::Expected;
 
 namespace mlir {
 
-// TODO(#2367): Replace CUSTOM1 when QDMI describes the number of controls.
-constexpr StringLiteral ARBITRARY_POSITIVE_CONTROLS_METADATA =
-    "mqt.compiler-target.v1:arbitrary-positive-controls";
-
 [[nodiscard]] static StringRef metadataText(StringRef text) {
   return text.ends_with('\0') ? text.drop_back() : text;
 }
@@ -86,16 +82,6 @@ metadataText(const std::optional<std::vector<std::byte>>& metadata) {
   StringRef text(reinterpret_cast<const char*>(metadata->data()),
                  metadata->size());
   return metadataText(text);
-}
-
-[[nodiscard]] static Expected<bool>
-hasArbitraryPositiveControlsMetadata(const qdmi::Operation& operation) {
-  auto metadata = operation.queryCustomProperty<std::vector<std::byte>>(
-      qdmi::CustomProperty::Custom1);
-  if (!metadata) {
-    return metadata.takeError();
-  }
-  return metadataText(*metadata) == ARBITRARY_POSITIVE_CONTROLS_METADATA;
 }
 
 [[nodiscard]] static Error requireAdapterInput(bool condition,
@@ -290,21 +276,18 @@ snapshotOperationApplicability(const qdmi::Operation& operation,
     return applicability.takeError();
   }
   const bool everywhere = applicability->value_or(false);
-  auto hasArbitraryPositiveControlsResult =
-      hasArbitraryPositiveControlsMetadata(operation);
-  if (!hasArbitraryPositiveControlsResult) {
-    return hasArbitraryPositiveControlsResult.takeError();
+  auto controls = operation.supportsArbitraryControls();
+  if (!controls) {
+    return controls.takeError();
   }
-  const bool hasArbitraryPositiveControls = *hasArbitraryPositiveControlsResult;
+  const bool arbitraryControls = controls->value_or(false);
   if (auto error = requireRepresentableOperation(
-          !hasArbitraryPositiveControls || (*arity > 0 && everywhere),
-          deviceName, operationName,
-          "arbitrary positive controls require a positive base arity and "
-          "homogeneous operation support")) {
+          !arbitraryControls || everywhere, deviceName, operationName,
+          "arbitrary controls require homogeneous operation support")) {
     return error;
   }
   const auto targetArity =
-      hasArbitraryPositiveControls
+      arbitraryControls
           ? CompilerTarget::OperationCapability::Arity::variadic(*arity)
           : CompilerTarget::OperationCapability::Arity::fixed(*arity);
   OperationApplicability result{
@@ -752,20 +735,21 @@ payloadSpecificationForProgramFormat(QDMI_Program_Format format) {
 
 Expected<PayloadSpecification>
 parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
-  const auto withoutControlFlow = [&] {
+  const auto unreported = [&] {
     std::vector<ProgramCapability> capabilities;
     for (const auto& capability : baseline.capabilities()) {
-      if (!isControlFlowCapability(capability.id)) {
+      if (!isControlFlowCapability(capability.id) &&
+          capability.id != "qir.writable-results") {
         capabilities.push_back(capability);
       }
     }
     return PayloadSpecification::create(baseline.format(),
-                                        std::move(capabilities), true);
+                                        std::move(capabilities));
   };
   text = metadataText(text);
   constexpr StringLiteral schema = "mqt.payload-capabilities.v1";
   if (!text.contains(schema)) {
-    return withoutControlFlow();
+    return unreported();
   }
   const auto invalid = [] {
     return createStringError("Invalid mqt.payload-capabilities.v1 metadata");
@@ -779,7 +763,7 @@ parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
     return invalid();
   }
   if (object->getString("schema") != schema) {
-    return withoutControlFlow();
+    return unreported();
   }
   const auto* entries = object->getArray("capabilities");
   if (entries == nullptr) {

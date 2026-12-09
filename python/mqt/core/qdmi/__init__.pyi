@@ -530,6 +530,9 @@ class Device:
         def is_applicable_everywhere(self) -> bool | None:
             """Returns whether the operation supports every ordered placement at each supported arity, or None if unavailable."""
 
+        def supports_arbitrary_controls(self) -> bool | None:
+            """Returns whether the gate accepts any number of additional positive controls, or None if unavailable."""
+
         def is_zoned(self) -> bool:
             """Returns whether the operation is zoned."""
 

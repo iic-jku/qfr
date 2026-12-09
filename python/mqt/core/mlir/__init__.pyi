@@ -338,10 +338,7 @@ class CompilerTarget:
 
         @staticmethod
         def variadic(minimum: int) -> CompilerTarget.OperationArity:
-            """Create an operation arity with an inclusive minimum.
-
-            Capability construction requires a positive minimum.
-            """
+            """Create an operation arity with an inclusive minimum."""
 
         @property
         def kind(self) -> CompilerTarget.OperationArityKind:
