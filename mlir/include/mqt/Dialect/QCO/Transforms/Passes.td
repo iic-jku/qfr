@@ -872,8 +872,12 @@ def QuantumFunctionBoundaryCommutation
     A caller may apply S just before passing a qubit to a private helper
     that starts with Sdg. If every caller supplies the same inverse, the
     pass can remove Sdg from the helper and S from each caller. The same
-    rule applies to gates on returned qubits. The function keeps its symbol
-    and signature.
+    rule applies to gates on returned qubits.
+
+    If only some callers match a leading fixed single-qubit gate, the pass
+    moves that gate to the calls that still need it when doing so does not
+    increase the total number of gates in the IR. All calls keep the same
+    helper and signature.
 
     The pass matches standard fixed-gate inverses such as H/H, S/Sdg,
     T/Tdg, and SX/SXdg, as well as gates such as SWAP, ECR, and DCX. It also

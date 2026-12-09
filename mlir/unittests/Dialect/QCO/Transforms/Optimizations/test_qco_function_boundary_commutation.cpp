@@ -170,44 +170,66 @@ TEST_F(QCOFunctionBoundaryCommutationTest, KeepsGateInAnotherBlock) {
   EXPECT_EQ(gates, 2U);
 }
 
-// A mixed calling context can still cancel gates on the arguments it shares.
-TEST_F(QCOFunctionBoundaryCommutationTest, CancelsOnlySharedArguments) {
+TEST_F(QCOFunctionBoundaryCommutationTest, MovesGatesToUnmatchedCallers) {
   auto input = parseModule(R"mlir(
-    module {
-      func.func private @f(%a: !qco.qubit, %b: !qco.qubit)
-          -> (!qco.qubit, !qco.qubit) attributes {mqt.unitary} {
-        %x = qco.x %a : !qco.qubit
-        %y = qco.y %b : !qco.qubit
-        return %x, %y : !qco.qubit, !qco.qubit
-      }
-      func.func @g(%a: !qco.qubit, %b: !qco.qubit)
-          -> (!qco.qubit, !qco.qubit) {
-        %x = qco.x %a : !qco.qubit
-        %y = qco.y %b : !qco.qubit
-        %r:2 = func.call @f(%x, %y) : (!qco.qubit, !qco.qubit)
-            -> (!qco.qubit, !qco.qubit)
-        return %r#0, %r#1 : !qco.qubit, !qco.qubit
-      }
-      func.func @h(%a: !qco.qubit, %b: !qco.qubit)
-          -> (!qco.qubit, !qco.qubit) {
-        %x = qco.x %a : !qco.qubit
-        %r:2 = qco.call @f(%x, %b) : (!qco.qubit, !qco.qubit)
-            -> (!qco.qubit, !qco.qubit)
-        return %r#0, %r#1 : !qco.qubit, !qco.qubit
-      }
-    })mlir");
+    !q = !qco.qubit
+    func.func private @gate(%a: !q, %b: !q) -> (!q, !q) attributes {mqt.unitary} {
+      %x = qco.x %a : !q
+      %s = qco.s %b : !q
+      return %x, %s : !q, !q
+    }
+    func.func @caller(%a: !q, %b: !q) -> (!q, !q) {
+      %x = qco.x %a : !q
+      %u, %v = func.call @gate(%x, %b) : (!q, !q) -> (!q, !q)
+      %adj = qco.sdg %v : !q
+      %p, %q = qco.call @gate(%u, %adj) : (!q, !q) -> (!q, !q)
+      return %p, %q : !q, !q
+    }
+  )mlir");
   ASSERT_TRUE(input);
   ASSERT_TRUE(
       succeeded(runStage(*input, createQuantumFunctionBoundaryCommutation())));
-  EXPECT_TRUE(succeeded(verifyLinearity(*input)));
-  EXPECT_EQ(llvm::range_size(input->getOps<func::FuncOp>()), 3U);
-  input->walk([](XOp) { ADD_FAILURE() << "all X gates should cancel"; });
-  auto callee = input->lookupSymbol<func::FuncOp>("f");
-  auto caller = input->lookupSymbol<func::FuncOp>("g");
-  ASSERT_TRUE(callee);
-  ASSERT_TRUE(caller);
-  EXPECT_TRUE(llvm::hasSingleElement(callee.getOps<YOp>()));
-  EXPECT_TRUE(llvm::hasSingleElement(caller.getOps<YOp>()));
+  ASSERT_TRUE(succeeded(verifyLinearity(*input)));
+  EXPECT_EQ(llvm::range_size(input->getOps<func::FuncOp>()), 2U);
+  auto gate = input->lookupSymbol<func::FuncOp>("gate");
+  EXPECT_EQ(cast<func::ReturnOp>(gate.front().getTerminator()).getOperands(),
+            gate.getArguments());
+  auto caller = input->lookupSymbol<func::FuncOp>("caller");
+  auto first = *caller.getOps<func::CallOp>().begin();
+  auto second = *caller.getOps<CallOp>().begin();
+  EXPECT_EQ(first.getOperand(0), caller.getArgument(0));
+  auto s = first.getOperand(1).getDefiningOp<SOp>();
+  ASSERT_TRUE(s);
+  EXPECT_EQ(s.getOperand(), caller.getArgument(1));
+  auto x = second.getOperand(0).getDefiningOp<XOp>();
+  ASSERT_TRUE(x);
+  EXPECT_EQ(x.getOperand(), first.getResult(0));
+  EXPECT_EQ(second.getOperand(1), first.getResult(1));
+}
+
+TEST_F(QCOFunctionBoundaryCommutationTest, LeavesRareMatchesInPlace) {
+  auto input = parseModule(R"mlir(
+    !q = !qco.qubit
+    func.func private @gate(%q: !q) -> !q {
+      %x = qco.x %q : !q
+      return %x : !q
+    }
+    func.func @caller(%q: !q) -> !q {
+      %x = qco.x %q : !q
+      %a = func.call @gate(%x) : (!q) -> !q
+      %b = func.call @gate(%a) : (!q) -> !q
+      %c = func.call @gate(%b) : (!q) -> !q
+      %d = func.call @gate(%c) : (!q) -> !q
+      return %d : !q
+    }
+  )mlir");
+  ASSERT_TRUE(input);
+  ASSERT_TRUE(
+      succeeded(runStage(*input, createQuantumFunctionBoundaryCommutation())));
+  ASSERT_TRUE(succeeded(verifyLinearity(*input)));
+  for (auto function : input->getOps<func::FuncOp>()) {
+    EXPECT_TRUE(llvm::hasSingleElement(function.getOps<XOp>()));
+  }
 }
 
 TEST_F(QCOFunctionBoundaryCommutationTest, CancelsInsideInverseRegion) {

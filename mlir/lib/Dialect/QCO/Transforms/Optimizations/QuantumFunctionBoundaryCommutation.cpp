@@ -19,7 +19,9 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Block.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
@@ -181,22 +183,35 @@ static bool cancelBoundary(ValueRange wires, Block& entry,
       continue;
     }
     auto angle = gate.getNumParams() != 0 ? gate.getParameter(0) : Value{};
+    // Moving a leading fixed single-qubit gate to the unmatched calls costs
+    // one gate per miss and removes one per match plus the gate in the helper.
+    const size_t maxMisses =
+        !atReturn && inner->getNumOperands() == 1 ? (calls.size() + 1) / 2 : 0;
+    size_t misses = 0;
     matches.clear();
     for (auto call : calls) {
       auto* outer =
           findInverse(inner, *type, angle, ports, entry, call, atReturn);
-      if (outer == nullptr) {
+      if (outer == nullptr && ++misses > maxMisses) {
         break;
       }
       matches.push_back(outer);
     }
-    if (matches.size() != calls.size()) {
+    if (matches.size() != calls.size() || misses == calls.size()) {
       continue;
     }
-    eraseGate(inner);
-    for (auto* outer : matches) {
-      eraseGate(outer);
+    for (auto [call, outer] : llvm::zip_equal(calls, matches)) {
+      if (outer != nullptr) {
+        eraseGate(outer);
+      } else {
+        auto& operand = call->getOpOperand(ports.front());
+        IRMapping mapping;
+        mapping.map(inner->getOperand(0), operand.get());
+        OpBuilder builder(call);
+        operand.set(builder.clone(*inner, mapping)->getResult(0));
+      }
     }
+    eraseGate(inner);
     // A gate cancellation can expose another gate on each of its wires.
     llvm::append_range(pending, llvm::reverse(ports));
     changed = true;
