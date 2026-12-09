@@ -4500,12 +4500,12 @@ TEST_F(MappingPassFixture, KeepsLowerNativeCXCountAcrossBranch) {
                                  [&](Value wire) { return builder.h(wire); });
           };
           if (nativeCZ) {
-            swap(0, 4);
+            swap(3, 2);
             conditionalH(1);
-            swap(0, 4);
-            cx(2, 1);
-            cx(4, 3);
-            swap(1, 3);
+            swap(3, 2);
+            cx(0, 1);
+            cx(2, 4);
+            swap(1, 4);
           } else {
             swap(4, 3);
             swap(3, 2);
@@ -4525,8 +4525,17 @@ TEST_F(MappingPassFixture, KeepsLowerNativeCXCountAcrossBranch) {
         });
     attachTestEnvironment(*program, target);
     PassManager manager(context.get());
-    manager.addPass(createMappingPass(
-        MappingPassOptions{.niterations = 2, .ntrials = 4, .seed = 12345}));
+    // Compare two fixed starts on the mixed target. The line's unique shortest
+    // paths keep the CX/CZ tradeoff independent of A* tie breaking.
+    const auto options = nativeCZ
+        ? MappingPassOptions{
+              .niterations = 0,
+              .ntrials = 2,
+              .seed = 2,
+              .searchMemoryLimit = 0,
+          }
+        : MappingPassOptions{.niterations = 2, .ntrials = 4, .seed = 12345};
+    manager.addPass(createMappingPass(options));
     manager.addPass(createTargetNativeSynthesis());
     manager.addPass(createVerifyTargetConformance());
     ASSERT_TRUE(succeeded(manager.run(*program)));
