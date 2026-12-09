@@ -22,12 +22,21 @@ namespace mlir {
 class CompilerTarget;
 
 namespace qco {
-/// Assign distinct dense target sites to the vertices of a simple undirected
-/// interaction graph and complete the permutation with the unused sites.
+/// One neighbor in the weighted interaction graph of the program qubits.
+struct Interaction {
+  size_t neighbor;
+  size_t weight;
+};
+
+/// Map a simple undirected interaction graph to adjacent target sites.
+///
+/// Include only edges whose weight exceeds @p cutoff. Complete the
+/// permutation with the unused sites.
 /// Stop after @p maxCandidates attempted program-wire assignments.
 [[nodiscard]] std::optional<SmallVector<size_t>>
-findTopologyLayout(ArrayRef<SmallVector<size_t>> interactions,
-                   const CompilerTarget& target, size_t maxCandidates);
+findTopologyLayout(ArrayRef<SmallVector<Interaction>> interactions,
+                   const CompilerTarget& target, size_t maxCandidates,
+                   size_t cutoff = 0);
 
 } // namespace qco
 } // namespace mlir

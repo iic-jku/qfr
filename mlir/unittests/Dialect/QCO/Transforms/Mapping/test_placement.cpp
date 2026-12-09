@@ -32,20 +32,20 @@ TEST(TopologyEmbedding, MatchBruteForceOnEveryFiveWireGraph) {
                              CompilerTarget::NativeOperations::unrestricted()));
   for (unsigned mask = 0; mask < (1U << 10U); ++mask) {
     SCOPED_TRACE(mask);
-    SmallVector<SmallVector<size_t>, 0> graph(5);
+    SmallVector<SmallVector<Interaction>, 0> graph(5);
     unsigned bit = 0;
     for (size_t a = 0; a < graph.size(); ++a) {
       for (size_t b = 0; b < a; ++b, ++bit) {
         if ((mask & (1U << bit)) != 0) {
-          graph[a].push_back(b);
-          graph[b].push_back(a);
+          graph[a].emplace_back(b, 1);
+          graph[b].emplace_back(a, 1);
         }
       }
     }
     const auto embeds = [&](const auto& layout) {
       for (const auto [wire, neighbors] : llvm::enumerate(graph)) {
-        for (const auto other : neighbors) {
-          if (!target.areAdjacent(layout[wire], layout[other])) {
+        for (const auto& other : neighbors) {
+          if (!target.areAdjacent(layout[wire], layout[other.neighbor])) {
             return false;
           }
         }
@@ -66,6 +66,26 @@ TEST(TopologyEmbedding, MatchBruteForceOnEveryFiveWireGraph) {
   }
 }
 
+TEST(TopologyEmbedding, FitFrequentEdgesOfAStarOnALine) {
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      4, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}}),
+      CompilerTarget::NativeOperations::unrestricted()));
+  SmallVector<SmallVector<Interaction>, 0> graph(4);
+  for (size_t leaf = 1; leaf < graph.size(); ++leaf) {
+    const size_t weight = leaf == 3 ? 1 : 2;
+    graph[0].emplace_back(leaf, weight);
+    graph[leaf].emplace_back(0, weight);
+  }
+
+  EXPECT_FALSE(findTopologyLayout(graph, target, 100));
+  auto layout = findTopologyLayout(graph, target, 100, /*cutoff=*/1);
+  ASSERT_TRUE(layout);
+  EXPECT_TRUE(std::ranges::is_permutation(
+      *layout, llvm::to_vector(llvm::seq(target.numSites()))));
+  EXPECT_TRUE(target.areAdjacent((*layout)[0], (*layout)[1]));
+  EXPECT_TRUE(target.areAdjacent((*layout)[0], (*layout)[2]));
+}
+
 TEST(TopologyEmbedding, ChargeIdleWiresOnceAndCompleteUnusedSites) {
   SmallVector<CompilerTarget::Coupling> edges;
   for (size_t wire = 1; wire < 100; ++wire) {
@@ -74,17 +94,17 @@ TEST(TopologyEmbedding, ChargeIdleWiresOnceAndCompleteUnusedSites) {
   const auto target = llvm::cantFail(CompilerTarget::create(
       100, CompilerTarget::Connectivity::fromCouplings(edges),
       CompilerTarget::NativeOperations::unrestricted()));
-  SmallVector<SmallVector<size_t>, 0> graph(90);
+  SmallVector<SmallVector<Interaction>, 0> graph(90);
   for (size_t leaf = 1; leaf <= 3; ++leaf) {
-    graph[leaf].push_back(0);
-    graph[0].push_back(leaf);
+    graph[leaf].emplace_back(0, 1);
+    graph[0].emplace_back(leaf, 1);
   }
   EXPECT_FALSE(findTopologyLayout(graph, target, graph.size() - 1));
   auto layout = findTopologyLayout(graph, target, 100);
   ASSERT_TRUE(layout);
   ASSERT_TRUE(std::ranges::is_permutation(
       *layout, llvm::to_vector(llvm::seq(target.numSites()))));
-  for (const auto leaf : graph[0]) {
-    EXPECT_TRUE(target.areAdjacent((*layout)[0], (*layout)[leaf]));
+  for (const auto& leaf : graph[0]) {
+    EXPECT_TRUE(target.areAdjacent((*layout)[0], (*layout)[leaf.neighbor]));
   }
 }
