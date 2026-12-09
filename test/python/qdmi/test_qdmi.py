@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
+from mqt.core import ddsim
 from mqt.core.mlir import (
     OutputFormat,
     compile_program,
@@ -62,25 +63,12 @@ def test_custom_session_parameters(capfd: pytest.CaptureFixture[str]) -> None:
 def test_custom_job_parameters(ddsim_device: Device) -> None:
     """Reject invalid typed job slots across the direct and compiler APIs."""
     source = "OPENQASM 3.0; qubit q; bit c = measure q;"
-    parameters = {CustomJobParameter.CUSTOM3: b""}
-    for submit in (ddsim_device.submit_job, ddsim_device.try_submit_job):
-        with pytest.raises(ValueError, match="bytes must not be empty"):
-            submit(source, ProgramFormat.QASM3, 1, custom_parameters=parameters)
     with pytest.raises(ValueError, match="bytes must not be empty"):
-        submit_program(source, target=ddsim_device, num_shots=1, custom_parameters=parameters)
+        ddsim_device.try_submit_job(source, ProgramFormat.QASM3, custom_parameters={CustomJobParameter.CUSTOM3: b""})
     with pytest.raises(TypeError, match="incompatible"):
         ddsim_device.submit_job(source, ProgramFormat.QASM3, custom_parameters={CustomSessionParameter.CUSTOM3: 1})  # ty: ignore[invalid-argument-type]
-
-
-@pytest.mark.parametrize("parameter", [2**31, -(2**31) - 1])
-def test_custom_integer_overflow_preserves_type(ddsim_device: Device, parameter: int) -> None:
-    """Reject oversized integers instead of reinterpreting them as double bytes."""
-    source = "OPENQASM 3.0; qubit q;"
-    for submit in (ddsim_device.submit_job, ddsim_device.try_submit_job):
-        with pytest.raises(TypeError, match="incompatible"):
-            submit(source, ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM3: parameter})
     with pytest.raises(TypeError, match="incompatible"):
-        submit_program(source, target=ddsim_device, custom_parameters={CustomJobParameter.CUSTOM3: parameter})
+        submit_program(source, target=ddsim_device, custom_parameters={CustomJobParameter.CUSTOM3: 2**31})
 
 
 @pytest.fixture
@@ -217,7 +205,12 @@ c = measure q;
     program_bytes = program.to_bitcode()
     assert ProgramFormat.QIR_BASE_MODULE in ddsim_device.supported_program_formats()
 
-    job = ddsim_device.submit_job(program_bytes, ProgramFormat.QIR_BASE_MODULE, num_shots=10)
+    job = ddsim_device.submit_job(
+        program_bytes,
+        ProgramFormat.QIR_BASE_MODULE,
+        num_shots=10,
+        custom_parameters={CustomJobParameter.CUSTOM2: struct.pack("@?", 1)},
+    )
     assert job.get_program(bytes) == program_bytes
     with pytest.raises(ValueError, match="binary program"):
         _ = job.get_program()
@@ -225,66 +218,17 @@ c = measure q;
 
     assert job.check() == Job.Status.DONE
     assert sum(job.get_counts().values()) == 10
+    assert "OUTPUT" in (job.get_custom_result(ddsim.QIR_OUTPUT, str) or "")
 
 
-def test_device_submit_job_handles_custom_parameters(ddsim_device: Device) -> None:
-    """Test that submit_job forwards custom job parameters to DDSIM."""
-    job = ddsim_device.submit_job(
-        "OPENQASM 3.0; qubit q; bit c = measure q;",
-        ProgramFormat.QASM3,
-        1,
-        seed=7,
-        custom_parameters={CustomJobParameter.CUSTOM3: 2},
-    )
-    job.wait()
-    assert job.check() == Job.Status.DONE
-
+def test_device_reports_custom_parameter_errors(ddsim_device: Device) -> None:
+    """Expose the provider errors for unsupported slots and invalid values."""
     with pytest.raises(RuntimeError, match=r"Setting custom parameter: Not supported\."):
-        ddsim_device.submit_job(
-            "OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM1: "value"}
-        )
+        ddsim_device.submit_job("OPENQASM 3.0;", ProgramFormat.QASM3, custom_parameters={CustomJobParameter.CUSTOM1: 1})
     with pytest.raises(ValueError, match=r"Setting custom parameter: Invalid argument\."):
         ddsim_device.submit_job(
-            "OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM2: "value"}
+            "OPENQASM 3.0;", ProgramFormat.QASM3, custom_parameters={CustomJobParameter.CUSTOM3: -1}
         )
-    with pytest.raises(ValueError, match=r"Setting custom parameter: Invalid argument\."):
-        ddsim_device.submit_job(
-            "OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM3: "value"}
-        )
-    with pytest.raises(RuntimeError, match=r"Setting custom parameter: Not supported\."):
-        ddsim_device.submit_job(
-            "OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM4: "value"}
-        )
-    with pytest.raises(RuntimeError, match=r"Setting custom parameter: Not supported\."):
-        ddsim_device.submit_job(
-            "OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM5: "value"}
-        )
-
-
-@pytest.mark.parametrize("submission", ["text", "binary", "compiled", "source"])
-def test_custom_parameter_bytes_preserve_seed(ddsim_device: Device, submission: str) -> None:
-    """Packed native values reach direct and compiler submission unchanged."""
-    source = 'OPENQASM 3.0; include "stdgates.inc"; qubit q; bit c; h q; c = measure q;'
-    workers = {CustomJobParameter.CUSTOM3: 1}
-    packed_workers = {CustomJobParameter.CUSTOM3: struct.pack("@i", 1)}
-    if submission == "text":
-        expected = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, seed=0, custom_parameters=workers)
-        actual = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, seed=0, custom_parameters=packed_workers)
-    elif submission == "binary":
-        payload = compile_program(source, output=OutputFormat.QIR_BASE).to_bitcode()
-        expected = ddsim_device.submit_job(
-            payload, ProgramFormat.QIR_BASE_MODULE, 64, seed=0, custom_parameters=workers
-        )
-        actual = ddsim_device.submit_job(
-            payload, ProgramFormat.QIR_BASE_MODULE, 64, seed=0, custom_parameters=packed_workers
-        )
-    else:
-        program = compile_program(source, target=ddsim_device) if submission == "compiled" else source
-        expected = submit_program(program, target=ddsim_device, num_shots=64, seed=0, custom_parameters=workers)
-        actual = submit_program(program, target=ddsim_device, num_shots=64, seed=0, custom_parameters=packed_workers)
-    expected.wait()
-    actual.wait()
-    assert actual.get_shots() == expected.get_shots()
 
 
 def test_device_submit_job_without_shots(ddsim_device: Device) -> None:

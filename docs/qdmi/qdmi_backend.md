@@ -26,24 +26,25 @@ uv pip install "mqt-core[qiskit]"
 from qiskit import QuantumCircuit
 from mqt.core.plugins.qiskit import DDSIMBackend
 
-backend = DDSIMBackend(num_qubits=2)
+backend = DDSIMBackend(num_qubits=2, max_workers=1)
 qc = QuantumCircuit(2)
 qc.h(0)
 qc.cx(0, 1)
 qc.measure_all()
 native = backend.compile(qc)
-job = backend.run(native, shots=1024, memory=True, seed_simulator=71, max_workers=1)
+job = backend.run(native, shots=1024, memory=True, seed_simulator=71)
 result = job.result()
 print(f"Bell counts: {result.get_counts()}")
 ```
 
 `DDSIMBackend` opens the built-in DD simulator. `seed_simulator` accepts `None`
 for fresh randomness or an unsigned 32-bit integer. `max_workers=0` selects
-automatic concurrency and `1` runs serially. Circuit `i` uses
-`(seed_simulator + i) % 2**32`, including on retry. Each run starts again at
-`seed_simulator`. Fixed seeds reproduce samples with the same program, build,
-execution path, shot count, and worker configuration. Use `backend.sampler()`
-and `backend.estimator()` for Qiskit V2 primitives.
+automatic concurrency and `1` runs serially. Set it on the backend or override
+it for a single `run`. Circuit `i` uses `(seed_simulator + i) % 2**32`,
+including on retry. Each run starts again at `seed_simulator`. Fixed seeds
+reproduce samples with the same program, build, execution path, shot count, and
+worker configuration. Use `backend.sampler()` and `backend.estimator()` for
+Qiskit V2 primitives.
 
 Choose `num_qubits` to cover the circuit width. It limits target construction
 and the idle qubits added by Qiskit for an explicit layout. Omitting it selects

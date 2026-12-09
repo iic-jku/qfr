@@ -17,7 +17,6 @@ __lazy_modules__ = {
     "mqt.core.mlir._pennylane",
     "mqt.core.plugins.pennylane.exceptions",
     "mqt.core.plugins.pennylane.job",
-    "mqt.core.qdmi",
     "mqt.core.qdmi.builtin_driver",
     "mqt.core.typing",
     "numbers",
@@ -46,14 +45,13 @@ from pennylane.transforms.core import Transform
 from pennylane.wires import Wires
 from typing_extensions import override
 
-from mqt.core import UntestedVersionWarning, mlir
+from mqt.core import UntestedVersionWarning, ddsim, mlir
 from mqt.core.mlir import CompiledProgram, QCProgram, compile_program
 from mqt.core.mlir._pennylane import Context
 from mqt.core.plugins.pennylane.exceptions import PennyLaneConfigurationError as ConfigurationError
 from mqt.core.plugins.pennylane.exceptions import PennyLaneTranslationError as TranslationError
 from mqt.core.plugins.pennylane.exceptions import PennyLaneValidationError as ValidationError
 from mqt.core.plugins.pennylane.job import PennyLaneJob
-from mqt.core.qdmi import CustomSessionParameter
 from mqt.core.qdmi.builtin_driver import open_device
 from mqt.core.typing import QDMISessionParameters
 
@@ -353,8 +351,8 @@ class DDSIMDevice(QDMIDevice):
     Args:
         wires: PennyLane wire labels or number of wires. A positive width also
             sets the simulator session width.
-        session_parameters: Device-session parameters for the MQT Core QDMI driver.
-        job_parameters: DDSIM custom job parameter values.
+        num_qubits: Simulator capacity. Defaults to the number of wires, or the configured width if wires are omitted.
+        max_workers: Worker limit. Zero selects automatic concurrency.
         seed: Optional unsigned 32-bit base seed for the device stream.
         max_retries: Maximum automatic replacements per failed entry; disabled by default.
         compile_options: Compiler controls for every program, or the defaults.
@@ -364,27 +362,30 @@ class DDSIMDevice(QDMIDevice):
         self,
         wires: int | Sequence[Hashable] | None = None,
         *,
-        session_parameters: QDMISessionParameters | None = None,
-        job_parameters: QDMIJobParameters | None = None,
+        num_qubits: int | None = None,
+        max_workers: int = 0,
         seed: int | None = None,
         max_retries: int = 0,
         compile_options: CompilationOptions | None = None,
     ) -> None:
-        """Open the built-in DDSIM device by its stable QDMI ID."""
-        if wires is not None:
-            width = wires if isinstance(wires, int) else len(wires)
-            custom_parameters = (session_parameters or {}).get("custom_parameters") or {}
-            if width > 0 and CustomSessionParameter.CUSTOM1 not in custom_parameters:
-                session_parameters = {
-                    **(session_parameters or {}),
-                    "custom_parameters": {**custom_parameters, CustomSessionParameter.CUSTOM1: str(int(width))},
-                }
+        """Open a DDSIM session sized for the requested wires.
+
+        Raises:
+            PennyLaneConfigurationError: If the simulator configuration is invalid.
+        """
+        if num_qubits is None and wires is not None:
+            num_qubits = wires if isinstance(wires, int) else len(wires)
+        try:
+            device = ddsim.open_device(num_qubits)
+            parameters = ddsim.job_parameters(max_workers=max_workers)
+        except (IndexError, RuntimeError, ValueError) as exc:
+            raise ConfigurationError(str(exc)) from exc
         super().__init__(
-            "mqt.ddsim.default",
+            device=device,
             wires=wires,
-            session_parameters=session_parameters,
-            job_parameters=job_parameters,
+            job_parameters=parameters,
             seed=seed,
             max_retries=max_retries,
             compile_options=compile_options,
         )
+        self._device_id = device.id

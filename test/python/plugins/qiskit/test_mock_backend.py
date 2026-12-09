@@ -677,19 +677,6 @@ def test_execution_options_defaults_overrides_and_validation(monkeypatch: pytest
     submit.assert_not_called()
 
 
-def test_execution_options_forward_exact_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Forward custom bytes unchanged through the backend submission hook."""
-    device = MockQDMIDevice(num_qubits=1)
-    backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type]
-    submit = Mock(return_value=device.MockJob(num_clbits=1, shots=1))
-    monkeypatch.setattr(device, "submit_job", submit)
-    monkeypatch.setattr(
-        QDMIBackend, "_job_parameters", lambda _self, _options: {CustomJobParameter.CUSTOM1: b"\x00\xff"}
-    )
-    backend.run(QuantumCircuit(1), shots=1)
-    assert submit.call_args.kwargs["custom_parameters"][CustomJobParameter.CUSTOM1] == b"\x00\xff"
-
-
 def test_execution_options_survive_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     """A replacement keeps submitted options despite backend or caller mutations."""
     device = MockQDMIDevice(num_qubits=1)
@@ -701,15 +688,15 @@ def test_execution_options_survive_retry(monkeypatch: pytest.MonkeyPatch) -> Non
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
     backend.set_options(execution_mode="selected")
-    parameters = {CustomJobParameter.CUSTOM1: "selected"}
+    parameters = {CustomJobParameter.CUSTOM1: b"\x00\xff"}
     monkeypatch.setattr(backend, "_job_parameters", lambda _options: parameters)
     job = backend.run(circuit, shots=3, max_retries=1)
     backend.set_options(execution_mode="default")
-    parameters[CustomJobParameter.CUSTOM1] = "changed"
+    parameters[CustomJobParameter.CUSTOM1] = b"changed"
     job.result()
     assert [call.kwargs["custom_parameters"][CustomJobParameter.CUSTOM1] for call in submit.call_args_list] == [
-        "selected",
-        "selected",
+        b"\x00\xff",
+        b"\x00\xff",
     ]
 
 

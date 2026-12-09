@@ -64,11 +64,10 @@ pass `None` for fresh randomness. A generic QDMI device accepts the same option
 when the provider supports seeded execution. Use `job_parameters` for a mapping
 of `CustomJobParameter` members to provider-specific values.
 
-DDSIM scopes the session to the number of declared wires. An explicit
-`session_parameters={"custom_parameters": {CustomSessionParameter.CUSTOM1: "12"}}`
-sets the session width instead. With `wires=None`, the default session exposes
-all 65,535 sites. See [session width](ddsim_device.md#session-width) for the
-parameter requirements.
+DDSIM uses the number of declared wires as its session width. To expose two
+wires on a simulator with spare capacity, pass `wires=2, num_qubits=12`. Omit
+both to use the configured width. Set `max_workers=1` for serial sampling. See
+[session width](ddsim_device.md#session-width).
 
 ## Run a QNode
 

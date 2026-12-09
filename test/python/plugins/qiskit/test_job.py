@@ -41,7 +41,7 @@ from mqt.core.plugins.qiskit import (
     QDMIJob,
     TranslationError,
 )
-from mqt.core.qdmi import CustomJobParameter, CustomSessionParameter, Job, ProgramFormat
+from mqt.core.qdmi import CustomJobParameter, Job, ProgramFormat, open_ddsim_device
 
 pytestmark = pytest.mark.usefixtures("mock_device_snapshot")
 
@@ -672,7 +672,7 @@ def test_generic_compiled_header(recording_backend: RecordingBackend, width: int
 
 def test_compiled_alternative_format_runs_on_ddsim(monkeypatch: pytest.MonkeyPatch) -> None:
     """Foreign artifacts use supported transports without calibrated snapshots."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
+    backend = QDMIBackend(open_ddsim_device(1))
     circuit = QuantumCircuit(1, 1)
     circuit.x(0)
     circuit.measure(0, 0)
@@ -781,7 +781,7 @@ def test_register_separator_spaces(recording_backend: RecordingBackend, *, memor
 @pytest.mark.parametrize("decline_single", [False, True])
 def test_native_admission_decline_preserves_fallback(monkeypatch: pytest.MonkeyPatch, *, decline_single: bool) -> None:
     """A declined list consumes no attempt; a declined single remains a failure."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
+    backend = QDMIBackend(open_ddsim_device(1))
     calls = []
 
     def submit(_context: object, programs: Sequence[CompiledProgram], shots: int, **_kwargs: object) -> Job | None:
@@ -809,8 +809,8 @@ def test_native_admission_decline_preserves_fallback(monkeypatch: pytest.MonkeyP
 @pytest.mark.parametrize("native_first", [False, True])
 def test_mixed_artifacts_check_a_fresh_destination(monkeypatch: pytest.MonkeyPatch, *, native_first: bool) -> None:
     """A backend-native artifact cannot hide a foreign artifact's fresh preflight."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "4"})
-    other = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "8"})
+    backend = QDMIBackend(open_ddsim_device(4))
+    other = QDMIBackend(open_ddsim_device(8))
     stale = TargetEnvironment.from_device(other.device)
     monkeypatch.setattr(backend, "_environment", stale)
     circuit = QuantumCircuit(1, 1)

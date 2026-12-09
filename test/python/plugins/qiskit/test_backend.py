@@ -835,11 +835,12 @@ def test_serial_seed_reproducibility_and_statistics() -> None:
     circuit = QuantumCircuit(1, 1)
     circuit.h(0)
     circuit.measure(0, 0)
-    backend = DDSIMBackend(num_qubits=1)
+    backend = DDSIMBackend(num_qubits=1, max_workers=1)
+    assert backend.options.max_workers == 1
     assert backend.num_qubits == 1
     circuit = transpile(circuit, backend, initial_layout=[0], optimization_level=0)
     assert circuit.num_qubits == 1
-    first = backend.run(circuit, shots=4096, seed_simulator=73, max_workers=1, memory=True).result()
+    first = backend.run(circuit, shots=4096, seed_simulator=73, memory=True).result()
     second = backend.run(circuit, shots=4096, seed_simulator=73, max_workers=1, memory=True).result()
     assert first.get_memory() == second.get_memory()
     # Six binomial standard deviations; either tail has probability below 2e-9.

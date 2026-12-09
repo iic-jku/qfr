@@ -14,12 +14,12 @@ Provides a Qiskit BackendV2-compatible interface to QDMI devices.
 from __future__ import annotations
 
 __lazy_modules__ = {
+    "mqt.core",
     "mqt.core.mlir",
     "mqt.core.mlir._qdmi",
     "mqt.core.mlir._qiskit",
     "mqt.core.plugins.qiskit.exceptions",
     "mqt.core.plugins.qiskit.job",
-    "mqt.core.qdmi",
     "mqt.core.qdmi.builtin_driver",
     "numbers",
     "qiskit.circuit",
@@ -34,6 +34,7 @@ from qiskit.primitives import BackendEstimatorV2, BackendSamplerV2
 from qiskit.providers import BackendV2, Options
 from typing_extensions import override
 
+from mqt.core import ddsim
 from mqt.core.mlir import CompiledProgram, CompilerTarget, compile_program, serialize_program
 from mqt.core.mlir._qdmi import Context
 from mqt.core.mlir._qiskit import backend_target
@@ -44,7 +45,6 @@ from mqt.core.plugins.qiskit.exceptions import (
     UnsupportedOperationError,
 )
 from mqt.core.plugins.qiskit.job import QDMIJob
-from mqt.core.qdmi import CustomJobParameter, open_ddsim_device
 from mqt.core.qdmi.builtin_driver import open_device
 
 if TYPE_CHECKING:
@@ -458,12 +458,14 @@ class DDSIMBackend(QDMIBackend):
         num_qubits: Maximum circuit width, from 1 to 65,535. None selects
             the full simulator capacity. Set this to the required width
             to limit target construction and transpiler circuit expansion.
+        max_workers: Default worker limit for each run. Zero selects automatic concurrency.
     """
 
-    def __init__(self, num_qubits: int | None = None) -> None:
+    def __init__(self, num_qubits: int | None = None, *, max_workers: int = 0) -> None:
         """Create a sampling backend with its own QDMI session."""
-        device = open_ddsim_device(num_qubits)
+        device = ddsim.open_device(num_qubits)
         super().__init__(device, device_id=device.id)
+        self.set_options(max_workers=max_workers)
 
     @classmethod
     @override
@@ -474,9 +476,5 @@ class DDSIMBackend(QDMIBackend):
 
     @staticmethod
     @override
-    def _job_parameters(options: Mapping[str, object]) -> QDMIJobParameters:
-        workers = options["max_workers"]
-        if isinstance(workers, bool) or not isinstance(workers, Integral) or int(workers) not in range(2**31):
-            msg = "max_workers must be an integer from 0 to 2147483647 (0 selects automatic concurrency)"
-            raise ValueError(msg)
-        return {CustomJobParameter.CUSTOM3: int(workers)}
+    def _job_parameters(options: Mapping[str, Any]) -> QDMIJobParameters:
+        return ddsim.job_parameters(max_workers=options["max_workers"])

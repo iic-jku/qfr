@@ -52,14 +52,14 @@ Set the session width to the maximum number of qubits your program needs.
 Omit it to use the configured width, which defaults to 65,535.
 
 ```python
-from mqt.core.qdmi import open_ddsim_device
+from mqt.core import ddsim
 
-device = open_ddsim_device(12)
+device = ddsim.open_device(num_qubits=12)
 ```
 
 Compile for this device so the compiler sees its 12 sites. In C++, call
 `qdmi::openDDSIMDevice(12)` from `qdmi/QDMI.hpp`. PennyLane's `DDSIMDevice` uses
-the number of wires unless you supply a session width override.
+the number of wires unless you set `num_qubits`.
 
 For Qiskit primitives, open a suitably sized backend before transpilation, for
 example `DDSIMBackend(num_qubits=12)`. An explicit layout can allocate idle
@@ -128,7 +128,7 @@ QCO programs and Adaptive QIR programs can run shots in parallel. For Adaptive
 QIR with local controlled-gate arguments, each worker can group shots that
 follow the same measurement path. Terminal sampling uses one simulation for all
 shots. Set `QDMI_DEVICE_JOB_PARAMETER_CUSTOM3` to a `size_t` maximum worker
-count (`CustomJobParameter.CUSTOM3` in Python). Zero selects automatic
+count (`ddsim.job_parameters(max_workers=n)` in Python). Zero selects automatic
 allocation; one selects serial execution. For QCO and short QIR programs,
 automatic allocation uses roughly one worker per 256 shots, up to eight. Large
 QIR programs with shareable JIT code may use up to 32 workers. The DDSIM device
@@ -238,15 +238,16 @@ needed.
 
 Set `QDMI_DEVICE_JOB_PARAMETER_CUSTOM2` to a `bool` value of `true` before
 submission to capture textual QIR output. In Python, pass
-`custom_parameters={CustomJobParameter.CUSTOM2: True}` to `submit_job` or
-`submit_program`. This option requires a QIR Base or Adaptive program and a
-positive shot count; other jobs reject it with `QDMI_ERROR_NOTSUPPORTED`.
+`custom_parameters=ddsim.job_parameters(capture_qir_output=True)` to
+`submit_job` or `submit_program`. This option requires a QIR Base or Adaptive
+program and a positive shot count; other jobs reject it with
+`QDMI_ERROR_NOTSUPPORTED`.
 
 After successful execution, `QDMI_JOB_RESULT_CUSTOM1` returns the complete,
 null-terminated output stream. Its reported size includes the terminator. The
-Python equivalent is `job.get_custom_result(CustomProperty.CUSTOM1, str)`; C++
-clients use `job.getCustomResult<std::string>(qdmi::CustomProperty::Custom1)`.
-Without capture, that result is unsupported (`None` in Python).
+Python equivalent is `job.get_custom_result(ddsim.QIR_OUTPUT, str)`; C++ clients
+use `job.getCustomResult<std::string>(qdmi::CustomProperty::Custom1)`. Without
+capture, that result is unsupported (`None` in Python).
 
 Capture retains the QIR header, per-shot metadata, typed output records, and
 exit codes. Shot records align with `QDMI_JOB_RESULT_SHOTS`; integer and double

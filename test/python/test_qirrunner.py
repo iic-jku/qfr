@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import pytest
 
+from mqt.core import ddsim
 from mqt.core.mlir import CompilerTarget, OutputFormat, QIRProfile, QIRProgram, compile_program
-from mqt.core.qdmi import CustomJobParameter, CustomProperty, ProgramFormat, open_ddsim_device
+from mqt.core.qdmi import ProgramFormat, open_ddsim_device
 
 qirrunner = pytest.importorskip("qirrunner")
 
@@ -149,10 +150,10 @@ def test_ddsim_and_qirrunner_record_equivalent_outputs(flipped: int) -> None:
     reference = _run(bitcode, shots=3)
     device = open_ddsim_device(2)
     job = device.submit_job(
-        bitcode, ProgramFormat.QIR_BASE_MODULE, 3, custom_parameters={CustomJobParameter.CUSTOM2: True}
+        bitcode, ProgramFormat.QIR_BASE_MODULE, 3, custom_parameters=ddsim.job_parameters(capture_qir_output=True)
     )
     assert job.wait()
-    output = job.get_custom_result(CustomProperty.CUSTOM1, str)
+    output = job.get_custom_result(ddsim.QIR_OUTPUT, str)
     assert isinstance(output, str)
     assert [line for line in output.splitlines() if line.startswith("OUTPUT\t")] == [
         line for line in reference.splitlines() if line.startswith("OUTPUT\t")

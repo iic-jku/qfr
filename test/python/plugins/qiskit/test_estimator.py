@@ -19,7 +19,7 @@ from qiskit.primitives.containers.estimator_pub import EstimatorPub
 from qiskit.quantum_info import SparsePauliOp
 
 from mqt.core.plugins.qiskit import QDMIBackend
-from mqt.core.qdmi import CustomSessionParameter
+from mqt.core.qdmi import open_ddsim_device
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ def backend() -> QDMIBackend:
     Returns:
         A DDSIM backend with enough sites for the two-qubit circuits.
     """
-    return QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "2"})
+    return QDMIBackend(open_ddsim_device(2))
 
 
 @pytest.fixture

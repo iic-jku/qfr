@@ -22,7 +22,7 @@ from mqt.core.mlir import (
     compile_program,
     submit_program,
 )
-from mqt.core.qdmi import CustomSessionParameter, Job, ProgramFormat, open_ddsim_device
+from mqt.core.qdmi import Job, ProgramFormat, open_ddsim_device
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -31,28 +31,16 @@ if TYPE_CHECKING:
     from pennylane.measurements import CountsMP, ExpectationMP, ProbabilityMP, SampleMP, VarianceMP
     from pennylane.operation import Operator
 
-    from mqt.core.typing import QDMISessionParameters
 
 GRAPH_EDGES = ((0, 1), (0, 2), (1, 2), (2, 3))
 
 
-@pytest.mark.parametrize(
-    ("wires", "parameters", "width"),
-    [
-        (2, {}, 2),
-        (["a", "b", "c"], {}, 3),
-        (None, {}, 65535),
-        (2, {"custom_parameters": {CustomSessionParameter.CUSTOM1: "4"}}, 4),
-    ],
-)
-def test_ddsim_session_width(wires: int | list[str] | None, parameters: QDMISessionParameters, width: int) -> None:
-    """Scope implicit sessions to declared wires and preserve explicit overrides."""
+def test_ddsim_session_width() -> None:
+    """The simulator can have spare capacity beyond the declared wires."""
     from mqt.core.plugins.pennylane import DDSIMDevice
 
-    original = parameters.copy()
-    device = DDSIMDevice(wires=wires, session_parameters=parameters)
-    assert device.qdmi_device.qubits_num() == width
-    assert parameters == original
+    device = DDSIMDevice(wires=["a", "b"], num_qubits=4)
+    assert device.qdmi_device.qubits_num() == 4
 
 
 @pytest.mark.parametrize("shots", [[64] * 5, [64, 32, 64, 32, 64]])
@@ -168,7 +156,8 @@ def test_plugin_registration_and_wire_order() -> None:
 
     from mqt.core.plugins.pennylane import DDSIMDevice
 
-    device = qp.device("mqt.ddsim.default", wires=["first", "second"])
+    device = qp.device("mqt.ddsim.default", wires=["first", "second"], max_workers=1)
+    assert device.qdmi_device.qubits_num() == 2
 
     @qp.qnode(device, shots=20)
     def circuit() -> CountsMP:
