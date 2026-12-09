@@ -766,7 +766,7 @@ static CircuitPlan planMultiControlledRotation(OpBuilder& builder, Location loc,
                                                size_t numControls,
                                                UnitaryOpInterface rotation) {
   auto plan = planMultiControlledRz(builder, loc, theta, numControls);
-  if (numControls == 2 && isa<RYOp>(rotation.getOperation())) {
+  if (numControls <= 3 && isa<RYOp>(rotation.getOperation())) {
     // The CX toggles flip the RY angle directly.
     for (auto& operation : plan.ops) {
       if (operation.kind == PlanOpKind::RZ) {
@@ -905,8 +905,8 @@ static CircuitPlan planMcpSp22(OpBuilder& builder, Location loc,
 
 static CircuitPlan planMcpForWidth(OpBuilder& builder, Location loc,
                                    const mqt::FloatParameter& theta, size_t k) {
-  // The recursive RZ construction costs 6k²−26k+40 for k>=3; SP22 costs
-  // 4k²−4k+2. Choose before emitting any symbolic parameter arithmetic.
+  // The recursive RZ construction costs 6k²−26k+38 for k>=3; SP22 costs
+  // 4k²−4k+2. The costs tie at nine controls, above which SP22 is cheaper.
   if (k >= 9) {
     return planMcpSp22(builder, loc, theta, k);
   }
@@ -960,23 +960,37 @@ static CircuitPlan planWithCleanAncillas(CircuitPlan residual, size_t k,
   return plan;
 }
 
-/// Rotate using only the original controls as temporary dirty workspace.
+/// Plan a controlled RZ without additional qubits.
 ///
-/// Zindorf–Bose, arXiv:2404.02279, Lemmas 5–8: a conjugated C²(iZ)
-/// implements each half-MCZ times a diagonal phase on non-target wires only.
-/// Those phases commute with target rotations and cancel with the inverse
-/// half-gates. Balanced halves supply at least count−2 opposite controls;
-/// every borrowed control retains its full joint state, with no external
-/// ancilla.
+/// Two or three controls use a cyclic Gray code. Alternating the signs of the
+/// rotations selects the all-ones control state. For larger widths, each half
+/// borrows controls from the other to implement its controlled Z. The extra
+/// phases commute with target rotations and cancel when the halves are
+/// uncomputed (Zindorf–Bose, arXiv:2404.02279, Lemmas 5–8).
 static CircuitPlan planMultiControlledRz(OpBuilder& builder, Location loc,
                                          const mqt::FloatParameter& theta,
                                          size_t k) {
+  assert(k >= 2);
   CircuitPlan plan;
-  const auto appendHalfToggle = [&](size_t begin, size_t count, bool inverse) {
-    if (count == 1) {
-      plan.append({.kind = PlanOpKind::CX, .wires = {begin, k}});
-      return;
+  if (k <= 3) {
+    constexpr std::array<size_t, 4> twoControls = {0, 1, 0, 1};
+    constexpr std::array<size_t, 8> threeControls = {0, 1, 0, 2, 0, 1, 0, 2};
+    const auto toggles = k == 2 ? ArrayRef<size_t>(twoControls)
+                                : ArrayRef<size_t>(threeControls);
+    const auto angle = mqt::scaleParameter(
+        builder, loc, theta, 1. / static_cast<double>(toggles.size()));
+    const auto negative = mqt::scaleParameter(builder, loc, angle, -1.0);
+    for (const auto [i, control] : llvm::enumerate(toggles)) {
+      plan.append({.kind = PlanOpKind::CX, .wires = {control, k}});
+      plan.append({
+          .kind = PlanOpKind::RZ,
+          .wires = {k},
+          .angle = i % 2 == 0 ? negative : angle,
+      });
     }
+    return plan;
+  }
+  const auto appendHalfToggle = [&](size_t begin, size_t count, bool inverse) {
     plan.append({.kind = PlanOpKind::H, .wires = {k}});
     const size_t firstOpposite = begin == 0 ? count : 0;
     const auto borrowed = [&](size_t i) {
@@ -1307,13 +1321,13 @@ static size_t borrowedMcxCost(size_t k) {
 static size_t parameterizedFallbackCost(size_t k, bool rotation) {
   assert(k >= 2);
   if (rotation) {
-    return k == 2 ? 4 : (k == 3 ? 10 : 12 * k - 32);
+    return k <= 3 ? size_t{1} << k : 12 * k - 32;
   }
   if (k == 2) {
     return 6;
   }
   // Recursive RZ below nine controls; SP22 otherwise.
-  return k < 9 ? 6 * k * k - 26 * k + 40 : 4 * k * k - 4 * k + 2;
+  return k < 9 ? 6 * k * k - 26 * k + 38 : 4 * k * k - 4 * k + 2;
 }
 
 static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
@@ -1384,7 +1398,7 @@ static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
   if (parameterized && k >= 5 && ancillas.size() == k - 2) {
     // Four RCCX toggles and two carries; phase sums widths five through k
     // above its four-control core.
-    const auto cost = rotation ? 8 * k - 6 : 4 * k * k - 2 * k - 24;
+    const auto cost = rotation ? 8 * k - 6 : 4 * k * k - 2 * k - 26;
     if (cost < bestCost) {
       bestCost = cost;
       used = k - 2;
