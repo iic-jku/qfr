@@ -1286,6 +1286,19 @@ void RoutingCosts::merge(RoutingCosts& child) {
   physical_.merge(child.physical_);
 }
 
+static bool canEmitSwapAsCX(const CompilerTarget& target,
+                            NativeCostAnalysis::Sites sites) {
+  const auto entanglers = target.synthesisEntanglers();
+  if (entanglers.size() != 1 ||
+      entanglers.front().gate != CompilerTarget::GateKind::CX) {
+    return false;
+  }
+  const auto cx = entanglers.front();
+  return sites ? target.supports(cx, *sites) &&
+                     target.supports(cx, std::array{(*sites)[1], (*sites)[0]})
+               : target.supports(cx);
+}
+
 static LogicalResult synthesizeTargetOperation(
     IRRewriter& rewriter, UnitaryOpInterface op, const CompilerTarget& target,
     std::optional<CompilerTarget::SynthesisBasis> basis,
@@ -1340,12 +1353,7 @@ static LogicalResult synthesizeTargetOperation(
   if (!basis->entangler) {
     return unsupported("the target has no usable two-qubit entangler");
   }
-  if (isa<SWAPOp>(operation) && target.synthesisEntanglers().size() == 1 &&
-      basis->entangler->gate == CompilerTarget::GateKind::CX &&
-      (sites ? target.supports(*basis->entangler, *sites) &&
-                   target.supports(*basis->entangler,
-                                   std::array{(*sites)[1], (*sites)[0]})
-             : target.supports(*basis->entangler))) {
+  if (isa<SWAPOp>(operation) && canEmitSwapAsCX(target, sites)) {
     // SWAP = CX(0,1) CX(1,0) CX(0,1), with no local gates or global phase.
     const auto cx = [&](Value control, Value targetQubit) {
       return CtrlOp::create(
@@ -1590,14 +1598,11 @@ static bool cleanupWireLiterals(Operation& topLevel, IRRewriter& rewriter) {
   return !result.wasInterrupted();
 }
 
-/// Bound the entanglers left on live wires after two-qubit fusion. A nonnative
-/// SWAP needs three CX or CZ gates; a controlled X or Z needs at least one.
-static size_t
-entanglerLowerBound(func::FuncOp entry, const CompilerTarget& target,
-                    const SiteMap& sites,
-                    std::optional<CompilerTarget::GateKind> family) {
-  size_t count = 0;
-  const auto walk = entry.getBody().front().walk<WalkOrder::PreOrder>(
+/// Only count gates on live wires. Later local rewrites can erase dead gates.
+static WalkResult
+walkLiveGates(func::FuncOp entry,
+              function_ref<WalkResult(UnitaryOpInterface)> visit) {
+  return entry.getBody().front().walk<WalkOrder::PreOrder>(
       [&](Operation* operation) {
         if (auto branch = dyn_cast<IfOp>(operation)) {
           return branch.getLinearResults().empty() ? WalkResult::interrupt()
@@ -1615,32 +1620,94 @@ entanglerLowerBound(func::FuncOp entry, const CompilerTarget& target,
           }
           return WalkResult::skip();
         }
-        if (!gate.isTwoQubit()) {
-          return WalkResult::skip();
-        }
-        const auto isNative = [&] {
-          const auto placement =
-              getOperationSites(gate.getInputQubits(), &sites);
-          return NativeCostAnalysis::nativeOrientation(gate, target,
-                                                       knownSites(placement))
-              .has_value();
-        };
-        if (isa<SWAPOp>(operation)) {
-          // A native SWAP contributes to the total but not to a CX or CZ bound.
-          if (!isNative()) {
-            count += 3;
-          } else if (!family) {
-            ++count;
-          }
-        } else if (auto* body = singleControlledGate(operation);
-                   isa_and_present<XOp, ZOp>(body)) {
-          using enum CompilerTarget::GateKind;
-          if (!family || *family == (isa<XOp>(body) ? CX : CZ) || !isNative()) {
-            ++count;
-          }
-        }
-        return WalkResult::skip();
+        return visit(gate);
       });
+}
+
+/// After fusion, local rewrites preserve the entanglers on live wires. For
+/// unrestricted CX/CZ placements we can count the same native recipes that
+/// synthesis would emit, without building their local gates or phases.
+static std::optional<detail::RoutingScore::Counts>
+countNativeRecipes(func::FuncOp entry, const CompilerTarget& target,
+                   const SiteMap& sites, NativeCostAnalysis& analysis) {
+  using enum CompilerTarget::GateKind;
+  detail::RoutingScore::Counts counts;
+  const auto result = walkLiveGates(entry, [&](UnitaryOpInterface gate) {
+    auto* operation = gate.getOperation();
+    if (isa<BarrierOp, GPhaseOp>(operation)) {
+      return WalkResult::skip();
+    }
+    const auto placement = getOperationSites(gate.getInputQubits(), &sites);
+    const auto locus = knownSites(placement);
+    if (gate.isSingleQubit()) {
+      return operation->getNumRegions() == 0 &&
+                     analysis.operationCost(gate, target, locus)
+                 ? WalkResult::skip()
+                 : WalkResult::interrupt();
+    }
+    auto* body = singleControlledGate(operation);
+    if (!isa<SWAPOp>(operation) && !isa_and_present<XOp, ZOp>(body)) {
+      return WalkResult::interrupt();
+    }
+    if (NativeCostAnalysis::nativeOrientation(gate, target, locus)) {
+      if (body == nullptr) {
+        // A native SWAP needs its own entry in the per-family comparison.
+        return WalkResult::interrupt();
+      }
+      ++(isa<XOp>(body) ? counts.cx : counts.cz);
+    } else if (body == nullptr && canEmitSwapAsCX(target, locus)) {
+      counts.cx += 3;
+    } else {
+      Matrix4x4 matrix;
+      if (!assignTwoQubitOpMatrix(gate, matrix)) {
+        return WalkResult::interrupt();
+      }
+      const auto selected = analysis.decompose(matrix, target, locus);
+      if (!selected) {
+        return WalkResult::interrupt();
+      }
+      (selected->selection.entangler.gate == CX ? counts.cx : counts.cz) +=
+          selected->native->numBasisUses;
+    }
+    return WalkResult::skip();
+  });
+  return result.wasInterrupted() ? std::nullopt : std::optional{counts};
+}
+
+/// Bound the entanglers left on live wires after two-qubit fusion. A nonnative
+/// SWAP needs three CX or CZ gates; a controlled X or Z needs at least one.
+static size_t
+entanglerLowerBound(func::FuncOp entry, const CompilerTarget& target,
+                    const SiteMap& sites,
+                    std::optional<CompilerTarget::GateKind> family) {
+  size_t count = 0;
+  const auto walk = walkLiveGates(entry, [&](UnitaryOpInterface gate) {
+    auto* operation = gate.getOperation();
+    if (!gate.isTwoQubit()) {
+      return WalkResult::skip();
+    }
+    const auto isNative = [&] {
+      const auto placement = getOperationSites(gate.getInputQubits(), &sites);
+      return NativeCostAnalysis::nativeOrientation(gate, target,
+                                                   knownSites(placement))
+          .has_value();
+    };
+    if (isa<SWAPOp>(operation)) {
+      // A native SWAP contributes to the total but not to a CX or CZ bound.
+      if (!isNative()) {
+        count += 3;
+      } else if (!family) {
+        ++count;
+      }
+    } else if (auto* body = singleControlledGate(operation);
+               isa_and_present<XOp, ZOp>(body)) {
+      using enum CompilerTarget::GateKind;
+      if (!family || *family == (isa<XOp>(body) ? CX : CZ) || !isNative()) {
+        ++count;
+      }
+    }
+    return WalkResult::skip();
+  });
   return walk.wasInterrupted() ? 0 : count;
 }
 
@@ -1778,8 +1845,8 @@ struct TargetNativeSynthesisPass final
     : impl::TargetNativeSynthesisBase<TargetNativeSynthesisPass> {
   using TargetNativeSynthesisBase::TargetNativeSynthesisBase;
 
-  TargetNativeSynthesisPass(bool cleanup, detail::RoutingCutoff* cutoff)
-      : cleanup_(cleanup), cutoff_(cutoff) {}
+  TargetNativeSynthesisPass(bool cleanup, detail::RoutingScore* score)
+      : cleanup_(cleanup), score_(score) {}
 
 protected:
   void runOnOperation() override {
@@ -1869,20 +1936,34 @@ protected:
         return;
       }
     }
-    if (cutoff_ != nullptr && targetBasis && targetBasis->entangler &&
+    if (score_ != nullptr && targetBasis && targetBasis->entangler &&
         targetBasis->singleQubit == CompilerTarget::SingleQubitBasis::U &&
         llvm::all_of(target.synthesisEntanglers(), [](const auto& gate) {
           using enum CompilerTarget::GateKind;
           return gate.gate == CX || gate.gate == CZ;
         })) {
-      const auto bound = entanglerLowerBound(mqt::getEntryPoint(moduleOp),
-                                             target, *sites, cutoff_->family);
-      if (bound > cutoff_->estimate ||
-          (!cutoff_->family && bound == cutoff_->estimate)) {
-        cutoff_->lowerBound = bound;
-        // Stop the comparison pipeline before conformance sees partial IR.
-        signalPassFailure();
-        return;
+      auto entry = mqt::getEntryPoint(moduleOp);
+      // The target compilation pipeline still needs conformance checking.
+      if (!cleanup_ && llvm::hasSingleElement(moduleOp.getOps()) &&
+          entry.getBody().hasOneBlock() &&
+          llvm::all_of(target.operations(), [](const auto& operation) {
+            return operation.siteTuples().empty();
+          })) {
+        score_->counts = countNativeRecipes(entry, target, *sites, analysis);
+        if (score_->counts) {
+          return;
+        }
+      }
+      if (score_->estimate) {
+        const auto bound =
+            entanglerLowerBound(entry, target, *sites, score_->family);
+        if (bound > *score_->estimate ||
+            (!score_->family && bound == *score_->estimate)) {
+          score_->lowerBound = bound;
+          // Stop the comparison pipeline before conformance sees partial IR.
+          signalPassFailure();
+          return;
+        }
       }
     }
     if (targetBasis &&
@@ -1989,7 +2070,7 @@ protected:
 
 private:
   bool cleanup_ = false;
-  detail::RoutingCutoff* cutoff_ = nullptr;
+  detail::RoutingScore* score_ = nullptr;
 };
 
 struct VerifyTargetConformancePass final
@@ -2066,15 +2147,15 @@ std::unique_ptr<Pass> createFuseTwoQubitGates(const CompilerTarget& target) {
 
 void detail::populateNativeSynthesis(OpPassManager& pm,
                                      bool forTargetCompilation,
-                                     RoutingCutoff* cutoff) {
+                                     RoutingScore* score) {
   if (forTargetCompilation) {
     pm.addPass(createCanonicalizerPass());
     // Reuse unchanged classical reads before native synthesis splits their
     // uses.
     pm.addPass(createCSEPass());
   }
-  pm.addPass(std::make_unique<TargetNativeSynthesisPass>(forTargetCompilation,
-                                                         cutoff));
+  pm.addPass(
+      std::make_unique<TargetNativeSynthesisPass>(forTargetCompilation, score));
   if (forTargetCompilation) {
     pm.addPass(createVerifyTargetConformance());
   }

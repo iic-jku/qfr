@@ -64,16 +64,22 @@ createDecomposeMultiControlled(const CompilerTarget& target,
                                uint64_t minQubits = 3);
 
 namespace detail {
-/// Stop a finalist after fusion when its proven minimum reaches the estimated
-/// cost of its competitor. A family bound must strictly exceed that cost.
-struct RoutingCutoff {
-  size_t estimate;
-  std::optional<CompilerTarget::GateKind> family;
+/// Results for a temporary routing copy. Standalone mapping can count the
+/// selected recipes directly. Otherwise a lower bound can stop a comparison
+/// at the competitor's estimated total (strictly above it for a family).
+struct RoutingScore {
+  struct Counts {
+    size_t cx = 0;
+    size_t cz = 0;
+  };
+  std::optional<Counts> counts = std::nullopt;
+  std::optional<size_t> estimate = std::nullopt;
+  std::optional<CompilerTarget::GateKind> family = std::nullopt;
   std::optional<size_t> lowerBound = std::nullopt;
 };
 
 void populateNativeSynthesis(OpPassManager& pm, bool forTargetCompilation,
-                             RoutingCutoff* cutoff = nullptr);
+                             RoutingScore* score = nullptr);
 
 /// Score mapped finalists with the synthesis pipeline used by target
 /// compilation.

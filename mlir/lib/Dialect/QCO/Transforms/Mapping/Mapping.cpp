@@ -1185,7 +1185,7 @@ private:
     }
     /// The projected route wins a tie. Its challenger must also preserve
     /// every gate family, including those absent from the lower bound.
-    [[nodiscard]] bool rulesOut(const detail::RoutingCutoff& cutoff) const {
+    [[nodiscard]] bool rulesOut(const detail::RoutingScore& cutoff) const {
       if (!cutoff.family) {
         return total <= *cutoff.lowerBound;
       }
@@ -1197,11 +1197,10 @@ private:
     }
   };
 
-  /// Count native two-qubit operations after lowering a complete candidate
-  /// route.
+  /// Score a routed copy using the native synthesis pipeline.
   std::optional<EntanglerCounts>
   emittedEntanglers(ModuleOp moduleOp, const Layout<QubitIndex>& layout,
-                    Environment& env, detail::RoutingCutoff* cutoff = nullptr) {
+                    Environment& env, detail::RoutingScore* cutoff = nullptr) {
     ScopedDiagnosticHandler silence(
         &getContext(), [thread = std::this_thread::get_id()](Diagnostic&) {
           return success(std::this_thread::get_id() == thread);
@@ -1232,11 +1231,20 @@ private:
       return std::nullopt;
     }
     PassManager pm(&getContext());
-    detail::populateNativeSynthesis(pm, forTargetCompilation_, cutoff);
+    detail::RoutingScore unbounded;
+    auto* score = cutoff != nullptr ? cutoff : &unbounded;
+    detail::populateNativeSynthesis(pm, forTargetCompilation_, score);
     if (failed(pm.run(*candidate))) {
       return std::nullopt;
     }
     EntanglerCounts counts;
+    if (score->counts) {
+      const auto [cx, cz] = *score->counts;
+      counts.byGate[{CtrlOp::getBaseSymbol(), XOp::getBaseSymbol()}] = cx;
+      counts.byGate[{CtrlOp::getBaseSymbol(), ZOp::getBaseSymbol()}] = cz;
+      counts.total = cx + cz;
+      return counts;
+    }
     mqt::getEntryPoint(*candidate)
         .walk<WalkOrder::PreOrder>([&](UnitaryOpInterface gate) {
           if (gate.isTwoQubit() && !isa<BarrierOp>(gate)) {
@@ -1807,7 +1815,7 @@ private:
           best->observed.first < projectedBest->observed.first;
       const size_t limited = limitIncumbent ? 0 : 1;
       const size_t exact = 1 - limited;
-      detail::RoutingCutoff cutoff{
+      detail::RoutingScore cutoff{
           .estimate = finalists[exact]->observed.first,
           .family = limitIncumbent ? std::optional{entanglers.front().gate}
                                    : std::nullopt,

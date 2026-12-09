@@ -443,11 +443,13 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     differ from final synthesis. When the best physical estimate and the
     projected search cost select different layouts, the pass compares the finalists
     on temporary copies, concurrently when multithreading is enabled. With a U
-    basis and CX or CZ synthesis entanglers, surviving controlled X, controlled
-    Z, and SWAP gates give a lower bound after two-qubit fusion. A finalist
-    can stop there if the other route's verified counts rule it out. The
-    projected winner keeps ties. The alternative must emit fewer two-qubit gates
-    in total without increasing any individual two-qubit gate family.
+    basis and CX or CZ synthesis entanglers, standalone mapping can count
+    the selected decompositions of controlled X, controlled Z, and SWAP gates
+    after two-qubit fusion. This requires unrestricted gate placements and
+    live wires. Otherwise a lower bound can still rule out a finalist when
+    compared with verified counts for the other route. The projected winner
+    keeps ties. The alternative must emit fewer two-qubit gates in total without
+    increasing any individual two-qubit gate family.
 
     If native scoring is unavailable, the candidate uses its forward traversal's
     SWAP count as a fallback. Candidates with an available native estimate rank

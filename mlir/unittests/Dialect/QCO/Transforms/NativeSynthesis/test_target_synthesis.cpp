@@ -825,6 +825,35 @@ TEST_F(TargetSynthesisTest, SwapUsesOnlyCxOnBidirectionalSites) {
   }
 }
 
+TEST_F(TargetSynthesisTest, RoutingScoreMatchesMixedNativeEmission) {
+  auto program = build([](QCOProgramBuilder& builder) {
+    auto [a, b] = builder.cx(builder.staticQubit(0), builder.staticQubit(1));
+    builder.sink(a);
+    builder.swap(b, builder.staticQubit(2));
+    return llvm::SmallVector<Value>{};
+  });
+  const auto target =
+      valid(Target::create(3, Connectivity::allToAll(),
+                           NativeOperations::fromOperations({
+                               valid(OperationCapability::create("u", 1, 3)),
+                               valid(OperationCapability::create("cx", 2, 0)),
+                               valid(OperationCapability::create("cz", 2, 0)),
+                           })));
+  attachTestEnvironment(*program, target);
+  auto emitted = OwningOpRef<ModuleOp>(program->clone());
+  mlir::qco::detail::RoutingScore score;
+  mlir::PassManager manager(context.get());
+  mlir::qco::detail::populateNativeSynthesis(manager, false, &score);
+  ASSERT_TRUE(mlir::succeeded(manager.run(*program)));
+  ASSERT_TRUE(score.counts);
+  EXPECT_EQ(countOps<SWAPOp>(*program), 1U);
+
+  ASSERT_TRUE(mlir::succeeded(
+      runPass(*emitted, mlir::qco::createTargetNativeSynthesis())));
+  EXPECT_EQ(score.counts->cx, countOps<XOp>(*emitted));
+  EXPECT_EQ(score.counts->cz, countOps<ZOp>(*emitted));
+}
+
 TEST_F(TargetSynthesisTest, NativeSwapDoesNotSpendTheFinalistCxBudget) {
   auto program = build([](QCOProgramBuilder& builder) {
     builder.swap(builder.staticQubit(0), builder.staticQubit(1));
@@ -838,7 +867,7 @@ TEST_F(TargetSynthesisTest, NativeSwapDoesNotSpendTheFinalistCxBudget) {
                                valid(OperationCapability::create("swap", 2, 0)),
                            })));
   attachTestEnvironment(*program, target);
-  mlir::qco::detail::RoutingCutoff cutoff{
+  mlir::qco::detail::RoutingScore cutoff{
       .estimate = 0,
       .family = Target::GateKind::CX,
   };

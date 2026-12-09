@@ -309,11 +309,14 @@ route, it uses the number of inserted SWAPs. The search can cancel inverse gates
 adjacent on the original wires. If that estimate and the estimate on the routed
 wires select different layouts, the mapper compares their native gate counts. It
 switches layouts only if the total falls and no two-qubit gate family increases.
-On U/CX and U/CZ targets, including targets that offer both entanglers, a lower
-bound after two-qubit fusion can rule out a finalist before native synthesis
-finishes. Set `MappingOptions.trials` and `CompilationOptions.seed` for
-reproducible choices. `MappingOptions.search_memory_limit` bounds node storage
-for each routing search. See {doc}`QCO` for details.
+On U/CX and U/CZ targets, including targets that offer both entanglers,
+standalone mapping can count the native gates selected after two-qubit fusion
+without emitting them. If a route needs further synthesis, a lower bound can
+still rule it out once the other route's counts are known.
+
+Set `MappingOptions.trials` and `CompilationOptions.seed` for reproducible
+choices. `MappingOptions.search_memory_limit` bounds node storage for each
+routing search. See {doc}`QCO` for details.
 
 ### Custom pass sequences
 
