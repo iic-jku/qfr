@@ -3118,6 +3118,29 @@ TEST_F(TargetSynthesisTest,
       *moduleOp, target, mlir::qco::createVerifyTargetConformance())));
 }
 
+TEST_F(TargetSynthesisTest, PropagatesZFramesOnControlsOfCX) {
+  const auto target =
+      valid(Target::create(2, Connectivity::allToAll(),
+                           NativeOperations::fromOperations({
+                               valid(OperationCapability::create("rz", 1, 1)),
+                               valid(OperationCapability::create("sx", 1, 0)),
+                               valid(OperationCapability::create("cx", 2, 0)),
+                           })));
+  auto expected = build([](QCOProgramBuilder& builder) {
+    auto control = builder.rz(0.7, builder.staticQubit(0));
+    auto targetWire = builder.rz(0.37, builder.staticQubit(1));
+    auto [c, t] = builder.cx(control, targetWire);
+    builder.sink(builder.rz(-0.7, c));
+    builder.sink(builder.rz(-0.37, t));
+    return llvm::SmallVector<Value>{};
+  });
+  OwningOpRef<ModuleOp> actual = expected->clone();
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *actual, target, mlir::qco::createTargetNativeSynthesis())));
+  EXPECT_EQ(countOps<RZOp>(*actual), 2U);
+  expectEquivalent(expected, actual);
+}
+
 TEST_F(TargetSynthesisTest, ZFramesRequireUnrestrictedRZOnEverySite) {
   for (const std::string support :
        {"uniform", "sitewise", "partial", "fixed", "unrestricted"}) {
