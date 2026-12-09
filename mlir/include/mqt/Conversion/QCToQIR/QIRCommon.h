@@ -27,7 +27,6 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
-#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -63,11 +62,8 @@ struct LoweringState {
   [[nodiscard]] LogicalResult nameNativeCall(LLVM::CallOp call, StringRef name,
                                              ValueRange qubits) const;
 
-  /// Returned result-register arrays that reject non-measurement stores.
-  llvm::SmallSetVector<Value, 4> resultArrays;
-
   /// CBit accesses whose register is backed by a result array.
-  DenseSet<Operation*> returnedCBitAccesses;
+  DenseSet<Operation*> resultBackedAccesses;
 
   /// Cache static qubit pointers for reuse
   DenseMap<int64_t, Value> staticQubits;
@@ -205,8 +201,9 @@ inline constexpr auto QIR_FUSED_STORE_ATTR = "qir.fused_store";
 /// distinct constant index of the same register.
 ///
 /// With \p allowComputedOutputs, returned registers use Boolean storage when
-/// they contain computed bits or fusion cannot preserve their stores and
-/// returned measurement snapshots. Otherwise these cases fail.
+/// an access may observe an initial zero, or fusion cannot preserve the stores
+/// and returned measurement snapshots. Forwarded handles that meet at a
+/// selection or branch use a common storage type.
 /// With writable results enabled in \p state, these stores retain Result
 /// arrays and write Boolean values into their slots instead.
 /// Boolean scalar outputs remain function results until output recording.

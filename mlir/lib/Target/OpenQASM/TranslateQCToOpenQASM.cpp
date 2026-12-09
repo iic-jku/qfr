@@ -973,7 +973,7 @@ private:
             isOutput ? outputName(requested) : classicalRegisterName(requested),
         .width = width,
         .output = isOutput,
-        .initialization = cbit::requiresZeroInitialization(alloc)
+        .initialization = cbit::mayObserveInitialZero(alloc)
                               ? cbit::Initialization::Zero
                               : cbit::Initialization::Undefined,
     };

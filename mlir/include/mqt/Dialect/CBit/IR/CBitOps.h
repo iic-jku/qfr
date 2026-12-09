@@ -19,6 +19,8 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
+#include "llvm/ADT/DenseSet.h"
+
 #include <cstdint>
 #include <variant>
 
@@ -31,9 +33,13 @@ namespace mlir::cbit {
 void validateStaticRegisterIndex(Value reg,
                                  const std::variant<int64_t, Value>& index);
 
-/// Whether the allocation's zero initializer may be observed before a full
-/// write.
-[[nodiscard]] bool requiresZeroInitialization(AllocOp alloc);
+/// Checks whether an access may observe the allocation's initial zero.
+///
+/// If so, `overwritten` receives the static indices already written before
+/// the first potentially observing access.
+[[nodiscard]] bool
+mayObserveInitialZero(AllocOp alloc,
+                      llvm::SmallDenseSet<int64_t>* overwritten = nullptr);
 
 /// Populates patterns that decompose whole-register operations into static
 /// bit loads, stores, and ordinary integer arithmetic.

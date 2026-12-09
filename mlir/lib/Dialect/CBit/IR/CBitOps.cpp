@@ -127,7 +127,8 @@ void mlir::cbit::validateStaticRegisterIndex(
   }
 }
 
-bool mlir::cbit::requiresZeroInitialization(AllocOp alloc) {
+bool mlir::cbit::mayObserveInitialZero(
+    AllocOp alloc, llvm::SmallDenseSet<int64_t>* overwritten) {
   if (alloc.getInitialization() != Initialization::Zero) {
     return false;
   }
@@ -150,18 +151,26 @@ bool mlir::cbit::requiresZeroInitialization(AllocOp alloc) {
     if (isa<WriteOp>(user)) {
       return false;
     }
+    if (auto load = dyn_cast<LoadOp>(user)) {
+      if (auto index = getConstantIntValue(load.getIndex());
+          index && written.contains(*index)) {
+        continue;
+      }
+    }
     auto store = dyn_cast<StoreOp>(user);
-    if (!store || store.getReg() != alloc.getResult()) {
-      return true;
+    if (!store) {
+      break;
     }
-    const auto index = getConstantIntValue(store.getIndex());
-    if (!index || *index < 0 || *index >= width) {
-      return true;
+    if (auto index = getConstantIntValue(store.getIndex());
+        index && *index >= 0 && *index < width) {
+      written.insert(*index);
+      if (std::cmp_equal(written.size(), width)) {
+        return false;
+      }
     }
-    written.insert(*index);
-    if (std::cmp_equal(written.size(), width)) {
-      return false;
-    }
+  }
+  if (overwritten != nullptr) {
+    *overwritten = std::move(written);
   }
   return true;
 }

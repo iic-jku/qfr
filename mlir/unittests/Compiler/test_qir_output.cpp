@@ -210,6 +210,60 @@ TEST_F(CompilerPipelineTest, PreservesUnwrittenBitsAcrossAdaptiveQIRPipelines) {
   }
 }
 
+TEST_F(CompilerPipelineTest, KeepsUnrelatedMeasurementFusedWhenHandlesMerge) {
+  const auto supported = llvm::cantFail(
+      PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
+  for (const bool writable : {false, true}) {
+    SCOPED_TRACE(writable);
+    QCProgramBuilder builder(context.get());
+    builder.initialize();
+    auto first = builder.allocClassicalBitRegister(1, "first");
+    auto independent = builder.allocClassicalBitRegister(1, "independent");
+    auto unwritten = builder.allocClassicalBitRegister(1, "unwritten");
+    auto qubit = builder.allocQubit();
+    builder.x(qubit);
+    auto measurement = builder.measure(qubit, first, 0);
+    builder.storeClassicalBit(measurement, independent, 0);
+    auto selected =
+        arith::SelectOp::create(builder, measurement, unwritten, first);
+    auto selectedBit = builder.loadClassicalBit(selected, 0);
+    auto input = QCProgram::fromModule(
+        context,
+        builder.finalize({first, independent, unwritten, selectedBit}));
+    MQT_ASSERT_SUCCESS(input);
+    auto payload = llvm::cantFail(PayloadSpecification::create(
+        supported.format(), supported.capabilities().vec(),
+        /*optionalCapabilitiesKnown=*/writable));
+    attachTargetEnvironment(input->module(),
+                            {makeUnrestrictedTarget(), std::move(payload)});
+
+    auto output = std::move(*input).intoQIR(QIRProfile::Adaptive);
+    MQT_ASSERT_SUCCESS(output);
+    auto ir = std::move(*output).intoLLVMIR();
+    MQT_ASSERT_SUCCESS(ir);
+    EXPECT_EQ(StringRef(*ir).count(
+                  "call void @__quantum__rt__result_array_record_output("),
+              writable ? 3U : 1U);
+    EXPECT_EQ(StringRef(*ir).contains("!\"writable_results\", i1 true"),
+              writable);
+    if (!writable) {
+      // The independent output owns the only Result slot. There is no scratch
+      // slot for a measurement that failed to fuse.
+      EXPECT_TRUE(StringRef(*ir).contains("\"required_num_results\"=\"1\""));
+    }
+
+    std::string recorded;
+    llvm::raw_string_ostream sink(recorded);
+    auto session = value(::qir::JitSession::create(
+        *ir, "merged-registers", ::qir::Execution::Sampling, 42, &sink));
+    std::vector<std::string> samples;
+    ASSERT_EQ(value(session->sample(2, samples)), 0);
+    EXPECT_EQ(samples, std::vector<std::string>(2, "1100"));
+    EXPECT_TRUE(
+        StringRef(recorded).contains("OUTPUT\tRESULT_ARRAY\t1\tindependent\n"));
+  }
+}
+
 TEST_F(CompilerPipelineTest, QIRCleanupPromotesClassicalStorage) {
   auto qc = QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.1;
 qubit q;

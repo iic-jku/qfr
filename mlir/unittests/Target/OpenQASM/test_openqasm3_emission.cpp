@@ -920,6 +920,8 @@ TEST(OpenQASM3EmissionTest, OmitsOnlyOverwrittenRegisterInitialization) {
     source += R"mlir(
         %measured = qc.measure %q : !qc.qubit -> i1
         cbit.store %measured, %bits[%zero] : !cbit.reg<2>
+        %assigned = cbit.load %bits[%zero] : !cbit.reg<2>
+        scf.if %assigned { qc.x %q : !qc.qubit }
     )mlir";
     if (mode != 1) {
       source += "cbit.store %measured, %bits[%one] : !cbit.reg<2>";

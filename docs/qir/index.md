@@ -335,9 +335,9 @@ temporaries local, or use OpenQASM or jeff interchange for wider scalar program
 outputs.
 
 Base Profile requires every recorded bit to come from a measurement. Static QIR
-Results have no specified initial value. Adaptive compilation uses
-zero-initialized Boolean storage for a returned register when a read or the
-output can observe an unwritten bit that defaults to zero.
+Results have no specified initial value. When a read or output can observe an
+initial zero, Adaptive compilation initializes the register in Boolean storage
+or writes the zero to its Result slots on targets that support writable Results.
 
 Measurements and CBit allocations must be in the entry function. A returned
 scalar measurement can share Result storage with a register only when constant

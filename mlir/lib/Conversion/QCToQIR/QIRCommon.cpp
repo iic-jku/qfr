@@ -74,6 +74,8 @@
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/EquivalenceClasses.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
@@ -940,17 +942,9 @@ SmallVector<cbit::StoreOp> getFusedStores(qc::MeasureOp measure) {
 /// Static QIR result IDs have no specified initial value.
 static void initializeWritableRegister(cbit::AllocOp alloc,
                                        OpBuilder& builder) {
-  DenseSet<int64_t> assigned;
-  for (auto* user : alloc->getUsers()) {
-    auto store = dyn_cast<cbit::StoreOp>(user);
-    if (!store || store->getBlock() != alloc->getBlock()) {
-      // A read or forwarded handle may observe the register before a store.
-      assigned.clear();
-      break;
-    }
-    if (auto index = getConstantIntValue(store.getIndex())) {
-      assigned.insert(*index);
-    }
+  llvm::SmallDenseSet<int64_t> assigned;
+  if (!cbit::mayObserveInitialZero(alloc, &assigned)) {
+    return;
   }
   builder.setInsertionPointAfter(alloc);
   Value zero;
@@ -963,6 +957,282 @@ static void initializeWritableRegister(cbit::AllocOp alloc,
       cbit::StoreOp::create(builder, alloc.getLoc(), zero, alloc, index);
     }
   }
+}
+
+using RegisterForwarding = DenseMap<Value, SmallVector<Value>>;
+
+static RegisterForwarding collectRegisterForwarding(func::FuncOp function) {
+  RegisterForwarding forwarding;
+  const auto connect = [&](Value source, Value dest) {
+    if (isa<cbit::RegisterType>(source.getType())) {
+      forwarding[source].push_back(dest);
+    }
+  };
+  function.walk([&](Operation* op) {
+    if (auto select = dyn_cast<arith::SelectOp>(op)) {
+      connect(select.getTrueValue(), select.getResult());
+      connect(select.getFalseValue(), select.getResult());
+    } else if (auto branch = dyn_cast<BranchOpInterface>(op)) {
+      for (auto [i, successor] : llvm::enumerate(op->getSuccessors())) {
+        auto operands = branch.getSuccessorOperands(i);
+        for (auto [source, dest] :
+             llvm::zip_equal(operands.getForwardedOperands(),
+                             successor->getArguments().drop_front(
+                                 operands.getProducedOperandCount()))) {
+          connect(source, dest);
+        }
+      }
+    } else if (auto branch = dyn_cast<RegionBranchOpInterface>(op)) {
+      RegionBranchSuccessorMapping mapping;
+      branch.getSuccessorOperandInputMapping(mapping);
+      for (const auto& [operand, inputs] : mapping) {
+        for (auto input : inputs) {
+          connect(operand->get(), input);
+        }
+      }
+    }
+  });
+  return forwarding;
+}
+
+// Follow each physical representation to the accesses that can receive it.
+static LogicalResult
+classifyRegisterAccesses(func::FuncOp function,
+                         const RegisterForwarding& forwarding,
+                         LoweringState& state) {
+  constexpr unsigned booleanStorage = 1U;
+  constexpr unsigned resultStorage = 2U;
+  DenseMap<Value, unsigned> representations;
+  SmallVector<Value> worklist;
+  for (const auto& [alloc, index] : state.cregIndices) {
+    auto reg = alloc->getResult(0);
+    representations[reg] =
+        state.cregs[index].booleanStorage ? booleanStorage : resultStorage;
+    worklist.push_back(reg);
+  }
+  while (!worklist.empty()) {
+    auto source = worklist.pop_back_val();
+    auto edges = forwarding.find(source);
+    if (edges == forwarding.end()) {
+      continue;
+    }
+    const auto incoming = representations.lookup(source);
+    for (auto dest : edges->second) {
+      auto& storage = representations[dest];
+      if ((storage | incoming) != storage) {
+        storage |= incoming;
+        worklist.push_back(dest);
+      }
+    }
+  }
+  bool invalid = false;
+  const auto classify = [&](Operation* access, Value reg) {
+    const auto storage = representations.lookup(reg);
+    if (storage == (resultStorage | booleanStorage)) {
+      access->emitOpError("adaptive QIR conversion cannot merge returned and "
+                          "local CBit registers");
+      invalid = true;
+    } else if (storage == resultStorage) {
+      if (isa<cbit::StoreOp>(access) && !state.useWritableResults) {
+        access->emitOpError(
+            "adaptive QIR conversion does not support non-measurement writes "
+            "to returned CBit registers");
+        invalid = true;
+      } else {
+        state.resultBackedAccesses.insert(access);
+      }
+    }
+  };
+  function.walk([&](cbit::LoadOp load) { classify(load, load.getReg()); });
+  function.walk([&](cbit::StoreOp store) {
+    if (!store->hasAttr(QIR_FUSED_STORE_ATTR)) {
+      classify(store, store.getReg());
+    }
+  });
+  return failure(invalid);
+}
+
+// A separately returned measurement must survive later writes to its slot.
+static bool preservesScalarOutputs(ArrayRef<cbit::StoreOp> stores,
+                                   const LoweringState& state) {
+  if (state.measuredResults.empty() ||
+      llvm::none_of(stores, [&](cbit::StoreOp store) {
+        return state.measuredResults.contains(store.getValue().getDefiningOp());
+      })) {
+    return true;
+  }
+  DenseSet<Value> dynamicallyWritten;
+  DenseMap<std::pair<Value, int64_t>, Value> contents;
+  for (auto store : stores) {
+    if (auto index = getConstantIntValue(store.getIndex())) {
+      auto [it, inserted] =
+          contents.try_emplace({store.getReg(), *index}, store.getValue());
+      if (!inserted && it->second != store.getValue()) {
+        it->second = {};
+      }
+    } else {
+      dynamicallyWritten.insert(store.getReg());
+    }
+  }
+  return llvm::all_of(stores, [&](cbit::StoreOp store) {
+    if (!state.measuredResults.contains(store.getValue().getDefiningOp())) {
+      return true;
+    }
+    auto index = getConstantIntValue(store.getIndex());
+    return index && !dynamicallyWritten.contains(store.getReg()) &&
+           contents.lookup({store.getReg(), *index}) == store.getValue();
+  });
+}
+
+static LogicalResult planRegisterStorage(func::FuncOp function,
+                                         LoweringState& state, bool adaptive,
+                                         IRRewriter& rewriter) {
+  if (adaptive && state.cregs.empty()) {
+    return success();
+  }
+  RegisterForwarding forwarding;
+  if (adaptive && llvm::any_of(state.cregIndices, [](const auto& item) {
+        return llvm::any_of(item.first->getUsers(), [](Operation* user) {
+          return !isa<cbit::LoadOp, cbit::StoreOp, func::ReturnOp>(user);
+        });
+      })) {
+    forwarding = collectRegisterForwarding(function);
+  }
+  llvm::EquivalenceClasses<Value> aliases;
+  for (const auto& [source, destinations] : forwarding) {
+    for (auto dest : destinations) {
+      aliases.unionSets(source, dest);
+    }
+  }
+  const auto groupOf = [&](Value reg) {
+    return aliases.contains(reg) ? aliases.getLeaderValue(reg) : reg;
+  };
+
+  const bool needsBooleanFallback = adaptive && !state.useWritableResults;
+  DenseSet<Value> booleanGroups;
+  if (needsBooleanFallback) {
+    for (const auto& [alloc, index] : state.cregIndices) {
+      if (state.cregs[index].record &&
+          cbit::mayObserveInitialZero(cast<cbit::AllocOp>(alloc))) {
+        booleanGroups.insert(groupOf(alloc->getResult(0)));
+      }
+    }
+  }
+
+  llvm::MapVector<Value, SmallVector<cbit::StoreOp>> groups;
+  auto walked = function.walk([&](cbit::StoreOp store) {
+    auto alloc = store.getReg().getDefiningOp<cbit::AllocOp>();
+    if (!alloc && !adaptive) {
+      store.emitError(
+          "QIR conversion requires direct CBit register allocations");
+      return WalkResult::interrupt();
+    }
+    if (alloc && state.cregs[state.cregIndices.at(alloc)].record) {
+      groups[groupOf(store.getReg())].push_back(store);
+    }
+    return WalkResult::advance();
+  });
+  if (walked.wasInterrupted()) {
+    return failure();
+  }
+
+  DominanceInfo dominance(function);
+  DenseMap<Block*, DenseSet<Operation*>> candidates;
+  const auto fusionFailure = [&](cbit::StoreOp store,
+                                 MeasureOp measure) -> StringRef {
+    if (!measure) {
+      return "QIR conversion does not support non-measurement stores to "
+             "returned CBit registers";
+    }
+    if (measure->getBlock() == store->getBlock()) {
+      bool unobstructed = measure->getNextNode() == store.getOperation();
+      if (!unobstructed) {
+        auto [it, inserted] = candidates.try_emplace(store->getBlock());
+        if (inserted) {
+          it->second = findStoreFusionCandidates(store->getBlock());
+        }
+        unobstructed = it->second.contains(store);
+      }
+      if (unobstructed &&
+          (dominance.dominates(store.getIndex(), measure) ||
+           succeeded(moveValueDefinitions(rewriter, store.getIndex(), measure,
+                                          dominance)))) {
+        return {};
+      }
+    }
+    return "QIR output cannot fuse this measurement/store pair: require the "
+           "same block, an index available or safely computable before "
+           "measurement, and no intervening classical memory effects";
+  };
+  DenseSet<Value> claimedMeasurements;
+  for (const auto& [group, stores] : groups) {
+    if (booleanGroups.contains(group)) {
+      continue;
+    }
+    if (!state.useWritableResults && !preservesScalarOutputs(stores, state)) {
+      if (needsBooleanFallback) {
+        booleanGroups.insert(group);
+        continue;
+      }
+      return stores.front()->emitError(
+          "returned scalar measurement cannot share overwritten register "
+          "storage; require distinct constant store indices");
+    }
+
+    // Commit a group's fusions together. A Boolean group claims no measurement.
+    DenseMap<Value, std::pair<Value, Value>> destinations;
+    SmallVector<cbit::StoreOp> fused;
+    for (auto store : stores) {
+      auto measure = store.getValue().getDefiningOp<MeasureOp>();
+      if (state.useWritableResults &&
+          (!measure || state.measuredResults.contains(measure))) {
+        continue;
+      }
+      auto reason = fusionFailure(store, measure);
+      if (reason.empty()) {
+        const std::pair<Value, Value> slot{store.getReg(), store.getIndex()};
+        if (!claimedMeasurements.contains(measure) &&
+            destinations.try_emplace(measure, slot).first->second == slot) {
+          fused.push_back(store);
+          continue;
+        }
+        reason = "a measurement result cannot be stored in multiple classical "
+                 "register locations during QIR conversion";
+      }
+      if (!adaptive) {
+        return store.emitError(reason);
+      }
+      if (needsBooleanFallback) {
+        booleanGroups.insert(group);
+        break;
+      }
+    }
+    if (booleanGroups.contains(group)) {
+      continue;
+    }
+    for (auto store : fused) {
+      auto measure = store.getValue().getDefiningOp<MeasureOp>();
+      auto* alloc = store.getReg().getDefiningOp();
+      if (alloc->getBlock() == measure->getBlock() &&
+          measure->isBeforeInBlock(alloc)) {
+        rewriter.moveOpBefore(alloc, measure);
+      }
+      store->setAttr(QIR_FUSED_STORE_ATTR, rewriter.getUnitAttr());
+      claimedMeasurements.insert(measure);
+    }
+  }
+  if (!adaptive) {
+    return success();
+  }
+  for (const auto& [alloc, index] : state.cregIndices) {
+    auto& reg = state.cregs[index];
+    reg.booleanStorage =
+        !reg.record || booleanGroups.contains(groupOf(alloc->getResult(0)));
+    if (!reg.booleanStorage && state.useWritableResults) {
+      initializeWritableRegister(cast<cbit::AllocOp>(alloc), rewriter);
+    }
+  }
+  return classifyRegisterAccesses(function, forwarding, state);
 }
 
 LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
@@ -1046,8 +1316,6 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     return funcOp.emitError(
         "QIR output requires a single return in the entry function");
   }
-  SmallVector<cbit::StoreOp> consumedStores;
-  DominanceInfo dominance(funcOp);
   IRRewriter rewriter(moduleOp->getContext());
 
   funcOp.walk([&](memref::AllocOp allocOp) {
@@ -1095,10 +1363,6 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
         }
         ++registerCount;
         reg.record = true;
-        // A static QIR Result has no value until it is measured.
-        reg.booleanStorage =
-            allowComputedOutputs &&
-            cbit::requiresZeroInitialization(cast<cbit::AllocOp>(definition));
       }
       state.returnedOutputs.push_back(definition);
     } else if (allowComputedOutputs && operand.getType().isInteger(1)) {
@@ -1113,155 +1377,10 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     }
   }
 
-  if (allowComputedOutputs && !state.useWritableResults) {
-    funcOp.walk([&](cbit::StoreOp storeOp) {
-      auto allocOp = storeOp.getReg().getDefiningOp<cbit::AllocOp>();
-      if (allocOp && !storeOp.getValue().getDefiningOp<MeasureOp>()) {
-        auto& reg = state.cregs[state.cregIndices.at(allocOp.getOperation())];
-        reg.booleanStorage = reg.record;
-      }
-    });
-  }
-
-  const auto preserveStore = [&](size_t registerIndex) {
-    if (!allowComputedOutputs) {
-      return false;
-    }
-    if (!state.useWritableResults) {
-      state.cregs[registerIndex].booleanStorage = true;
-    }
-    return true;
-  };
-
-  // Destination register and index of each fused measurement.
-  DenseMap<Operation*, std::pair<size_t, Value>> destinations;
-  DenseMap<Block*, DenseSet<Operation*>> fusionCandidates;
-  funcOp.walk([&](cbit::StoreOp storeOp) {
-    auto allocOp = storeOp.getReg().getDefiningOp<cbit::AllocOp>();
-    if (!allocOp && allowComputedOutputs) {
-      // Adaptive conversion checks forwarded registers after lowering SCF.
-      return;
-    }
-    if (!allocOp) {
-      storeOp.emitError(
-          "QIR conversion requires direct CBit register allocations");
-      hasInvalidMemory = true;
-      return;
-    }
-    const auto registerIndex = state.cregIndices.at(allocOp.getOperation());
-    if (!state.cregs[registerIndex].record ||
-        state.cregs[registerIndex].booleanStorage) {
-      return;
-    }
-    auto measureOp = storeOp.getValue().getDefiningOp<MeasureOp>();
-    if (!measureOp) {
-      if (state.useWritableResults) {
-        return;
-      }
-      storeOp.emitError(
-          "QIR conversion does not support non-measurement stores to "
-          "returned CBit registers");
-      hasInvalidMemory = true;
-      return;
-    }
-    // Writable registers can overwrite a separately returned measurement.
-    if (state.useWritableResults && state.measuredResults.contains(measureOp)) {
-      return;
-    }
-    bool canFuse = measureOp->getBlock() == storeOp->getBlock();
-    if (canFuse && measureOp->getNextNode() != storeOp.getOperation()) {
-      const auto [candidates, newBlock] =
-          fusionCandidates.try_emplace(storeOp->getBlock());
-      if (newBlock) {
-        candidates->second = findStoreFusionCandidates(storeOp->getBlock());
-      }
-      canFuse = candidates->second.contains(storeOp.getOperation());
-    }
-    if (canFuse && !dominance.dominates(storeOp.getIndex(), measureOp)) {
-      canFuse = succeeded(moveValueDefinitions(rewriter, storeOp.getIndex(),
-                                               measureOp, dominance));
-    }
-    if (!canFuse) {
-      if (preserveStore(registerIndex)) {
-        return;
-      }
-      storeOp.emitError("QIR output cannot fuse this measurement/store pair: "
-                        "require the same block, an index available or safely "
-                        "computable before measurement, and no intervening "
-                        "classical memory effects");
-      hasInvalidMemory = true;
-      return;
-    }
-    const auto destination =
-        std::pair<size_t, Value>{registerIndex, storeOp.getIndex()};
-    const auto [it, inserted] =
-        destinations.try_emplace(measureOp.getOperation(), destination);
-    if (!inserted && it->second != destination) {
-      if (preserveStore(registerIndex)) {
-        return;
-      }
-      storeOp.emitError("a measurement result cannot be stored in multiple "
-                        "classical register locations during QIR conversion");
-      hasInvalidMemory = true;
-    }
-    consumedStores.push_back(storeOp);
-  });
-  if (hasInvalidMemory) {
+  if (failed(
+          planRegisterStorage(funcOp, state, allowComputedOutputs, rewriter))) {
     return failure();
   }
-  DenseSet<size_t> sharedRegisters;
-  for (auto* measurement : llvm::make_first_range(state.measuredResults)) {
-    if (auto it = destinations.find(measurement); it != destinations.end()) {
-      sharedRegisters.insert(it->second.first);
-    }
-  }
-  if (!sharedRegisters.empty()) {
-    DenseMap<std::pair<size_t, int64_t>, Operation*> storedMeasurements;
-    DenseSet<size_t> dynamicStores;
-    for (auto store : consumedStores) {
-      const auto reg = state.cregIndices.at(store.getReg().getDefiningOp());
-      if (!sharedRegisters.contains(reg)) {
-        continue;
-      }
-      if (const auto index = getConstantIntValue(store.getIndex())) {
-        auto* value = store.getValue().getDefiningOp();
-        const auto [it, inserted] =
-            storedMeasurements.try_emplace({reg, *index}, value);
-        if (!inserted && it->second != value) {
-          it->second = nullptr;
-        }
-      } else {
-        dynamicStores.insert(reg);
-      }
-    }
-    for (auto* measurement : llvm::make_first_range(state.measuredResults)) {
-      auto it = destinations.find(measurement);
-      if (it == destinations.end()) {
-        continue;
-      }
-      const auto& destination = it->second;
-      const auto index = getConstantIntValue(destination.second);
-      if (!index || dynamicStores.contains(destination.first) ||
-          storedMeasurements.lookup({destination.first, *index}) !=
-              measurement) {
-        if (preserveStore(destination.first)) {
-          continue;
-        }
-        measurement->emitError(
-            "returned scalar measurement cannot share overwritten register "
-            "storage; require distinct constant store indices");
-        hasInvalidMemory = true;
-      }
-    }
-    if (hasInvalidMemory) {
-      return failure();
-    }
-  }
-
-  llvm::erase_if(consumedStores, [&](cbit::StoreOp store) {
-    return state.cregs[state.cregIndices.at(store.getReg().getDefiningOp())]
-        .booleanStorage;
-  });
 
   OpBuilder builder(returnOp);
   auto zero = arith::ConstantIntOp::create(builder, returnOp.getLoc(), 0, 64);
@@ -1270,23 +1389,6 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   funcOp.setFunctionType(FunctionType::get(funcOp.getContext(),
                                            funcOp.getFunctionType().getInputs(),
                                            returnOp.getOperandTypes()));
-  for (auto storeOp : consumedStores) {
-    auto measureOp = storeOp.getValue().getDefiningOp<MeasureOp>();
-    auto allocOp = storeOp.getReg().getDefiningOp<cbit::AllocOp>();
-    if (allocOp->getBlock() == measureOp->getBlock() &&
-        measureOp->isBeforeInBlock(allocOp)) {
-      rewriter.moveOpBefore(allocOp, measureOp);
-    }
-    storeOp->setAttr(QIR_FUSED_STORE_ATTR, rewriter.getUnitAttr());
-  }
-  if (state.useWritableResults) {
-    funcOp.walk([&](cbit::AllocOp alloc) {
-      if (state.cregs[state.cregIndices.at(alloc)].record &&
-          alloc.getInitialization() == cbit::Initialization::Zero) {
-        initializeWritableRegister(alloc, builder);
-      }
-    });
-  }
   return success();
 }
 
