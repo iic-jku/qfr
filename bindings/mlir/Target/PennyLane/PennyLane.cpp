@@ -27,6 +27,7 @@
 #include "nanobind/stl/string.h"
 #include "nanobind/stl/variant.h"
 #include "nanobind/stl/vector.h"
+#include "qdmi/client.h"
 
 #include "llvm/ADT/SmallVector.h"
 
@@ -143,11 +144,8 @@ mlir::QCProgram importCircuit(const nb::object& tape, const nb::object& wires) {
 }
 
 // Contexts outlive Python calls, so byte parameters need owned storage.
-static std::optional<catalyst::JobParameter>
-ownJobParameter(const std::optional<PythonCustomJobParameter>& parameter) {
-  if (!parameter) {
-    return std::nullopt;
-  }
+static catalyst::JobParameter
+ownJobParameter(const PythonCustomJobParameter& parameter) {
   return std::visit(
       [](const auto& value) -> catalyst::JobParameter {
         if constexpr (std::is_same_v<std::decay_t<decltype(value)>,
@@ -159,7 +157,7 @@ ownJobParameter(const std::optional<PythonCustomJobParameter>& parameter) {
           return value;
         }
       },
-      *parameter);
+      parameter);
 }
 
 void registerBindings(nb::module_& m) {
@@ -169,35 +167,23 @@ void registerBindings(nb::module_& m) {
       pennylane, "Context", nb::sig("class Context(_ExecutionContext)"),
       "Retain a QDMI device, target snapshot, and job parameters.")
       .def(nb::new_([](const qdmi::Device& device,
-                       const std::optional<PythonCustomJobParameter>& custom1,
-                       const std::optional<PythonCustomJobParameter>& custom2,
-                       const std::optional<PythonCustomJobParameter>& custom3,
-                       const std::optional<PythonCustomJobParameter>& custom4,
-                       const std::optional<PythonCustomJobParameter>& custom5,
                        const std::optional<JobParameterMap>& customParameters,
                        std::optional<QDMI_Program_Format> programFormat,
                        const std::optional<mlir::CompilationOptions>& options,
                        std::optional<uint32_t> seed) {
-             catalyst::JobParameters parameters{
-                 ownJobParameter(customParameter(
-                     customParameters, CustomJobParameter::Custom1, custom1)),
-                 ownJobParameter(customParameter(
-                     customParameters, CustomJobParameter::Custom2, custom2)),
-                 ownJobParameter(customParameter(
-                     customParameters, CustomJobParameter::Custom3, custom3)),
-                 ownJobParameter(customParameter(
-                     customParameters, CustomJobParameter::Custom4, custom4)),
-                 ownJobParameter(customParameter(
-                     customParameters, CustomJobParameter::Custom5, custom5)),
-             };
+             catalyst::JobParameters parameters{};
+             if (customParameters) {
+               for (const auto& [slot, value] : *customParameters) {
+                 parameters.at(slot - QDMI_JOB_PARAMETER_CUSTOM1) =
+                     ownJobParameter(value);
+               }
+             }
              const nb::gil_scoped_release release;
              return catalyst::Context::create(
                  device, std::move(parameters), programFormat,
                  options.value_or(mlir::CompilationOptions{}), seed);
            }),
-           "device"_a, nb::kw_only(), "custom1"_a = nb::none(),
-           "custom2"_a = nb::none(), "custom3"_a = nb::none(),
-           "custom4"_a = nb::none(), "custom5"_a = nb::none(),
+           "device"_a, nb::kw_only(),
            "custom_parameters"_a.noconvert() = nb::none(),
            "program_format"_a = nb::none(), "options"_a = nb::none(),
            "seed"_a = nb::none(),
@@ -205,11 +191,6 @@ void registerBindings(nb::module_& m) {
 
 Args:
     device: Open QDMI device retained for the context lifetime.
-    custom1: First provider-specific job parameter.
-    custom2: Second provider-specific job parameter.
-    custom3: Third provider-specific job parameter.
-    custom4: Fourth provider-specific job parameter.
-    custom5: Fifth provider-specific job parameter.
     custom_parameters: Provider-specific parameters keyed by slot.
     program_format: Preferred program format, or automatic selection.
     options: Compiler controls for each recorded program, or the defaults.

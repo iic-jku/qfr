@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from mqt.core.mlir import CompilerTarget, OutputFormat, compile_program
-from mqt.core.qdmi import ProgramFormat, builtin_driver, open_ddsim_device
+from mqt.core.qdmi import CustomJobParameter, CustomSessionParameter, ProgramFormat, builtin_driver, open_ddsim_device
 
 
 def test_manifest_registration_and_offline_enumeration(tmp_path: Path) -> None:
@@ -84,7 +84,7 @@ def test_open_device_uses_strict_fresh_sessions() -> None:
     assert first != second
 
     with pytest.raises(RuntimeError, match="Not supported"):
-        builtin_driver.open_device("mqt.ddsim.default", custom4="strict")
+        builtin_driver.open_device("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM4: "strict"})
 
 
 def test_open_device_rejects_conflicting_device_configuration() -> None:
@@ -145,13 +145,14 @@ def test_seeded_adaptive_qir_ignores_worker_budget() -> None:
     script = """
 import json
 import sys
-from mqt.core.qdmi import ProgramFormat, open_ddsim_device
+from mqt.core.qdmi import CustomJobParameter, ProgramFormat, open_ddsim_device
 program = sys.stdin.read()
 device = open_ddsim_device(1)
 results = []
 for workers in (0, 4):
     job = device.submit_job(program, ProgramFormat.QIR_ADAPTIVE_STRING, 1024,
-                            seed=0, custom2=True, custom3=workers)
+                            seed=0, custom_parameters={CustomJobParameter.CUSTOM2: True,
+                                                       CustomJobParameter.CUSTOM3: workers})
     assert job.wait()
     results.append([job.get_counts(), job.get_shots()])
 print(json.dumps(results))
@@ -190,7 +191,13 @@ def test_adaptive_qir_histogram_preserves_bit_order() -> None:
     device = open_ddsim_device(2)
     results = []
     for capture in (False, True):
-        job = device.submit_job(program, ProgramFormat.QIR_ADAPTIVE_STRING, 1024, seed=17, custom2=capture, custom3=4)
+        job = device.submit_job(
+            program,
+            ProgramFormat.QIR_ADAPTIVE_STRING,
+            1024,
+            seed=17,
+            custom_parameters={CustomJobParameter.CUSTOM2: capture, CustomJobParameter.CUSTOM3: 4},
+        )
         assert job.wait()
         counts = job.get_counts()
         assert set(counts) == {"10", "11"}

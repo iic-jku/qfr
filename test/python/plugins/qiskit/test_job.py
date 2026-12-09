@@ -41,7 +41,7 @@ from mqt.core.plugins.qiskit import (
     QDMIJob,
     TranslationError,
 )
-from mqt.core.qdmi import Job, ProgramFormat
+from mqt.core.qdmi import CustomJobParameter, CustomSessionParameter, Job, ProgramFormat
 
 pytestmark = pytest.mark.usefixtures("mock_device_snapshot")
 
@@ -67,7 +67,7 @@ def recording_backend(
     events = []
     submit = device.submit_job
 
-    def submit_one(program: str, program_format: ProgramFormat, num_shots: int) -> MagicMock:
+    def submit_one(program: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> MagicMock:
         original = submit(program, program_format, num_shots)
         width = original.num_clbits
         events.append("submit")
@@ -303,7 +303,7 @@ def test_submission_failure_recovery(
     backend, jobs, _ = recording_backend
     submit = backend.device.submit_job
 
-    def failing_submit(program: str, program_format: ProgramFormat, num_shots: int) -> Job:
+    def failing_submit(program: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> Job:
         if len(jobs) == failed_index:
             raise error
         return submit(program, program_format, num_shots)
@@ -525,7 +525,7 @@ def test_configured_retry_limit(
     backend, jobs, _ = recording_backend
     original = backend.device.submit_job
 
-    def submit(program: str, program_format: ProgramFormat, num_shots: int) -> Job:
+    def submit(program: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> Job:
         handle = original(program, program_format, num_shots)
         jobs[-1].check.side_effect = lambda: Job.Status.FAILED
         return handle
@@ -567,7 +567,7 @@ def test_native_program_group_preserves_circuit_results(
     shared.get_counts.side_effect = lambda program_index: {f"{program_index:02b}": 4}
     native = MagicMock(return_value=shared)
     monkeypatch.setattr(backend.device, "try_submit_job", native)
-    monkeypatch.setattr(backend, "_job_parameters", lambda _options: {"custom1": "native-options"})
+    monkeypatch.setattr(backend, "_job_parameters", lambda _options: {CustomJobParameter.CUSTOM1: "native-options"})
     circuits = [QuantumCircuit(2, 2, name=f"native-{index}") for index in range(3)]
     for circuit in circuits:
         circuit.measure(range(2), range(2))
@@ -583,7 +583,7 @@ def test_native_program_group_preserves_circuit_results(
     assert all(isinstance(program, str) for program in programs)
     assert program_format == ProgramFormat.QASM3
     assert shots == 4
-    assert native.call_args.kwargs == {"custom1": "native-options"}
+    assert native.call_args.kwargs == {"custom_parameters": {CustomJobParameter.CUSTOM1: "native-options"}}
     assert [entry.attempts[0].program_index for entry in job.entries] == [0, 1, 2]
     shared.wait.assert_called_once()
     shared.check.assert_called_once()
@@ -672,7 +672,7 @@ def test_generic_compiled_header(recording_backend: RecordingBackend, width: int
 
 def test_compiled_alternative_format_runs_on_ddsim(monkeypatch: pytest.MonkeyPatch) -> None:
     """Foreign artifacts use supported transports without calibrated snapshots."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="1")
+    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
     circuit = QuantumCircuit(1, 1)
     circuit.x(0)
     circuit.measure(0, 0)
@@ -781,7 +781,7 @@ def test_register_separator_spaces(recording_backend: RecordingBackend, *, memor
 @pytest.mark.parametrize("decline_single", [False, True])
 def test_native_admission_decline_preserves_fallback(monkeypatch: pytest.MonkeyPatch, *, decline_single: bool) -> None:
     """A declined list consumes no attempt; a declined single remains a failure."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="1")
+    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
     calls = []
 
     def submit(_context: object, programs: Sequence[CompiledProgram], shots: int, **_kwargs: object) -> Job | None:
@@ -809,8 +809,8 @@ def test_native_admission_decline_preserves_fallback(monkeypatch: pytest.MonkeyP
 @pytest.mark.parametrize("native_first", [False, True])
 def test_mixed_artifacts_check_a_fresh_destination(monkeypatch: pytest.MonkeyPatch, *, native_first: bool) -> None:
     """A backend-native artifact cannot hide a foreign artifact's fresh preflight."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="4")
-    other = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="8")
+    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "4"})
+    other = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "8"})
     stale = TargetEnvironment.from_device(other.device)
     monkeypatch.setattr(backend, "_environment", stale)
     circuit = QuantumCircuit(1, 1)

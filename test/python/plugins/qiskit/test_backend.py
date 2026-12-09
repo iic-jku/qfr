@@ -43,7 +43,7 @@ from mqt.core.plugins.qiskit import (
     QDMIBackend,
     UnsupportedOperationError,
 )
-from mqt.core.qdmi import Job, ProgramFormat, open_ddsim_device, open_device
+from mqt.core.qdmi import CustomSessionParameter, Job, ProgramFormat, open_ddsim_device, open_device
 from mqt.core.qdmi.builtin_driver import open_device as open_builtin_device
 from mqt.core.typing import QDMISessionParameters
 
@@ -54,7 +54,7 @@ if TYPE_CHECKING:
 @pytest.mark.parametrize("memory", [False, True])
 def test_native_readout_preserves_wide_classical_outputs(*, memory: bool) -> None:
     """Native hex conversion retains projected bits above the machine word size."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="1")
+    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
     circuit = QuantumCircuit(1, 81)
     circuit.x(0)
     circuit.measure(0, 80)
@@ -85,11 +85,7 @@ def test_backend_from_device_id_forwards_session_parameters(monkeypatch: pytest.
         "password": "password",
         "base_url": "https://device.example",
         "device_config": "{}",
-        "custom1": "one",
-        "custom2": "two",
-        "custom3": "three",
-        "custom4": "four",
-        "custom5": "five",
+        "custom_parameters": {CustomSessionParameter.CUSTOM3: "three"},
     }
     backend = QDMIBackend.from_device_id("test.device", **session_parameters)
 
@@ -747,7 +743,7 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
     monkeypatch.setattr(TargetEnvironment, "from_device", lambda *_args, **_kwargs: environment)
     submitted = []
 
-    def submit(payload: str, program_format: ProgramFormat, num_shots: int) -> MagicMock:
+    def submit(payload: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> MagicMock:
         assert program_format == ProgramFormat.IQM_JSON
         submitted.append(payload)
         job = MagicMock()
@@ -820,7 +816,7 @@ def test_seeded_retries_keep_circuit_streams(monkeypatch: pytest.MonkeyPatch, ma
 
 def test_explicit_none_clears_backend_seed() -> None:
     """Omitting the run option inherits the backend seed, including zero."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="1")
+    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
     assert "seed_simulator" in backend.options
     backend.set_options(seed_simulator=0)
     circuit = QuantumCircuit(1, 1)

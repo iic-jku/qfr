@@ -114,9 +114,7 @@ class QDMIJob(JobV1):
         ]
         self._shots = shots
         self._memory = memory
-        self._job_parameters: QDMIJobParameters = job_parameters.copy() if job_parameters is not None else {}
-        if (custom_parameters := self._job_parameters.get("custom_parameters")) is not None:
-            self._job_parameters["custom_parameters"] = dict(custom_parameters)
+        self._job_parameters = dict(job_parameters or {})
         self._result: Result | None = None
         self._result_layouts = tuple(program.result_layout for program in self._programs)
         for header, layout in zip(self._headers, self._result_layouts, strict=True):
@@ -149,13 +147,17 @@ class QDMIJob(JobV1):
             self._shots,
             destination=self._destinations[programs[0].program_format],
             seed=self._batch.seed_for(indices[0]),
-            **self._job_parameters,
+            custom_parameters=self._job_parameters,
         )
 
     def _supports_programs(self, indices: Sequence[int]) -> bool:
         program_format = self._programs[indices[0]].program_format
         return self._context.supports(
-            program_format, len(indices), self._shots, seed=self._batch.seed_for(indices[0]), **self._job_parameters
+            program_format,
+            len(indices),
+            self._shots,
+            seed=self._batch.seed_for(indices[0]),
+            custom_parameters=self._job_parameters,
         )
 
     def collect(self) -> tuple[BatchEntry[ExperimentResult], ...]:

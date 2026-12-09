@@ -26,8 +26,6 @@ from mqt.core.mlir import (
     compile_program,
     submit_program,
 )
-from mqt.core.mlir._pennylane import Context as PennyLaneContext  # ruff: ignore[import-private-name]
-from mqt.core.mlir._qdmi import Context as QDMIContext  # ruff: ignore[import-private-name]
 from mqt.core.qdmi import (
     CustomJobParameter,
     CustomProperty,
@@ -59,11 +57,6 @@ def test_custom_session_parameters(capfd: pytest.CaptureFixture[str]) -> None:
     Session(custom_parameters=parameters)
     assert "Session parameter CUSTOM1" in capfd.readouterr().err
     assert builtin_driver.open_device(device_id, custom_parameters=parameters).qubits_num() == 2
-    with pytest.raises(ValueError, match="custom1"):
-        Session(custom1="2", custom_parameters=parameters)
-    for open_session_device in (open_device, builtin_driver.open_device):
-        with pytest.raises(ValueError, match="custom1"):
-            open_session_device(device_id, custom1="2", custom_parameters=parameters)
 
 
 def test_custom_job_parameters(ddsim_device: Device) -> None:
@@ -75,20 +68,8 @@ def test_custom_job_parameters(ddsim_device: Device) -> None:
             submit(source, ProgramFormat.QASM3, 1, custom_parameters=parameters)
     with pytest.raises(ValueError, match="bytes must not be empty"):
         submit_program(source, target=ddsim_device, num_shots=1, custom_parameters=parameters)
-    with pytest.raises(ValueError, match="custom3"):
-        ddsim_device.submit_job(source, ProgramFormat.QASM3, 1, custom3=1, custom_parameters=parameters)
-
-
-def test_runtime_contexts_validate_typed_job_slots(ddsim_device: Device) -> None:
-    """Apply the same duplicate check to the compiler and Catalyst job contexts."""
-    parameters = {CustomJobParameter.CUSTOM3: 1}
-    context = QDMIContext(ddsim_device)
-    with pytest.raises(ValueError, match="custom3"):
-        context.supports(ProgramFormat.QASM3, 1, 1, custom3=1, custom_parameters=parameters)
-    with pytest.raises(ValueError, match="custom3"):
-        context.try_submit([], 1, custom3=1, custom_parameters=parameters)
-    with pytest.raises(ValueError, match="custom3"):
-        PennyLaneContext(ddsim_device, custom3=1, custom_parameters=parameters)
+    with pytest.raises(TypeError, match="incompatible"):
+        ddsim_device.submit_job(source, ProgramFormat.QASM3, custom_parameters={CustomSessionParameter.CUSTOM3: 1})  # ty: ignore[invalid-argument-type]
 
 
 @pytest.mark.parametrize("parameter", [2**31, -(2**31) - 1])
@@ -97,11 +78,9 @@ def test_custom_integer_overflow_preserves_type(ddsim_device: Device, parameter:
     source = "OPENQASM 3.0; qubit q;"
     for submit in (ddsim_device.submit_job, ddsim_device.try_submit_job):
         with pytest.raises(TypeError, match="incompatible"):
-            submit(source, ProgramFormat.QASM3, 1, custom3=parameter)
-        with pytest.raises(TypeError, match="incompatible"):
             submit(source, ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM3: parameter})
     with pytest.raises(TypeError, match="incompatible"):
-        submit_program(source, target=ddsim_device, custom3=parameter)
+        submit_program(source, target=ddsim_device, custom_parameters={CustomJobParameter.CUSTOM3: parameter})
 
 
 @pytest.fixture
@@ -251,44 +230,58 @@ c = measure q;
 def test_device_submit_job_handles_custom_parameters(ddsim_device: Device) -> None:
     """Test that submit_job forwards custom job parameters to DDSIM."""
     job = ddsim_device.submit_job(
-        "OPENQASM 3.0; qubit q; bit c = measure q;", ProgramFormat.QASM3, 1, seed=7, custom3=2
+        "OPENQASM 3.0; qubit q; bit c = measure q;",
+        ProgramFormat.QASM3,
+        1,
+        seed=7,
+        custom_parameters={CustomJobParameter.CUSTOM3: 2},
     )
     job.wait()
     assert job.check() == Job.Status.DONE
 
     with pytest.raises(RuntimeError, match=r"Setting custom parameter: Not supported\."):
-        ddsim_device.submit_job("OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom1="value")
+        ddsim_device.submit_job(
+            "OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM1: "value"}
+        )
     with pytest.raises(ValueError, match=r"Setting custom parameter: Invalid argument\."):
-        ddsim_device.submit_job("OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom2="value")
+        ddsim_device.submit_job(
+            "OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM2: "value"}
+        )
     with pytest.raises(ValueError, match=r"Setting custom parameter: Invalid argument\."):
-        ddsim_device.submit_job("OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom3="value")
+        ddsim_device.submit_job(
+            "OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM3: "value"}
+        )
     with pytest.raises(RuntimeError, match=r"Setting custom parameter: Not supported\."):
-        ddsim_device.submit_job("OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom4="value")
+        ddsim_device.submit_job(
+            "OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM4: "value"}
+        )
     with pytest.raises(RuntimeError, match=r"Setting custom parameter: Not supported\."):
-        ddsim_device.submit_job("OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom5="value")
+        ddsim_device.submit_job(
+            "OPENQASM 3.0;", ProgramFormat.QASM3, 1, custom_parameters={CustomJobParameter.CUSTOM5: "value"}
+        )
 
 
 @pytest.mark.parametrize("submission", ["text", "binary", "compiled", "source"])
 def test_custom_parameter_bytes_preserve_seed(ddsim_device: Device, submission: str) -> None:
     """Packed native values reach direct and compiler submission unchanged."""
     source = 'OPENQASM 3.0; include "stdgates.inc"; qubit q; bit c; h q; c = measure q;'
-    packed_workers = struct.pack("@i", 1)
-    slots = {CustomJobParameter.CUSTOM3: packed_workers}
+    workers = {CustomJobParameter.CUSTOM3: 1}
+    packed_workers = {CustomJobParameter.CUSTOM3: struct.pack("@i", 1)}
     if submission == "text":
-        expected = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, seed=0, custom3=1)
-        actual = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, seed=0, custom_parameters=slots)
+        expected = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, seed=0, custom_parameters=workers)
+        actual = ddsim_device.submit_job(source, ProgramFormat.QASM3, 64, seed=0, custom_parameters=packed_workers)
     elif submission == "binary":
-        compiled = compile_program(source, output=OutputFormat.QIR_BASE)
-        payload = compiled.to_bitcode()
-        expected = ddsim_device.submit_job(payload, ProgramFormat.QIR_BASE_MODULE, 64, seed=0, custom3=1)
-        actual = ddsim_device.submit_job(payload, ProgramFormat.QIR_BASE_MODULE, 64, seed=0, custom3=packed_workers)
-    elif submission == "compiled":
-        compiled = compile_program(source, target=ddsim_device)
-        expected = submit_program(compiled, target=ddsim_device, num_shots=64, seed=0, custom3=1)
-        actual = submit_program(compiled, target=ddsim_device, num_shots=64, seed=0, custom_parameters=slots)
+        payload = compile_program(source, output=OutputFormat.QIR_BASE).to_bitcode()
+        expected = ddsim_device.submit_job(
+            payload, ProgramFormat.QIR_BASE_MODULE, 64, seed=0, custom_parameters=workers
+        )
+        actual = ddsim_device.submit_job(
+            payload, ProgramFormat.QIR_BASE_MODULE, 64, seed=0, custom_parameters=packed_workers
+        )
     else:
-        expected = submit_program(source, target=ddsim_device, num_shots=64, seed=0, custom3=1)
-        actual = submit_program(source, target=ddsim_device, num_shots=64, seed=0, custom3=packed_workers)
+        program = compile_program(source, target=ddsim_device) if submission == "compiled" else source
+        expected = submit_program(program, target=ddsim_device, num_shots=64, seed=0, custom_parameters=workers)
+        actual = submit_program(program, target=ddsim_device, num_shots=64, seed=0, custom_parameters=packed_workers)
     expected.wait()
     actual.wait()
     assert actual.get_shots() == expected.get_shots()

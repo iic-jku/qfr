@@ -42,7 +42,6 @@ GRAPH_EDGES = ((0, 1), (0, 2), (1, 2), (2, 3))
         (2, {}, 2),
         (["a", "b", "c"], {}, 3),
         (None, {}, 65535),
-        (2, {"custom1": "4"}, 4),
         (2, {"custom_parameters": {CustomSessionParameter.CUSTOM1: "4"}}, 4),
     ],
 )

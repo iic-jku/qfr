@@ -29,6 +29,7 @@
 #include "nanobind/stl/vector.h"      // NOLINT(misc-include-cleaner)
 #include "qdmi/client.h"
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
@@ -47,12 +48,8 @@
 
 namespace mqt {
 using bindings::bindResult;
-using bindings::CustomJobParameter;
-using bindings::customParameter;
-using bindings::CustomSessionParameter;
 using bindings::invoke;
 using bindings::JobParameterMap;
-using bindings::PythonCustomJobParameter;
 using bindings::SessionParameterMap;
 using bindings::toJobParameters;
 
@@ -60,16 +57,6 @@ namespace nb = nanobind;
 using namespace nb::literals;
 
 namespace {
-template <typename Slot>
-void bindCustomSlots(nb::module_& module, const char* name, const char* doc) {
-  nb::enum_<Slot>(module, name, doc)
-      .value("CUSTOM1", Slot::Custom1)
-      .value("CUSTOM2", Slot::Custom2)
-      .value("CUSTOM3", Slot::Custom3)
-      .value("CUSTOM4", Slot::Custom4)
-      .value("CUSTOM5", Slot::Custom5);
-}
-
 using PythonProgram =
     std::variant<std::string, nb::bytes, std::vector<std::string>,
                  std::vector<nb::bytes>>;
@@ -103,13 +90,8 @@ qdmi::SessionConfig makeDriverSessionConfig(
     std::optional<std::filesystem::path> authFile,
     std::optional<std::string> authUrl, std::optional<std::string> username,
     std::optional<std::string> password, std::optional<std::string> projectId,
-    const std::optional<std::string>& custom1,
-    const std::optional<std::string>& custom2,
-    const std::optional<std::string>& custom3,
-    const std::optional<std::string>& custom4,
-    const std::optional<std::string>& custom5,
     const std::optional<SessionParameterMap>& customParameters) {
-  return {
+  qdmi::SessionConfig config{
       .driverPath = std::move(driverPath),
       .token = std::move(token),
       .authFile = std::move(authFile),
@@ -117,17 +99,13 @@ qdmi::SessionConfig makeDriverSessionConfig(
       .username = std::move(username),
       .password = std::move(password),
       .projectId = std::move(projectId),
-      .custom1 = customParameter(customParameters,
-                                 CustomSessionParameter::Custom1, custom1),
-      .custom2 = customParameter(customParameters,
-                                 CustomSessionParameter::Custom2, custom2),
-      .custom3 = customParameter(customParameters,
-                                 CustomSessionParameter::Custom3, custom3),
-      .custom4 = customParameter(customParameters,
-                                 CustomSessionParameter::Custom4, custom4),
-      .custom5 = customParameter(customParameters,
-                                 CustomSessionParameter::Custom5, custom5),
   };
+  if (customParameters) {
+    for (const auto& [slot, value] : *customParameters) {
+      config.custom.at(slot - QDMI_SESSION_PARAMETER_CUSTOM1) = value;
+    }
+  }
+  return config;
 }
 
 [[nodiscard]] auto makeDeviceSessionJson(
@@ -141,11 +119,6 @@ qdmi::SessionConfig makeDriverSessionConfig(
     const std::optional<std::string>& deviceConfig,
     const std::optional<std::filesystem::path>& deviceConfigFile,
     std::optional<uint64_t> requestTimeoutMs,
-    const std::optional<std::string>& custom1,
-    const std::optional<std::string>& custom2,
-    const std::optional<std::string>& custom3,
-    const std::optional<std::string>& custom4,
-    const std::optional<std::string>& custom5,
     const std::optional<SessionParameterMap>& customParameters) -> std::string {
   if (deviceConfig && deviceConfigFile) {
     throw nb::value_error(
@@ -177,21 +150,11 @@ qdmi::SessionConfig makeDriverSessionConfig(
   setString("username", username);
   setString("password", password);
   setString("project-id", projectId);
-  setString("custom1",
-            customParameter(customParameters, CustomSessionParameter::Custom1,
-                            custom1));
-  setString("custom2",
-            customParameter(customParameters, CustomSessionParameter::Custom2,
-                            custom2));
-  setString("custom3",
-            customParameter(customParameters, CustomSessionParameter::Custom3,
-                            custom3));
-  setString("custom4",
-            customParameter(customParameters, CustomSessionParameter::Custom4,
-                            custom4));
-  setString("custom5",
-            customParameter(customParameters, CustomSessionParameter::Custom5,
-                            custom5));
+  if (customParameters) {
+    for (const auto& [slot, value] : *customParameters) {
+      session[llvm::StringRef(qdmi::toString(slot)).lower()] = value;
+    }
+  }
   if (deviceConfig) {
     auto parsed = llvm::json::parse(*deviceConfig);
     if (!parsed) {
@@ -269,11 +232,20 @@ template <class Size, class Read>
 // NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
 void registerQDMI(nb::module_& qdmiModule) {
   qdmiModule.doc() = "QDMI sessions, devices, and jobs.";
-  bindCustomSlots<CustomSessionParameter>(
-      qdmiModule, "CustomSessionParameter",
-      "Provider-defined session parameter slots.");
-  bindCustomSlots<CustomJobParameter>(qdmiModule, "CustomJobParameter",
-                                      "Provider-defined job parameter slots.");
+  nb::enum_<QDMI_Session_Parameter>(qdmiModule, "CustomSessionParameter",
+                                    "Provider-defined session parameter slots.")
+      .value("CUSTOM1", QDMI_SESSION_PARAMETER_CUSTOM1)
+      .value("CUSTOM2", QDMI_SESSION_PARAMETER_CUSTOM2)
+      .value("CUSTOM3", QDMI_SESSION_PARAMETER_CUSTOM3)
+      .value("CUSTOM4", QDMI_SESSION_PARAMETER_CUSTOM4)
+      .value("CUSTOM5", QDMI_SESSION_PARAMETER_CUSTOM5);
+  nb::enum_<QDMI_Job_Parameter>(qdmiModule, "CustomJobParameter",
+                                "Provider-defined job parameter slots.")
+      .value("CUSTOM1", QDMI_JOB_PARAMETER_CUSTOM1)
+      .value("CUSTOM2", QDMI_JOB_PARAMETER_CUSTOM2)
+      .value("CUSTOM3", QDMI_JOB_PARAMETER_CUSTOM3)
+      .value("CUSTOM4", QDMI_JOB_PARAMETER_CUSTOM4)
+      .value("CUSTOM5", QDMI_JOB_PARAMETER_CUSTOM5);
   auto builtinDriver = qdmiModule.def_submodule(
       "builtin_driver", "Configure the MQT Core QDMI driver.");
 
@@ -289,17 +261,11 @@ void registerQDMI(nb::module_& qdmiModule) {
              std::optional<std::string> username,
              std::optional<std::string> password,
              std::optional<std::string> projectId,
-             const std::optional<std::string>& custom1,
-             const std::optional<std::string>& custom2,
-             const std::optional<std::string>& custom3,
-             const std::optional<std::string>& custom4,
-             const std::optional<std::string>& custom5,
              const std::optional<SessionParameterMap>& customParameters) {
             const auto config = makeDriverSessionConfig(
                 std::move(driverPath), std::move(token), std::move(authFile),
                 std::move(authUrl), std::move(username), std::move(password),
-                std::move(projectId), custom1, custom2, custom3, custom4,
-                custom5, customParameters);
+                std::move(projectId), customParameters);
             const nb::gil_scoped_release release;
             new (self) qdmi::Session(
                 invoke([&] { return qdmi::Session::create(config); }));
@@ -308,9 +274,6 @@ void registerQDMI(nb::module_& qdmiModule) {
           "token"_a = std::nullopt, "auth_file"_a = std::nullopt,
           "auth_url"_a = std::nullopt, "username"_a = std::nullopt,
           "password"_a = std::nullopt, "project_id"_a = std::nullopt,
-          "custom1"_a = std::nullopt, "custom2"_a = std::nullopt,
-          "custom3"_a = std::nullopt, "custom4"_a = std::nullopt,
-          "custom5"_a = std::nullopt,
           "custom_parameters"_a.noconvert() = nb::none())
       .def_prop_ro("devices", bindResult(&qdmi::Session::getDevices),
                    nb::call_guard<nb::gil_scoped_release>(),
@@ -332,17 +295,11 @@ void registerQDMI(nb::module_& qdmiModule) {
          std::optional<std::string> username,
          std::optional<std::string> password,
          std::optional<std::string> projectId,
-         const std::optional<std::string>& custom1,
-         const std::optional<std::string>& custom2,
-         const std::optional<std::string>& custom3,
-         const std::optional<std::string>& custom4,
-         const std::optional<std::string>& custom5,
          const std::optional<SessionParameterMap>& customParameters) {
         const auto config = makeDriverSessionConfig(
             std::move(driverPath), std::move(token), std::move(authFile),
             std::move(authUrl), std::move(username), std::move(password),
-            std::move(projectId), custom1, custom2, custom3, custom4, custom5,
-            customParameters);
+            std::move(projectId), customParameters);
         const nb::gil_scoped_release release;
         return invoke(
             [&] { return qdmi::Session::openDevice(deviceId, config); });
@@ -351,9 +308,6 @@ void registerQDMI(nb::module_& qdmiModule) {
       "token"_a = std::nullopt, "auth_file"_a = std::nullopt,
       "auth_url"_a = std::nullopt, "username"_a = std::nullopt,
       "password"_a = std::nullopt, "project_id"_a = std::nullopt,
-      "custom1"_a = std::nullopt, "custom2"_a = std::nullopt,
-      "custom3"_a = std::nullopt, "custom4"_a = std::nullopt,
-      "custom5"_a = std::nullopt,
       "custom_parameters"_a.noconvert() = nb::none(),
       "Open a client-visible device by stable ID in a fresh session.");
 
@@ -751,15 +705,9 @@ when the custom slot is unsupported.)pb");
       [](const qdmi::Device& self, const PythonProgram& program,
          QDMI_Program_Format format, std::optional<size_t> numShots,
          std::optional<uint32_t> seed,
-         const std::optional<PythonCustomJobParameter>& custom1,
-         const std::optional<PythonCustomJobParameter>& custom2,
-         const std::optional<PythonCustomJobParameter>& custom3,
-         const std::optional<PythonCustomJobParameter>& custom4,
-         const std::optional<PythonCustomJobParameter>& custom5,
          const std::optional<JobParameterMap>& customParameters) {
         const auto parameters =
-            toJobParameters(numShots, seed, custom1, custom2, custom3, custom4,
-                            custom5, customParameters);
+            toJobParameters(numShots, seed, customParameters);
         return withProgramPayload(program, [&](const auto& payload) {
           const nb::gil_scoped_release release;
           return invoke(
@@ -768,11 +716,6 @@ when the custom slot is unsupported.)pb");
       },
       "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
       nb::kw_only(), "seed"_a = nb::none(),
-      "custom1"_a.noconvert() = nb::none(),
-      "custom2"_a.noconvert() = nb::none(),
-      "custom3"_a.noconvert() = nb::none(),
-      "custom4"_a.noconvert() = nb::none(),
-      "custom5"_a.noconvert() = nb::none(),
       "custom_parameters"_a.noconvert() = nb::none(),
       "Submit one program or an ordered list with common parameters.");
 
@@ -781,15 +724,9 @@ when the custom slot is unsupported.)pb");
       [](const qdmi::Device& self, const PythonProgram& program,
          QDMI_Program_Format format, std::optional<size_t> numShots,
          std::optional<uint32_t> seed,
-         const std::optional<PythonCustomJobParameter>& custom1,
-         const std::optional<PythonCustomJobParameter>& custom2,
-         const std::optional<PythonCustomJobParameter>& custom3,
-         const std::optional<PythonCustomJobParameter>& custom4,
-         const std::optional<PythonCustomJobParameter>& custom5,
          const std::optional<JobParameterMap>& customParameters) {
         const auto parameters =
-            toJobParameters(numShots, seed, custom1, custom2, custom3, custom4,
-                            custom5, customParameters);
+            toJobParameters(numShots, seed, customParameters);
         return withProgramPayload(program, [&](const auto& payload) {
           const nb::gil_scoped_release release;
           return invoke(
@@ -798,11 +735,6 @@ when the custom slot is unsupported.)pb");
       },
       "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
       nb::kw_only(), "seed"_a = nb::none(),
-      "custom1"_a.noconvert() = nb::none(),
-      "custom2"_a.noconvert() = nb::none(),
-      "custom3"_a.noconvert() = nb::none(),
-      "custom4"_a.noconvert() = nb::none(),
-      "custom5"_a.noconvert() = nb::none(),
       "custom_parameters"_a.noconvert() = nb::none(),
       "Return no job only when the device rejects the program before "
       "submission.");
@@ -1077,16 +1009,10 @@ The first call fixes the MQT Core QDMI driver configuration.)pb");
          const std::optional<std::string>& deviceConfig,
          const std::optional<std::filesystem::path>& deviceConfigFile,
          std::optional<uint64_t> requestTimeoutMs,
-         const std::optional<std::string>& custom1,
-         const std::optional<std::string>& custom2,
-         const std::optional<std::string>& custom3,
-         const std::optional<std::string>& custom4,
-         const std::optional<std::string>& custom5,
          const std::optional<SessionParameterMap>& customParameters) {
         const auto config = makeDeviceSessionJson(
             baseUrl, token, authFile, authUrl, username, password, projectId,
-            deviceConfig, deviceConfigFile, requestTimeoutMs, custom1, custom2,
-            custom3, custom4, custom5, customParameters);
+            deviceConfig, deviceConfigFile, requestTimeoutMs, customParameters);
         const nb::gil_scoped_release release;
         return invoke([&] {
           return qdmi::builtin_driver::openDevice(deviceId, config, driverPath);
@@ -1099,9 +1025,6 @@ The first call fixes the MQT Core QDMI driver configuration.)pb");
       "project_id"_a = std::nullopt, "device_config"_a = std::nullopt,
       "device_config_file"_a = std::nullopt,
       "request_timeout_ms"_a.noconvert() = nb::none(),
-      "custom1"_a = std::nullopt, "custom2"_a = std::nullopt,
-      "custom3"_a = std::nullopt, "custom4"_a = std::nullopt,
-      "custom5"_a = std::nullopt,
       "custom_parameters"_a.noconvert() = nb::none(),
       "Open an independent device session with the MQT Core QDMI driver.");
 }

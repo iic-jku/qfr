@@ -21,8 +21,8 @@ from typing_extensions import override
 
 from mqt.core import UntestedVersionWarning
 from mqt.core.mlir import CompilationOptions, QCProgram, TargetEnvironment, serialize_program
+from mqt.core.qdmi import CustomSessionParameter, ProgramFormat
 from mqt.core.qdmi import Job as QDMIJobHandle
-from mqt.core.qdmi import ProgramFormat
 from mqt.core.qdmi.builtin_driver import open_device
 
 if TYPE_CHECKING:
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
     from mqt.core.mlir import CompiledProgram
     from mqt.core.plugins.pennylane import QDMIDevice
-    from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
+    from mqt.core.typing import QDMISessionParameters
 
 
 @pytest.fixture(scope="module")
@@ -44,7 +44,11 @@ def ddsim_device() -> partial[QDMIDevice]:
     """
     from mqt.core.plugins.pennylane import QDMIDevice
 
-    return partial[QDMIDevice](QDMIDevice, "mqt.ddsim.default", session_parameters={"custom1": "16"})
+    return partial[QDMIDevice](
+        QDMIDevice,
+        "mqt.ddsim.default",
+        session_parameters={"custom_parameters": {CustomSessionParameter.CUSTOM1: "16"}},
+    )
 
 
 @pytest.mark.parametrize("installed", ["0.14.1", "0.15.0rc1", "1.0.0rc1", "1.0.0"])
@@ -61,7 +65,7 @@ def test_validates_configuration_and_width() -> None:
     """Reject invalid configuration before executing a circuit."""
     from mqt.core.plugins.pennylane import PennyLaneConfigurationError, QDMIDevice
 
-    provider = open_device("mqt.ddsim.default", custom1="16")
+    provider = open_device("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "16"})
     with pytest.raises(PennyLaneConfigurationError, match="unknown"):
         QDMIDevice(
             "mqt.ddsim.default",
@@ -75,8 +79,8 @@ def test_validates_configuration_and_width() -> None:
         QDMIDevice("mqt.ddsim.default", device=provider)
     with pytest.raises(PennyLaneConfigurationError, match="session_parameters"):
         QDMIDevice(device=provider, session_parameters={"token": "unused"})
-    with pytest.raises(PennyLaneConfigurationError, match=r"Unknown QDMI job parameter.*seed"):
-        QDMIDevice(device=provider, job_parameters=cast("QDMIJobParameters", {"seed": 42}))
+    with pytest.raises(PennyLaneConfigurationError, match="incompatible"):
+        QDMIDevice(device=provider, job_parameters={"seed": 42})  # ty: ignore[invalid-argument-type] Exercise a non-slot key.
 
 
 @pytest.mark.parametrize("value", [-1, True])
@@ -121,7 +125,7 @@ def test_native_groups_preserve_heterogeneous_shot_partitions() -> None:
 
     from mqt.core.plugins.pennylane import QDMIDevice
 
-    provider = open_device("mqt.ddsim.default", custom1="16")
+    provider = open_device("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "16"})
     device = QDMIDevice(device=provider, wires=2)
     assert device.qdmi_device is provider
     tapes = (
@@ -301,7 +305,9 @@ def test_subclass_observes_each_compiled_program() -> None:
             self.programs.append(program)
             return program
 
-    device = RecordingDevice("mqt.ddsim.default", wires=2, session_parameters={"custom1": "16"})
+    device = RecordingDevice(
+        "mqt.ddsim.default", wires=2, session_parameters={"custom_parameters": {CustomSessionParameter.CUSTOM1: "16"}}
+    )
     device.programs = []
     tapes = (
         qp.tape.QuantumScript([qp.X(1)], [qp.sample(wires=[1, 0])], shots=2),

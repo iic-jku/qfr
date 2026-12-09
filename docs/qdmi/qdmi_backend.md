@@ -241,11 +241,11 @@ job ID alone cannot recover frontend outputs.
 ### Device-specific execution options
 
 Backend subclasses declare options in `_default_options` and validate/encode
-them in `_job_parameters(options)` as QDMI `custom1` through `custom5`. The hook
-receives merged defaults and run overrides, excluding the base options `shots`,
-`memory`, `seed_simulator`, and `max_retries`. It runs before submission;
-unknown option names fail. The base backend defines no provider-specific option
-names.
+them in `_job_parameters(options)` as a mapping keyed by `CustomJobParameter`.
+The hook receives merged defaults and run overrides, excluding the base options
+`shots`, `memory`, `seed_simulator`, and `max_retries`. It runs before
+submission; unknown option names fail. The base backend defines no
+provider-specific option names.
 
 `backend.set_options(...)` also sets defaults for primitives. Sampler accepts
 `run_options={...}`; Estimator uses backend defaults.

@@ -118,7 +118,7 @@ class PennyLaneJob:
             [self._program(index) for index in indices],
             shots,
             seed=self._batch.seed_for(indices[0]),
-            **self._job_parameters,
+            custom_parameters=self._job_parameters,
         )
 
     def _supports_programs(self, indices: Sequence[int]) -> bool:
@@ -128,7 +128,7 @@ class PennyLaneJob:
             len(indices),
             shots,
             seed=self._batch.seed_for(indices[0]),
-            **self._job_parameters,
+            custom_parameters=self._job_parameters,
         )
 
     def _local_result(self, tape_index: int, shots: int) -> object:

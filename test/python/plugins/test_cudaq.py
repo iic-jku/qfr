@@ -40,7 +40,7 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
 
     from mqt.core import mlir
     from mqt.core.mlir._qdmi import Context  # ruff: ignore[import-private-name]
-    from mqt.core.qdmi import Job
+    from mqt.core.qdmi import CustomJobParameter, Job
 
     monkeypatch.setattr(cudaq, "has_target", lambda _: False)
 
@@ -86,9 +86,12 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
         failed = Mock(spec=Job)
         failed.wait.return_value = True
         failed.check.return_value = Job.Status.FAILED
-        monkeypatch.setattr(Context, "try_submit", lambda *_args, **_kwargs: failed)
+        assert set_target("mqt.ddsim.default", job_custom1="provider-option") is not None
+        submit = Mock(return_value=failed)
+        monkeypatch.setattr(Context, "try_submit", submit)
         with pytest.raises(RuntimeError, match=r"QDMI job did not complete successfully .*FAILED"):
             cudaq.sample(implicit, angle, shots_count=16)
+        assert submit.call_args.kwargs["custom_parameters"] == {CustomJobParameter.CUSTOM1: "provider-option"}
     finally:
         cudaq.reset_target()
 

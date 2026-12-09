@@ -29,7 +29,7 @@ from mqt.core.mlir import (
     sample,
     submit_program,
 )
-from mqt.core.qdmi import CustomProperty, Job, ProgramFormat, open_ddsim_device
+from mqt.core.qdmi import CustomJobParameter, CustomProperty, Job, ProgramFormat, open_ddsim_device
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -87,7 +87,12 @@ def test_computed_classical_outputs(ddsim_device: Device, program_format: Progra
     """
     capture = program_format == ProgramFormat.QIR_ADAPTIVE_MODULE
     job = submit_program(
-        source, target=ddsim_device, program_format=program_format, num_shots=4, seed=17, custom2=capture
+        source,
+        target=ddsim_device,
+        program_format=program_format,
+        num_shots=4,
+        seed=17,
+        custom_parameters={CustomJobParameter.CUSTOM2: capture},
     )
     assert job.wait()
     assert job.get_counts() == {"01001": 4}
@@ -606,7 +611,12 @@ def test_qir_results(ddsim_device: Device, program_format: ProgramFormat, *, cap
     """QIR sampling exposes counts, shots, captured records, and eligible retained states."""
     source = 'OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; h q[0]; bit[2] c = measure q;'
     job = submit_program(
-        source, target=ddsim_device, program_format=program_format, num_shots=8, seed=7, custom2=capture
+        source,
+        target=ddsim_device,
+        program_format=program_format,
+        num_shots=8,
+        seed=7,
+        custom_parameters={CustomJobParameter.CUSTOM2: capture},
     )
     assert job.wait()
     shots = job.get_shots()
@@ -648,7 +658,13 @@ def test_qir_output_capture_requires_qir_sampling(
             cast("Sequence[str] | Sequence[bytes]", [payload]),
             program_format,
             num_shots=shots,
-            custom2=True,
+            custom_parameters={CustomJobParameter.CUSTOM2: True},
         )
     with pytest.raises(RuntimeError, match=r"Submitting job: Not supported\."):
-        submit_program(BELL, target=ddsim_device, program_format=program_format, num_shots=shots, custom2=True)
+        submit_program(
+            BELL,
+            target=ddsim_device,
+            program_format=program_format,
+            num_shots=shots,
+            custom_parameters={CustomJobParameter.CUSTOM2: True},
+        )

@@ -116,9 +116,8 @@ device = builtin_driver.open_device(
 )
 ```
 
-The `custom1` through `custom5` keywords are also accepted. Provide each slot
-through one form. A provider can give a slot a descriptive name by using the
-slot as the value of its own enum and passing that member's `.value` as the key.
+Providers can publish descriptive names as aliases of these enum members. Pass
+the aliases directly as mapping keys. Omit a key to use the provider default.
 
 Manifest registration, listing configured IDs without opening devices, and
 opening a single configured device use MQT Core driver extensions. Use the
@@ -212,12 +211,10 @@ report `QDMI_ERROR_INVALIDARGUMENT` for the seed parameter or property.
 
 Pass `custom_parameters` with {py:class}`mqt.core.qdmi.CustomJobParameter` keys
 to {py:meth}`mqt.core.qdmi.Device.submit_job` or
-{py:func}`mqt.core.mlir.submit_program`. Use the device's documented types. The
-`custom1` through `custom5` keywords are also accepted. Provide each slot
-through one form. Strings include a null terminator; `bool`, `int`, and `float`
-use C++ `bool`, `int`, and `double`. Integers outside the C++ `int` range raise
-`TypeError`. For a custom parameter containing device-defined binary data, pass
-nonempty `bytes`:
+{py:func}`mqt.core.mlir.submit_program`. Use the device's documented types.
+Strings include a null terminator; `bool`, `int`, and `float` use C++ `bool`,
+`int`, and `double`. Integers outside the C++ `int` range raise `TypeError`. For
+a custom parameter containing device-defined binary data, pass nonempty `bytes`:
 
 ```python
 from mqt.core.qdmi import CustomJobParameter
@@ -250,9 +247,9 @@ for device_id in device_ids():
 ```
 
 All session keywords map to standard QDMI parameters. They are `token`,
-`auth_file`, `auth_url`, `username`, `password`, `project_id`, and `custom1`
-through `custom5`. The selected driver defines validation, precedence, and the
-meaning of these values.
+`auth_file`, `auth_url`, `username`, `password`, `project_id`, and
+`custom_parameters` keyed by `CustomSessionParameter`. The selected driver
+defines validation, precedence, and the meaning of these values.
 
 Use `Device.is_fully_connected()` to check whether every ordered pair of
 distinct sites is coupled. Use `Operation.is_applicable_everywhere()` to check

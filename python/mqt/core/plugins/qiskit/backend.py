@@ -44,7 +44,7 @@ from mqt.core.plugins.qiskit.exceptions import (
     UnsupportedOperationError,
 )
 from mqt.core.plugins.qiskit.job import QDMIJob
-from mqt.core.qdmi import open_ddsim_device
+from mqt.core.qdmi import CustomJobParameter, open_ddsim_device
 from mqt.core.qdmi.builtin_driver import open_device
 
 if TYPE_CHECKING:
@@ -207,7 +207,7 @@ class QDMIBackend(BackendV2):
         """
         return Options(shots=1024, memory=False, max_retries=0)
 
-    def _job_parameters(self, options: Mapping[str, object]) -> QDMIJobParameters:  # ruff:ignore[no-self-use]
+    def _job_parameters(self, options: Mapping[str, object]) -> QDMIJobParameters | None:  # ruff:ignore[no-self-use]
         """Validate and encode backend-specific execution options before submission.
 
         Subclasses declare supported options in :meth:`_default_options` and
@@ -222,7 +222,7 @@ class QDMIBackend(BackendV2):
             options: Effective execution options for every circuit in this run.
 
         Returns:
-            Custom keyword arguments for :meth:`~mqt.core.qdmi.Device.submit_job`.
+            Custom parameters for :meth:`~mqt.core.qdmi.Device.submit_job`, or None for device defaults.
 
         Raises:
             CircuitValidationError: If an option has no submission mapping.
@@ -230,7 +230,7 @@ class QDMIBackend(BackendV2):
         if options:
             msg = f"Unsupported execution options: {', '.join(sorted(options))}"
             raise CircuitValidationError(msg)
-        return {}
+        return None
 
     def _build_target(self) -> Target:
         """Project the shared device snapshot into Qiskit's physical positions.
@@ -479,4 +479,4 @@ class DDSIMBackend(QDMIBackend):
         if isinstance(workers, bool) or not isinstance(workers, Integral) or int(workers) not in range(2**31):
             msg = "max_workers must be an integer from 0 to 2147483647 (0 selects automatic concurrency)"
             raise ValueError(msg)
-        return {"custom3": int(workers)}
+        return {CustomJobParameter.CUSTOM3: int(workers)}

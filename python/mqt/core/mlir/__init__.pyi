@@ -606,12 +606,7 @@ class CompilerTarget:
         username: str | None = None,
         password: str | None = None,
         project_id: str | None = None,
-        custom1: str | None = None,
-        custom2: str | None = None,
-        custom3: str | None = None,
-        custom4: str | None = None,
-        custom5: str | None = None,
-        custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str | None] | None = None,
+        custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str] | None = None,
     ) -> CompilerTarget:
         """Open a device through :func:`mqt.core.qdmi.open_device` and snapshot its compiler target."""
 
@@ -2095,12 +2090,7 @@ def submit_program(
     num_shots: int = 1024,
     program_format: mqt.core.qdmi.ProgramFormat | None = None,
     seed: int | None = None,
-    custom1: str | bool | float | bytes | None = None,
-    custom2: str | bool | float | bytes | None = None,
-    custom3: str | bool | float | bytes | None = None,
-    custom4: str | bool | float | bytes | None = None,
-    custom5: str | bool | float | bytes | None = None,
-    custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | float | bytes | None] | None = None,
+    custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
     options: CompilationOptions | None = None,
 ) -> mqt.core.qdmi.Job:
     """Compile source or submit a compiled program to a device.
@@ -2108,8 +2098,7 @@ def submit_program(
     ``target`` accepts a registered device ID or an open device. For source input,
     ``program_format`` selects the exact QDMI execution format, including text or
     binary QIR; omitting it selects a supported native format. Pass provider
-    settings in ``custom_parameters`` with ``CustomJobParameter`` keys. Supply each
-    slot through either the mapping or its corresponding keyword.
+    settings in ``custom_parameters`` with ``CustomJobParameter`` keys.
 
     A compiled program reuses its serialized data after checking compatibility with
     the destination. Job results use the device's measurement order. When

@@ -36,11 +36,6 @@ def open_device(
     device_config: str | None = None,
     device_config_file: str | bytes | os.PathLike[str | bytes] | None = None,
     request_timeout_ms: int | None = None,
-    custom1: str | None = None,
-    custom2: str | None = None,
-    custom3: str | None = None,
-    custom4: str | None = None,
-    custom5: str | None = None,
-    custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str | None] | None = None,
+    custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str] | None = None,
 ) -> mqt.core.qdmi.Device:
     """Open an independent device session with the MQT Core QDMI driver."""

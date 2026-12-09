@@ -128,21 +128,21 @@ QCO programs and Adaptive QIR programs can run shots in parallel. For Adaptive
 QIR with local controlled-gate arguments, each worker can group shots that
 follow the same measurement path. Terminal sampling uses one simulation for all
 shots. Set `QDMI_DEVICE_JOB_PARAMETER_CUSTOM3` to a `size_t` maximum worker
-count (`custom3` in Python). Zero selects automatic allocation; one selects
-serial execution. For QCO and short QIR programs, automatic allocation uses
-roughly one worker per 256 shots, up to eight. Large QIR programs with shareable
-JIT code may use up to 32 workers. The DDSIM device reserves one CPU slot for
-each active program process and shares its remaining slots among their shot
-workers. Programs in one native job each receive at most their share of the
-budget. Set `MQT_CORE_DD_WORKER_BUDGET` to a positive integer before starting
-the parent process to cap the total active slots; the default uses LLVM's
-physical-core-aware thread strategy. An invalid value falls back to that
-default. Each host process has its own budget; coordinate separate host
+count (`CustomJobParameter.CUSTOM3` in Python). Zero selects automatic
+allocation; one selects serial execution. For QCO and short QIR programs,
+automatic allocation uses roughly one worker per 256 shots, up to eight. Large
+QIR programs with shareable JIT code may use up to 32 workers. The DDSIM device
+reserves one CPU slot for each active program process and shares its remaining
+slots among their shot workers. Programs in one native job each receive at most
+their share of the budget. Set `MQT_CORE_DD_WORKER_BUDGET` to a positive integer
+before starting the parent process to cap the total active slots; the default
+uses LLVM's physical-core-aware thread strategy. An invalid value falls back to
+that default. Each host process has its own budget; coordinate separate host
 processes externally. Direct QCO sampling applies the same setting
 independently. For fixed shots, the seed and requested worker setting determine
-sampled outcomes; the number of threads granted does not. Changing `custom3` may
-change those outcomes. Shot order is unspecified. The C++ and Python QDMI
-clients may also pass a nonnegative native `int` to `custom3`.
+sampled outcomes; the number of threads granted does not. Changing the worker
+limit may change those outcomes. Shot order is unspecified. The C++ and Python
+QDMI clients may also pass a nonnegative native `int` for this limit.
 
 ### Program inputs and result order
 
@@ -237,10 +237,10 @@ needed.
 ## QIR output capture
 
 Set `QDMI_DEVICE_JOB_PARAMETER_CUSTOM2` to a `bool` value of `true` before
-submission to capture textual QIR output. In Python, pass `custom2=True` to
-`submit_job` or `submit_program`. This option requires a QIR Base or Adaptive
-program and a positive shot count; other jobs reject it with
-`QDMI_ERROR_NOTSUPPORTED`.
+submission to capture textual QIR output. In Python, pass
+`custom_parameters={CustomJobParameter.CUSTOM2: True}` to `submit_job` or
+`submit_program`. This option requires a QIR Base or Adaptive program and a
+positive shot count; other jobs reject it with `QDMI_ERROR_NOTSUPPORTED`.
 
 After successful execution, `QDMI_JOB_RESULT_CUSTOM1` returns the complete,
 null-terminated output stream. Its reported size includes the terminator. The

@@ -61,13 +61,14 @@ Thus, one execution of five programs gives the same samples as several smaller
 executions of the same programs in the same order, and repeated executions do
 not restart the same random stream. Seeds wrap modulo $2^{32}$. Omit the seed or
 pass `None` for fresh randomness. A generic QDMI device accepts the same option
-when the provider supports seeded execution. Use `job_parameters` for
-provider-specific job options such as `custom1` through `custom5`.
+when the provider supports seeded execution. Use `job_parameters` for a mapping
+of `CustomJobParameter` members to provider-specific values.
 
 DDSIM scopes the session to the number of declared wires. An explicit
-`session_parameters={"custom1": "12"}` sets the session width instead. With
-`wires=None`, the default session exposes all 65,535 sites. See
-[session width](ddsim_device.md#session-width) for the parameter requirements.
+`session_parameters={"custom_parameters": {CustomSessionParameter.CUSTOM1: "12"}}`
+sets the session width instead. With `wires=None`, the default session exposes
+all 65,535 sites. See [session width](ddsim_device.md#session-width) for the
+parameter requirements.
 
 ## Run a QNode
 
@@ -217,6 +218,7 @@ class directly:
 import pennylane as qp
 
 from mqt.core.plugins.pennylane import QDMIDevice
+from mqt.core.qdmi import CustomJobParameter
 
 device_id = "stable ID reported by the QDMI driver"
 device = QDMIDevice(
@@ -227,7 +229,7 @@ device = QDMIDevice(
         "base_url": "https://device.example",
     },
     job_parameters={
-        "custom1": "device-specific job value",
+        CustomJobParameter.CUSTOM1: "device-specific job value",
     },
 )
 ```

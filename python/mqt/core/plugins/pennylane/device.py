@@ -55,10 +55,10 @@ from mqt.core.plugins.pennylane.exceptions import PennyLaneValidationError as Va
 from mqt.core.plugins.pennylane.job import PennyLaneJob
 from mqt.core.qdmi import CustomSessionParameter
 from mqt.core.qdmi.builtin_driver import open_device
-from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
+from mqt.core.typing import QDMISessionParameters
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable, Mapping, Sequence
+    from collections.abc import Hashable, Sequence
 
     from pennylane.measurements import Shots
     from pennylane.tape import QuantumScriptOrBatch
@@ -67,20 +67,9 @@ if TYPE_CHECKING:
     from mqt.core.mlir import CompilationOptions
     from mqt.core.qdmi import Device as QDMIDeviceHandle
     from mqt.core.qdmi import ProgramFormat
+    from mqt.core.typing import QDMIJobParameters
 
 __all__ = ["DDSIMDevice", "QDMIDevice"]
-
-
-def _validate_parameter_names(parameters: Mapping[str, object], allowed: frozenset[str], kind: str) -> None:
-    """Reject unknown QDMI configuration fields before opening or submission.
-
-    Raises:
-        PennyLaneConfigurationError: If an unknown parameter name is present.
-    """
-    unknown = sorted(set(parameters) - allowed)
-    if unknown:
-        msg = f"Unknown QDMI {kind} parameter(s): {', '.join(unknown)}."
-        raise ConfigurationError(msg)
 
 
 def _require_finite_shots(shots: Shots) -> None:
@@ -133,7 +122,7 @@ class QDMIDevice(Device):
             qubits are exposed as consecutive integer wires.
         device: An already-open QDMI device.
         session_parameters: Device-session parameters for the MQT Core QDMI driver.
-        job_parameters: Provider-specific QDMI job keyword arguments.
+        job_parameters: Provider-specific QDMI job parameter values.
         seed: Optional unsigned 32-bit base seed. Each program, including each shot-vector copy,
             advances the device stream across eager and compiled calls.
         max_retries: Maximum automatic replacements per failed entry; disabled by default.
@@ -191,9 +180,10 @@ class QDMIDevice(Device):
         self._max_retries = int(max_retries)
         self.last_job: PennyLaneJob | None = None
         session_parameters = session_parameters or {}
-        job_parameters = job_parameters.copy() if job_parameters is not None else {}
-        _validate_parameter_names(session_parameters, QDMISessionParameters.__optional_keys__, "session")
-        _validate_parameter_names(job_parameters, QDMIJobParameters.__optional_keys__, "job")
+        job_parameters = dict(job_parameters or {})
+        if unknown := session_parameters.keys() - QDMISessionParameters.__optional_keys__:
+            msg = f"Unknown QDMI session parameter(s): {', '.join(sorted(unknown))}."
+            raise ConfigurationError(msg)
 
         if (device_id is None) == (device is None):
             msg = "Specify exactly one of device_id and device."
@@ -227,14 +217,12 @@ class QDMIDevice(Device):
 
         super().__init__(wires=resolved_wires)
         try:
-            if (custom_parameters := job_parameters.get("custom_parameters")) is not None:
-                job_parameters["custom_parameters"] = dict(custom_parameters)
             self._context = Context(
                 self._qdmi_device,
                 program_format=program_format,
                 options=compile_options,
                 seed=seed,
-                **job_parameters,
+                custom_parameters=job_parameters,
             )
         except (RuntimeError, TypeError, ValueError) as exc:
             raise ConfigurationError(str(exc)) from exc
@@ -366,7 +354,7 @@ class DDSIMDevice(QDMIDevice):
         wires: PennyLane wire labels or number of wires. A positive width also
             sets the simulator session width.
         session_parameters: Device-session parameters for the MQT Core QDMI driver.
-        job_parameters: DDSIM custom job keyword arguments.
+        job_parameters: DDSIM custom job parameter values.
         seed: Optional unsigned 32-bit base seed for the device stream.
         max_retries: Maximum automatic replacements per failed entry; disabled by default.
         compile_options: Compiler controls for every program, or the defaults.
@@ -387,7 +375,10 @@ class DDSIMDevice(QDMIDevice):
             width = wires if isinstance(wires, int) else len(wires)
             custom_parameters = (session_parameters or {}).get("custom_parameters") or {}
             if width > 0 and CustomSessionParameter.CUSTOM1 not in custom_parameters:
-                session_parameters = {"custom1": str(int(width)), **(session_parameters or {})}
+                session_parameters = {
+                    **(session_parameters or {}),
+                    "custom_parameters": {**custom_parameters, CustomSessionParameter.CUSTOM1: str(int(width))},
+                }
         super().__init__(
             "mqt.ddsim.default",
             wires=wires,
