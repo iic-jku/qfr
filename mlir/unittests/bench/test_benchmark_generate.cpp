@@ -12,6 +12,7 @@
 #include "bench/JSON.hpp"
 #include "bench/ModularMultiplier.hpp"
 #include "bench/QAE.hpp"
+#include "bench/QFT.hpp"
 #include "bench/QFTAdder.hpp"
 #include "bench/QPE.hpp"
 #include "bench/Shor.hpp"
@@ -134,6 +135,24 @@ static void expectPortableExecution(const Benchmark& benchmark, size_t shots) {
   MQT_ASSERT_SUCCESS(compiled);
   expectQIRSampling(benchmark, std::get<QIRProgram>(std::move(*compiled)),
                     shots);
+}
+
+TEST(GenerateProgramTest,
+     RunsDynamicGHZAndEntangledQFTThroughJeffAndAdaptiveQIR) {
+  for (const size_t width : {1U, 4U, 5U}) {
+    SCOPED_TRACE(width);
+    for (const auto basis : {GHZBasis::Z, GHZBasis::X}) {
+      SCOPED_TRACE(static_cast<int>(basis));
+      expectPortableExecution(llvm::cantFail(GHZ::create({
+                                  .qubits = width,
+                                  .topology = GHZTopology::DynamicLinear,
+                                  .basis = basis,
+                              })),
+                              2048);
+    }
+    expectPortableExecution(llvm::cantFail(QFT::create(QFTOptions::ghz(width))),
+                            2048);
+  }
 }
 
 TEST(GenerateProgramTest, ExecutesRuntimePhasesThroughJeffAndAdaptiveQIR) {

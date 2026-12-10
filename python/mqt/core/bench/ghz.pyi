@@ -21,6 +21,8 @@ class Topology(enum.Enum):
 
     STAR = 1
 
+    DYNAMIC_LINEAR = 2
+
 class Basis(enum.Enum):
     """Measurement basis for GHZ verification."""
 

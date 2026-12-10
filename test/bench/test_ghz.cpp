@@ -49,7 +49,7 @@ TEST(GHZ, RejectsUnsupportedQubitCounts) {
 
 TEST(GHZ, RejectsUnknownEnumValues) {
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-  constexpr auto invalidTopology = static_cast<GHZTopology>(2);
+  constexpr auto invalidTopology = static_cast<GHZTopology>(3);
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   constexpr auto invalidBasis = static_cast<GHZBasis>(2);
   test::expectError(GHZ::create({.qubits = 2, .topology = invalidTopology}),

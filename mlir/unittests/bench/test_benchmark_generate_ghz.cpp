@@ -20,7 +20,8 @@
 namespace mqt::bench {
 
 TEST(GenerateProgramTest, SamplesEveryGHZVariantAgainstReference) {
-  for (const auto topology : {GHZTopology::Linear, GHZTopology::Star}) {
+  for (const auto topology :
+       {GHZTopology::Linear, GHZTopology::Star, GHZTopology::DynamicLinear}) {
     for (const auto basis : {GHZBasis::Z, GHZBasis::X}) {
       SCOPED_TRACE(static_cast<int>(topology));
       SCOPED_TRACE(static_cast<int>(basis));
@@ -31,7 +32,8 @@ TEST(GenerateProgramTest, SamplesEveryGHZVariantAgainstReference) {
 }
 
 TEST(GenerateProgramTest, KeepsLargestGHZStructured) {
-  for (const auto topology : {GHZTopology::Linear, GHZTopology::Star}) {
+  for (const auto topology :
+       {GHZTopology::Linear, GHZTopology::Star, GHZTopology::DynamicLinear}) {
     auto program = generate(llvm::cantFail(GHZ::create({
         .qubits = GHZOptions::MAX_QUBITS,
         .topology = topology,

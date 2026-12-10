@@ -355,6 +355,24 @@ assert benchmark.probability("0011") == 0.0625
 assert benchmark.generate().is_valid
 ```
 
+### Dynamic GHZ preparation
+
+Set the `ghz` topology to `dynamic_linear` to prepare a GHZ state on a line with
+the intermediate measurements and classical feedback used in MQT Bench's
+`ghz_dynamic` circuit. Odd qubits measure the parity between neighboring even
+qubits. The circuit conditionally flips each measured qubit back to zero,
+corrects the even qubits from the preceding parities, and entangles each odd
+qubit with its left neighbor. The benchmark returns the final readout. In the Z
+basis, the all-zero and all-one strings each have probability one half. In the X
+basis, the outcomes are uniform over strings with even parity.
+
+```{code-cell} ipython3
+from mqt.core.bench import ghz
+
+dynamic = ghz.GHZ(ghz.Options(qubits=5, topology=ghz.Topology.DYNAMIC_LINEAR))
+assert dynamic.probability("11111") == 0.5
+```
+
 ### Grover search with weak measurement
 
 The `grover-weak-measurement` family implements the weakly measured Grover
@@ -627,6 +645,22 @@ semiclassical implementation can measure, reset, and reuse a single qubit. Both
 methods produce `qubits` output bits and use the same reference distribution;
 `qubits` is the transform width, not necessarily the number of qubits needed by
 the implementation.
+
+For MQT Bench's `qftentangled` circuit, select a GHZ input with
+`qft.Options.ghz(qubits=n)` or the JSON parameters
+`{"qubits": n, "input": "ghz"}`. The standard QFT transforms the full entangled
+register and reverses the qubit order with terminal swaps. With $N=2^n$, the
+probability of measuring integer $k$ is $2\cos^2(\pi k/N)/N$. It vanishes
+exactly at $k=N/2$. This input supports 1–359 qubits so that every nonzero
+probability fits in a double, including the two bins next to $N/2$.
+
+```{code-cell} ipython3
+from mqt.core.bench import qft
+
+entangled = qft.QFT(qft.Options.ghz(qubits=3))
+assert entangled.probability("000") == 0.25
+assert entangled.probability("100") == 0.0
+```
 
 ### Quantum phase estimation
 

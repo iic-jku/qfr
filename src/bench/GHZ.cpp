@@ -33,7 +33,8 @@ llvm::Expected<GHZ> GHZ::create(GHZOptions options) {
                                    "GHZ qubits must be between 1 and 1000000");
   }
   if (options.topology != GHZTopology::Linear &&
-      options.topology != GHZTopology::Star) {
+      options.topology != GHZTopology::Star &&
+      options.topology != GHZTopology::DynamicLinear) {
     return llvm::createStringError(std::errc::invalid_argument,
                                    "unknown GHZ topology");
   }

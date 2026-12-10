@@ -286,7 +286,11 @@ parseFanOutParameters(const Json& parameters, std::string_view source) {
       !sizeValue(parameters, "qubits", options.qubits, path) ||
       !enumValue<GHZTopology>(
           parameters, "topology", options.topology,
-          {{"linear", GHZTopology::Linear}, {"star", GHZTopology::Star}},
+          {
+              {"linear", GHZTopology::Linear},
+              {"star", GHZTopology::Star},
+              {"dynamic_linear", GHZTopology::DynamicLinear},
+          },
           path) ||
       !enumValue<GHZBasis>(parameters, "basis", options.basis,
                            {{"z", GHZBasis::Z}, {"x", GHZBasis::X}}, path)) {
@@ -444,15 +448,25 @@ parseQAOAParameters(const Json& parameters, std::string_view source) {
   const auto diagnosticSource = std::string(source) + ":$/parameters";
   llvm::json::Path::Root diagnostic(diagnosticSource);
   const llvm::json::Path path(diagnostic);
-  if (!keys(parameters, {"qubits", "period_exponent", "method"}, path) ||
+  if (!keys(parameters, {"qubits", "period_exponent", "method", "input"},
+            path) ||
       !sizeValue(parameters, "qubits", options.qubits, path) ||
-      !sizeValue(parameters, "period_exponent", options.periodExponent, path) ||
+      !enumValue<QFTInput>(
+          parameters, "input", options.input,
+          {{"periodic", QFTInput::Periodic}, {"ghz", QFTInput::GHZ}}, path) ||
+      !sizeValue(parameters, "period_exponent", options.periodExponent, path,
+                 options.input == QFTInput::GHZ) ||
       !enumValue<QFTMethod>(parameters, "method", options.method,
                             {
                                 {"standard", QFTMethod::Standard},
                                 {"semiclassical", QFTMethod::Semiclassical},
                             },
                             path)) {
+    return diagnostic.getError();
+  }
+  if (options.input == QFTInput::GHZ &&
+      parameters.getAsObject()->get("period_exponent") != nullptr) {
+    path.field("period_exponent").report("only applies to periodic input");
     return diagnostic.getError();
   }
   return withParameterSource(source, QFT::create(options));
@@ -582,6 +596,9 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
 }
 
 [[nodiscard]] llvm::StringRef topologyName(const GHZTopology topology) {
+  if (topology == GHZTopology::DynamicLinear) {
+    return "dynamic_linear";
+  }
   return topology == GHZTopology::Linear ? "linear" : "star";
 }
 
@@ -689,6 +706,13 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
 
 [[nodiscard]] Json parametersJSON(const QFT& benchmark) {
   const auto& options = benchmark.options();
+  if (options.input == QFTInput::GHZ) {
+    return llvm::json::Object{
+        {"input", "ghz"},
+        {"method", methodName(options.method)},
+        {"qubits", options.qubits},
+    };
+  }
   return llvm::json::Object{
       {"method", methodName(options.method)},
       {"period_exponent", options.periodExponent},
@@ -816,7 +840,10 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
 }
 
 [[nodiscard]] Json referenceJSON(const QFT& benchmark) {
-  return analyticReferenceJSON(benchmark.output(), "qft_power_of_two_period");
+  return analyticReferenceJSON(benchmark.output(),
+                               benchmark.options().input == QFTInput::GHZ
+                                   ? "qft_ghz"
+                                   : "qft_power_of_two_period");
 }
 
 [[nodiscard]] Json referenceJSON(const QFTAdder& benchmark) {
@@ -1022,7 +1049,10 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
                   "topology",
                   llvm::json::Object{
                       {"default", "linear"},
-                      {"enum", llvm::json::Array{"linear", "star"}},
+                      {
+                          "enum",
+                          llvm::json::Array{"linear", "star", "dynamic_linear"},
+                      },
                   },
               },
           },
@@ -1273,10 +1303,29 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
 }
 
 [[nodiscard]] Json qftInstanceSpecificationSchema() {
+  llvm::json::Object ghzInput{
+      {"required", llvm::json::Array{"input"}},
+      {
+          "properties",
+          llvm::json::Object{{"input", llvm::json::Object{{"const", "ghz"}}}},
+      },
+  };
+  llvm::json::Object ghzProperties{
+      {"qubits", llvm::json::Object{{"maximum", QFTOptions::MAX_GHZ_QUBITS}}},
+      {"method", llvm::json::Object{{"const", "standard"}}},
+      {"period_exponent", false},
+  };
   return baseInstanceSpecificationSchema<QFT>(llvm::json::Object{
       {
           "properties",
           llvm::json::Object{
+              {
+                  "input",
+                  llvm::json::Object{
+                      {"enum", llvm::json::Array{"periodic", "ghz"}},
+                      {"default", "periodic"},
+                  },
+              },
               {
                   "method",
                   llvm::json::Object{
@@ -1302,7 +1351,15 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
               },
           },
       },
-      {"required", llvm::json::Array{"qubits", "period_exponent"}},
+      {"required", llvm::json::Array{"qubits"}},
+      {"if", std::move(ghzInput)},
+      {"then", llvm::json::Object{{"properties", std::move(ghzProperties)}}},
+      {
+          "else",
+          llvm::json::Object{
+              {"required", llvm::json::Array{"period_exponent"}},
+          },
+      },
   });
 }
 
