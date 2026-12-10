@@ -15,7 +15,6 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
-#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -1171,34 +1170,8 @@ private:
     return stats;
   }
 
-  struct EntanglerCounts {
-    size_t total = 0;
-    // For a controlled gate, the body symbol distinguishes CX from CZ.
-    DenseMap<std::pair<StringRef, StringRef>, size_t> byGate;
-    [[nodiscard]] bool improves(const EntanglerCounts& other) const {
-      return total < other.total &&
-             llvm::all_of(
-                 byGate,
-                 [&](const auto& entry) {
-                   return entry.second <= other.byGate.lookup(entry.first);
-                 });
-    }
-    /// The projected route wins a tie. Its challenger must also preserve
-    /// every gate family, including those absent from the lower bound.
-    [[nodiscard]] bool rulesOut(const detail::RoutingScore& cutoff) const {
-      if (!cutoff.family) {
-        return total <= *cutoff.lowerBound;
-      }
-      const auto body = *cutoff.family == CompilerTarget::GateKind::CX
-                            ? XOp::getBaseSymbol()
-                            : ZOp::getBaseSymbol();
-      return total < *cutoff.lowerBound &&
-             total == byGate.lookup({CtrlOp::getBaseSymbol(), body});
-    }
-  };
-
   /// Score a routed copy using the native synthesis pipeline.
-  std::optional<EntanglerCounts>
+  std::optional<size_t>
   emittedEntanglers(ModuleOp moduleOp, const Layout<QubitIndex>& layout,
                     Environment& env, detail::RoutingScore* cutoff = nullptr) {
     ScopedDiagnosticHandler silence(
@@ -1237,30 +1210,18 @@ private:
     if (failed(pm.run(*candidate))) {
       return std::nullopt;
     }
-    EntanglerCounts counts;
-    if (score->counts) {
-      const auto [cx, cz] = *score->counts;
-      counts.byGate[{CtrlOp::getBaseSymbol(), XOp::getBaseSymbol()}] = cx;
-      counts.byGate[{CtrlOp::getBaseSymbol(), ZOp::getBaseSymbol()}] = cz;
-      counts.total = cx + cz;
-      return counts;
+    if (score->count) {
+      return score->count;
     }
+    size_t count = 0;
     mqt::getEntryPoint(*candidate)
         .walk<WalkOrder::PreOrder>([&](UnitaryOpInterface gate) {
           if (gate.isTwoQubit() && !isa<BarrierOp>(gate)) {
-            StringRef bodySymbol;
-            if (auto ctrl = dyn_cast<CtrlOp>(gate.getOperation())) {
-              if (auto body = mqt::getSoleBodyUnitary<UnitaryOpInterface>(
-                      *ctrl.getBody())) {
-                bodySymbol = body.getBaseSymbol();
-              }
-            }
-            ++counts.byGate[{gate.getBaseSymbol(), bodySymbol}];
-            ++counts.total;
+            ++count;
           }
           return WalkResult::skip();
         });
-    return counts;
+    return count;
   }
 
   /// Return true, if a precedes b (or b precedes a for backwards iteration).
@@ -1804,33 +1765,28 @@ private:
       }
     }
     if (best->layout != projectedBest->layout) {
-      // Keep the projected winner on ties and on tradeoffs between native
-      // entanglers, such as a reduction in CZ that would add CX gates.
       auto moduleOp = func->getParentOfType<ModuleOp>();
       const std::array finalists{projectedBest, best};
-      std::array<std::optional<EntanglerCounts>, 2> counts;
-      const auto entanglers = env.target.synthesisEntanglers();
-      const bool limitIncumbent =
-          entanglers.size() == 1 &&
-          best->observed.first < projectedBest->observed.first;
-      const size_t limited = limitIncumbent ? 0 : 1;
+      std::array<std::optional<size_t>, 2> counts;
+      const size_t limited =
+          best->observed.first < projectedBest->observed.first ? 0 : 1;
       const size_t exact = 1 - limited;
       detail::RoutingScore cutoff{
           .estimate = finalists[exact]->observed.first,
-          .family = limitIncumbent ? std::optional{entanglers.front().gate}
-                                   : std::nullopt,
+          .winsTies = limited == 0,
       };
       parallelFor(&getContext(), 0, finalists.size(), [&](size_t i) {
         const size_t index = i == 0 ? exact : limited;
         if (i == 1 && !getContext().isMultithreadingEnabled() &&
             counts[exact]) {
-          cutoff.estimate = counts[exact]->total;
+          cutoff.estimate = counts[exact];
         }
         counts[index] = emittedEntanglers(moduleOp, finalists[index]->layout,
                                           env, i == 1 ? &cutoff : nullptr);
       });
       if (cutoff.lowerBound) {
-        if (counts[exact] && counts[exact]->rulesOut(cutoff)) {
+        if (counts[exact] &&
+            cutoff.cannotWin(*cutoff.lowerBound, *counts[exact])) {
           return {finalists[exact]->layout, finalists[exact]->observed};
         }
         // An estimate can stop speculative work, but only a verified native
@@ -1839,7 +1795,7 @@ private:
             emittedEntanglers(moduleOp, finalists[limited]->layout, env);
       }
       const auto& [incumbent, challenger] = counts;
-      if (!challenger || (incumbent && !challenger->improves(*incumbent))) {
+      if (!challenger || (incumbent && *incumbent <= *challenger)) {
         best = projectedBest;
       }
     }

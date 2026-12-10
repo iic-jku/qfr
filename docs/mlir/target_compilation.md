@@ -305,18 +305,21 @@ control flow.
 
 When placement needs routing trials, the mapper ranks layouts by estimated
 native two-qubit gate count and then by estimated depth. If it cannot estimate a
-route, it uses the number of inserted SWAPs. The search can cancel inverse gates
-adjacent on the original wires. If that estimate and the estimate on the routed
-wires select different layouts, the mapper compares their native gate counts. It
-switches layouts only if the total falls and no two-qubit gate family increases.
-On U/CX and U/CZ targets, including targets that offer both entanglers,
-standalone mapping can count the native gates selected after two-qubit fusion
-without emitting them. If a route needs further synthesis, a lower bound can
-still rule it out once the other route's counts are known.
+route, it uses the number of inserted SWAPs. The search projects out inverse
+pairs that are adjacent on the original wires. The physical estimate cancels
+them only if they also meet on the routed wires. When the estimates favor
+different layouts, the mapper keeps the projected winner unless the alternative
+uses fewer native two-qubit gates in total. Each native two-qubit gate counts
+once, regardless of its family. If only one layout can be scored, it selects
+that layout.
+
+For U/CX, U/CZ and mixed U/CX/CZ targets, standalone mapping can obtain exact
+counts after two-qubit fusion. Target compilation includes conformance checks
+when scoring a route. See {doc}`QCO` for the scoring and early-stop conditions.
 
 Set `MappingOptions.trials` and `CompilationOptions.seed` for reproducible
 choices. `MappingOptions.search_memory_limit` bounds node storage for each
-routing search. See {doc}`QCO` for details.
+routing search.
 
 ### Custom pass sequences
 

@@ -65,17 +65,17 @@ createDecomposeMultiControlled(const CompilerTarget& target,
 
 namespace detail {
 /// Results for a temporary routing copy. Standalone mapping can count the
-/// selected recipes directly. Otherwise a lower bound can stop a comparison
-/// at the competitor's estimated total (strictly above it for a family).
+/// selected recipes directly. A lower bound can stop either finalist once it
+/// loses to the other route, keeping the projected winner on ties.
 struct RoutingScore {
-  struct Counts {
-    size_t cx = 0;
-    size_t cz = 0;
-  };
-  std::optional<Counts> counts = std::nullopt;
+  std::optional<size_t> count = std::nullopt;
   std::optional<size_t> estimate = std::nullopt;
-  std::optional<CompilerTarget::GateKind> family = std::nullopt;
+  bool winsTies = false;
   std::optional<size_t> lowerBound = std::nullopt;
+
+  [[nodiscard]] bool cannotWin(size_t minimum, size_t other) const {
+    return minimum > other || (minimum == other && !winsTies);
+  }
 };
 
 void populateNativeSynthesis(OpPassManager& pm, bool forTargetCompilation,

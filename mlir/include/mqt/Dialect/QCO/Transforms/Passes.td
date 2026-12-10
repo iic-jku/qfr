@@ -439,17 +439,19 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     Counts are static: loop bodies and branch arms contribute their operations
     without execution frequencies. Depth is the maximum within any block; it
     excludes classical scheduling and is not a runtime control-flow bound.
-    General canonicalization and cleanup are not simulated, so the estimate can
-    differ from final synthesis. When the best physical estimate and the
-    projected search cost select different layouts, the pass compares the finalists
-    on temporary copies, concurrently when multithreading is enabled. With a U
-    basis and CX or CZ synthesis entanglers, standalone mapping can count
-    the selected decompositions of controlled X, controlled Z, and SWAP gates
-    after two-qubit fusion. This requires unrestricted gate placements and
-    live wires. Otherwise a lower bound can still rule out a finalist when
-    compared with verified counts for the other route. The projected winner
-    keeps ties. The alternative must emit fewer two-qubit gates in total without
-    increasing any individual two-qubit gate family.
+    When the physical and projected estimates favor different layouts, the
+    pass scores both on temporary copies, concurrently if threading is enabled.
+    It chooses the lower total native two-qubit gate count and keeps the
+    projected winner on ties. If only one finalist can be scored, it selects
+    that layout.
+
+    With a U basis and CX or CZ synthesis entanglers, standalone mapping can
+    count the selected decompositions after two-qubit fusion. This requires
+    unrestricted gate placements and live wires whose remaining two-qubit gates
+    are controlled X, controlled Z or SWAP. Otherwise synthesis can
+    stop early if a lower bound and the other finalist's verified counts
+    establish the winner. Target compilation uses its native synthesis and
+    conformance pipeline to score the finalists.
 
     If native scoring is unavailable, the candidate uses its forward traversal's
     SWAP count as a fallback. Candidates with an available native estimate rank

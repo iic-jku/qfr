@@ -1627,11 +1627,11 @@ walkLiveGates(func::FuncOp entry,
 /// After fusion, local rewrites preserve the entanglers on live wires. For
 /// unrestricted CX/CZ placements we can count the same native recipes that
 /// synthesis would emit, without building their local gates or phases.
-static std::optional<detail::RoutingScore::Counts>
-countNativeRecipes(func::FuncOp entry, const CompilerTarget& target,
-                   const SiteMap& sites, NativeCostAnalysis& analysis) {
-  using enum CompilerTarget::GateKind;
-  detail::RoutingScore::Counts counts;
+static std::optional<size_t> countNativeRecipes(func::FuncOp entry,
+                                                const CompilerTarget& target,
+                                                const SiteMap& sites,
+                                                NativeCostAnalysis& analysis) {
+  size_t count = 0;
   const auto result = walkLiveGates(entry, [&](UnitaryOpInterface gate) {
     auto* operation = gate.getOperation();
     if (isa<BarrierOp, GPhaseOp>(operation)) {
@@ -1650,61 +1650,44 @@ countNativeRecipes(func::FuncOp entry, const CompilerTarget& target,
       return WalkResult::interrupt();
     }
     if (NativeCostAnalysis::nativeOrientation(gate, target, locus)) {
-      if (body == nullptr) {
-        // A native SWAP needs its own entry in the per-family comparison.
-        return WalkResult::interrupt();
-      }
-      ++(isa<XOp>(body) ? counts.cx : counts.cz);
+      ++count;
     } else if (body == nullptr && canEmitSwapAsCX(target, locus)) {
-      counts.cx += 3;
+      count += 3;
     } else {
-      Matrix4x4 matrix;
-      if (!assignTwoQubitOpMatrix(gate, matrix)) {
+      const auto matrix = gate.getUnitaryMatrix<Matrix4x4>();
+      if (!matrix) {
         return WalkResult::interrupt();
       }
-      const auto selected = analysis.decompose(matrix, target, locus);
+      const auto selected = analysis.decompose(*matrix, target, locus);
       if (!selected) {
         return WalkResult::interrupt();
       }
-      (selected->selection.entangler.gate == CX ? counts.cx : counts.cz) +=
-          selected->native->numBasisUses;
+      count += selected->native->numBasisUses;
     }
     return WalkResult::skip();
   });
-  return result.wasInterrupted() ? std::nullopt : std::optional{counts};
+  return result.wasInterrupted() ? std::nullopt : std::optional{count};
 }
 
 /// Bound the entanglers left on live wires after two-qubit fusion. A nonnative
 /// SWAP needs three CX or CZ gates; a controlled X or Z needs at least one.
-static size_t
-entanglerLowerBound(func::FuncOp entry, const CompilerTarget& target,
-                    const SiteMap& sites,
-                    std::optional<CompilerTarget::GateKind> family) {
+static size_t entanglerLowerBound(func::FuncOp entry,
+                                  const CompilerTarget& target,
+                                  const SiteMap& sites) {
   size_t count = 0;
   const auto walk = walkLiveGates(entry, [&](UnitaryOpInterface gate) {
     auto* operation = gate.getOperation();
     if (!gate.isTwoQubit()) {
       return WalkResult::skip();
     }
-    const auto isNative = [&] {
-      const auto placement = getOperationSites(gate.getInputQubits(), &sites);
-      return NativeCostAnalysis::nativeOrientation(gate, target,
-                                                   knownSites(placement))
-          .has_value();
-    };
     if (isa<SWAPOp>(operation)) {
-      // A native SWAP contributes to the total but not to a CX or CZ bound.
-      if (!isNative()) {
-        count += 3;
-      } else if (!family) {
-        ++count;
-      }
-    } else if (auto* body = singleControlledGate(operation);
-               isa_and_present<XOp, ZOp>(body)) {
-      using enum CompilerTarget::GateKind;
-      if (!family || *family == (isa<XOp>(body) ? CX : CZ) || !isNative()) {
-        ++count;
-      }
+      const auto placement = getOperationSites(gate.getInputQubits(), &sites);
+      count += NativeCostAnalysis::nativeOrientation(gate, target,
+                                                     knownSites(placement))
+                   ? 1
+                   : 3;
+    } else if (isa_and_present<XOp, ZOp>(singleControlledGate(operation))) {
+      ++count;
     }
     return WalkResult::skip();
   });
@@ -1949,16 +1932,14 @@ protected:
           llvm::all_of(target.operations(), [](const auto& operation) {
             return operation.siteTuples().empty();
           })) {
-        score_->counts = countNativeRecipes(entry, target, *sites, analysis);
-        if (score_->counts) {
+        score_->count = countNativeRecipes(entry, target, *sites, analysis);
+        if (score_->count) {
           return;
         }
       }
       if (score_->estimate) {
-        const auto bound =
-            entanglerLowerBound(entry, target, *sites, score_->family);
-        if (bound > *score_->estimate ||
-            (!score_->family && bound == *score_->estimate)) {
+        const auto bound = entanglerLowerBound(entry, target, *sites);
+        if (score_->cannotWin(bound, *score_->estimate)) {
           score_->lowerBound = bound;
           // Stop the comparison pipeline before conformance sees partial IR.
           signalPassFailure();

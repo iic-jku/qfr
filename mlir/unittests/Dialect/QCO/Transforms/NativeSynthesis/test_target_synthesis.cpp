@@ -804,27 +804,6 @@ TEST_F(TargetSynthesisTest, NativeFusionPreservesPulsesAcrossCz) {
   check(acrossCz, 1);
 }
 
-TEST_F(TargetSynthesisTest, SwapUsesOnlyCxOnBidirectionalSites) {
-  auto expected = build([](QCOProgramBuilder& builder) {
-    builder.swap(builder.staticQubit(0), builder.staticQubit(1));
-    return llvm::SmallVector<Value>{};
-  });
-  for (const bool bidirectional : {false, true}) {
-    const auto target = bidirectional ? makeUCxTarget() : makeOneWayUCxTarget();
-    const OwningOpRef<ModuleOp> actual = expected->clone();
-    ASSERT_TRUE(mlir::succeeded(runTargetPass(
-        *actual, target, mlir::qco::createTargetNativeSynthesis())));
-    ASSERT_TRUE(mlir::succeeded(runTargetPass(
-        *actual, target, mlir::qco::createVerifyTargetConformance())));
-    EXPECT_EQ(countOps<CtrlOp>(*actual), 3U);
-    if (bidirectional) {
-      EXPECT_EQ(countOps<UOp>(*actual), 0U);
-      EXPECT_EQ(countOps<GPhaseOp>(*actual), 0U);
-    }
-    expectEquivalent(expected, actual);
-  }
-}
-
 TEST_F(TargetSynthesisTest, RoutingScoreMatchesMixedNativeEmission) {
   auto program = build([](QCOProgramBuilder& builder) {
     auto [a, b] = builder.cx(builder.staticQubit(0), builder.staticQubit(1));
@@ -845,16 +824,15 @@ TEST_F(TargetSynthesisTest, RoutingScoreMatchesMixedNativeEmission) {
   mlir::PassManager manager(context.get());
   mlir::qco::detail::populateNativeSynthesis(manager, false, &score);
   ASSERT_TRUE(mlir::succeeded(manager.run(*program)));
-  ASSERT_TRUE(score.counts);
+  ASSERT_TRUE(score.count);
   EXPECT_EQ(countOps<SWAPOp>(*program), 1U);
 
   ASSERT_TRUE(mlir::succeeded(
       runPass(*emitted, mlir::qco::createTargetNativeSynthesis())));
-  EXPECT_EQ(score.counts->cx, countOps<XOp>(*emitted));
-  EXPECT_EQ(score.counts->cz, countOps<ZOp>(*emitted));
+  EXPECT_EQ(*score.count, countOps<CtrlOp>(*emitted));
 }
 
-TEST_F(TargetSynthesisTest, NativeSwapDoesNotSpendTheFinalistCxBudget) {
+TEST_F(TargetSynthesisTest, NativeSwapCountsOnceWhenProjectedRouteWinsTies) {
   auto program = build([](QCOProgramBuilder& builder) {
     builder.swap(builder.staticQubit(0), builder.staticQubit(1));
     return llvm::SmallVector<Value>{};
@@ -867,14 +845,21 @@ TEST_F(TargetSynthesisTest, NativeSwapDoesNotSpendTheFinalistCxBudget) {
                                valid(OperationCapability::create("swap", 2, 0)),
                            })));
   attachTestEnvironment(*program, target);
-  mlir::qco::detail::RoutingScore cutoff{
-      .estimate = 0,
-      .family = Target::GateKind::CX,
-  };
-  mlir::PassManager manager(context.get());
-  mlir::qco::detail::populateNativeSynthesis(manager, true, &cutoff);
-  ASSERT_TRUE(mlir::succeeded(manager.run(*program)));
-  EXPECT_EQ(countOps<SWAPOp>(*program), 1U);
+  for (const bool winsTies : {false, true}) {
+    auto candidate = OwningOpRef<ModuleOp>(program->clone());
+    mlir::qco::detail::RoutingScore cutoff{
+        .estimate = 1,
+        .winsTies = winsTies,
+    };
+    mlir::PassManager manager(context.get());
+    mlir::qco::detail::populateNativeSynthesis(manager, true, &cutoff);
+    EXPECT_EQ(mlir::succeeded(manager.run(*candidate)), winsTies);
+    if (winsTies) {
+      EXPECT_EQ(countOps<SWAPOp>(*candidate), 1U);
+    } else {
+      EXPECT_EQ(cutoff.lowerBound, 1U);
+    }
+  }
 }
 
 TEST_F(TargetSynthesisTest, NativeSynthesisFusesSwapWithCx) {
@@ -2400,24 +2385,27 @@ TEST_F(TargetSynthesisTest,
 }
 
 TEST_F(TargetSynthesisTest, TargetNativeSynthesisRemovesOrdinarySwap) {
-  const auto swap = [](QCOProgramBuilder& builder) {
-    const auto q0Input = builder.staticQubit(0);
-    const auto q1Input = builder.staticQubit(1);
-    [[maybe_unused]] auto [q0, q1] = builder.swap(q0Input, q1Input);
+  auto expected = build([](QCOProgramBuilder& builder) {
+    builder.swap(builder.staticQubit(0), builder.staticQubit(1));
     return llvm::SmallVector<Value>{};
-  };
-  auto expected = build(swap);
-  auto synthesized = build(swap);
-  const auto target = makeUCxTarget();
-
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
-  EXPECT_EQ(countOps<SWAPOp>(*synthesized), 0U);
-  EXPECT_GT(countOps<CtrlOp>(*synthesized), 0U);
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
-  expectEquivalent(expected, synthesized);
+  });
+  for (const bool bidirectional : {false, true}) {
+    SCOPED_TRACE(bidirectional);
+    const auto target = bidirectional ? makeUCxTarget() : makeOneWayUCxTarget();
+    const OwningOpRef<ModuleOp> actual = expected->clone();
+    ASSERT_TRUE(mlir::succeeded(runTargetPass(
+        *actual, target, mlir::qco::createTargetNativeSynthesis())));
+    ASSERT_TRUE(mlir::succeeded(
+        runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+    ASSERT_TRUE(mlir::succeeded(mlir::verify(*actual)));
+    EXPECT_EQ(countOps<SWAPOp>(*actual), 0U);
+    EXPECT_EQ(countOps<CtrlOp>(*actual), 3U);
+    if (bidirectional) {
+      EXPECT_EQ(countOps<UOp>(*actual), 0U);
+      EXPECT_EQ(countOps<GPhaseOp>(*actual), 0U);
+    }
+    expectEquivalent(expected, actual);
+  }
 }
 
 TEST_F(TargetSynthesisTest,

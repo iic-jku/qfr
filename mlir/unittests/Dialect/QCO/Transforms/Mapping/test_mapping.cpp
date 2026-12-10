@@ -4464,7 +4464,7 @@ TEST_F(MappingPassFixture, NativeGuidancePreservesAlternatingPairs) {
   }
 }
 
-TEST_F(MappingPassFixture, KeepsLowerNativeCXCountAcrossBranch) {
+TEST_F(MappingPassFixture, SelectsLowerNativeTwoQubitCountAcrossBranch) {
   using Capability = CompilerTarget::OperationCapability;
   for (const bool nativeCZ : {false, true}) {
     SCOPED_TRACE(nativeCZ);
@@ -4539,19 +4539,11 @@ TEST_F(MappingPassFixture, KeepsLowerNativeCXCountAcrossBranch) {
     manager.addPass(createTargetNativeSynthesis());
     manager.addPass(createVerifyTargetConformance());
     ASSERT_TRUE(succeeded(manager.run(*program)));
-    size_t cxCount = 0;
-    size_t czCount = 0;
-    program->walk([&](CtrlOp op) {
-      if (isa<XOp>(op.getBodyUnitary(0).getOperation())) {
-        ++cxCount;
-      } else {
-        ++czCount;
-      }
-    });
-    // The competing layouts emit ten CX, or two CX and twelve CZ on the mixed
-    // target.
-    EXPECT_LE(cxCount, nativeCZ ? 1U : 6U);
-    EXPECT_LE(czCount, nativeCZ ? 14U : 0U);
+    size_t count = 0;
+    program->walk([&](CtrlOp) { ++count; });
+    // The projected layout uses ten CX, or one CX and fourteen CZ on the
+    // mixed target. The mixed challenger saves one gate by adding a CX.
+    EXPECT_LE(count, nativeCZ ? 14U : 6U);
   }
 }
 
