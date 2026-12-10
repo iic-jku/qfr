@@ -38,7 +38,6 @@
 #include "mlir/Dialect/Arith/Transforms/BufferizableOpInterfaceImpl.h"
 #include "mlir/Dialect/Bufferization/IR/BufferizableOpInterface.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
-#include "mlir/Dialect/Bufferization/Transforms/BufferViewFlowAnalysis.h"
 #include "mlir/Dialect/Bufferization/Transforms/Bufferize.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -959,23 +958,36 @@ static void initializeWritableRegister(cbit::AllocOp alloc,
   }
 }
 
-// A selected or forwarded handle must have one physical representation.
-static llvm::EquivalenceClasses<Value> getRegisterAliases(func::FuncOp funcOp) {
-  llvm::EquivalenceClasses<Value> aliases;
-  for (const auto& [source, targets] : BufferViewFlowAnalysis(funcOp)) {
-    if (isa<cbit::RegisterType>(source.getType())) {
-      for (Value target : targets) {
-        aliases.unionSets(source, target);
+void visitForwardedCBitRegisters(Operation* op,
+                                 function_ref<void(Value, Value)> visit) {
+  if (auto select = dyn_cast<arith::SelectOp>(op)) {
+    if (isa<cbit::RegisterType>(select.getType())) {
+      visit(select.getTrueValue(), select.getResult());
+      visit(select.getFalseValue(), select.getResult());
+    }
+  } else if (auto branch = dyn_cast<BranchOpInterface>(op)) {
+    for (auto [i, successor] : llvm::enumerate(op->getSuccessors())) {
+      auto operands = branch.getSuccessorOperands(i);
+      auto args = successor->getArguments().drop_front(
+          operands.getProducedOperandCount());
+      for (auto [source, dest] :
+           llvm::zip_equal(operands.getForwardedOperands(), args)) {
+        if (isa<cbit::RegisterType>(dest.getType())) {
+          visit(source, dest);
+        }
+      }
+    }
+  } else if (auto regions = dyn_cast<RegionBranchOpInterface>(op)) {
+    RegionBranchSuccessorMapping mapping;
+    regions.getSuccessorOperandInputMapping(mapping);
+    for (const auto& [operand, inputs] : mapping) {
+      if (isa<cbit::RegisterType>(operand->get().getType())) {
+        for (Value input : inputs) {
+          visit(operand->get(), input);
+        }
       }
     }
   }
-  funcOp.walk([&](arith::SelectOp select) {
-    if (isa<cbit::RegisterType>(select.getType())) {
-      aliases.unionSets(select.getTrueValue(), select.getResult());
-      aliases.unionSets(select.getFalseValue(), select.getResult());
-    }
-  });
-  return aliases;
 }
 
 LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
@@ -1125,7 +1137,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   std::optional<llvm::EquivalenceClasses<Value>> aliases;
   const auto useBooleanStorage = [&](Value reg) {
     auto& output = state.cregs[state.cregIndices.at(reg.getDefiningOp())];
-    if (!output.record || output.booleanStorage) {
+    if (output.booleanStorage) {
       return;
     }
     output.booleanStorage = true;
@@ -1135,7 +1147,12 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       return;
     }
     if (!aliases) {
-      aliases.emplace(getRegisterAliases(funcOp));
+      aliases.emplace();
+      funcOp.walk([&](Operation* op) {
+        visitForwardedCBitRegisters(op, [&](Value source, Value dest) {
+          aliases->unionSets(source, dest);
+        });
+      });
     }
     for (Value alias : aliases->members(reg)) {
       if (auto it = state.cregIndices.find(alias.getDefiningOp());
@@ -1147,17 +1164,19 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
 
   if (allowComputedOutputs && !state.useWritableResults) {
     for (const auto& [alloc, index] : state.cregIndices) {
-      if (state.cregs[index].record &&
+      if (!state.cregs[index].record || state.cregs[index].booleanStorage) {
+        continue;
+      }
+      const bool hasComputedStore =
+          llvm::any_of(alloc->getUsers(), [](Operation* user) {
+            auto store = dyn_cast<cbit::StoreOp>(user);
+            return store && !store.getValue().getDefiningOp<MeasureOp>();
+          });
+      if (hasComputedStore ||
           cbit::mayObserveInitialZero(cast<cbit::AllocOp>(alloc))) {
         useBooleanStorage(alloc->getResult(0));
       }
     }
-    funcOp.walk([&](cbit::StoreOp storeOp) {
-      if (storeOp.getReg().getDefiningOp<cbit::AllocOp>() &&
-          !storeOp.getValue().getDefiningOp<MeasureOp>()) {
-        useBooleanStorage(storeOp.getReg());
-      }
-    });
   }
 
   const auto preserveStore = [&](Value reg) {

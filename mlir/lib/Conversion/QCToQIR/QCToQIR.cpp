@@ -46,7 +46,6 @@
 #include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
-#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Rewrite/FrozenRewritePatternSet.h"
 #include "mlir/Rewrite/PatternApplicator.h"
@@ -457,38 +456,18 @@ static LogicalResult prepareCBitRegisterAccesses(Operation* moduleOp,
     return success();
   }
   DenseMap<Value, SmallVector<Value>> forwardedRegisters;
-  moduleOp->walk([&](Operation* operation) {
-    for (auto& region : operation->getRegions()) {
-      for (auto& block : region) {
-        for (auto argument : block.getArguments()) {
-          if (!isa<cbit::RegisterType>(argument.getType())) {
-            continue;
-          }
-          for (auto& edge : block.getUses()) {
-            auto branch = dyn_cast<BranchOpInterface>(edge.getOwner());
-            if (!branch) {
-              continue;
-            }
-            auto operands =
-                branch.getSuccessorOperands(edge.getOperandNumber());
-            if (argument.getArgNumber() >= operands.size() ||
-                operands.isOperandProduced(argument.getArgNumber())) {
-              continue;
-            }
-            if (auto incoming = operands[argument.getArgNumber()]) {
-              forwardedRegisters[incoming].push_back(argument);
-            }
-          }
-        }
+  SmallVector<std::pair<Operation*, Value>> accesses;
+  moduleOp->walk([&](Operation* op) {
+    if (auto load = dyn_cast<cbit::LoadOp>(op)) {
+      accesses.emplace_back(op, load.getReg());
+    } else if (auto store = dyn_cast<cbit::StoreOp>(op)) {
+      if (!op->hasAttr(QIR_FUSED_STORE_ATTR)) {
+        accesses.emplace_back(op, store.getReg());
       }
-    }
-  });
-  moduleOp->walk([&](arith::SelectOp selectOp) {
-    if (isa<cbit::RegisterType>(selectOp.getType())) {
-      forwardedRegisters[selectOp.getTrueValue()].push_back(
-          selectOp.getResult());
-      forwardedRegisters[selectOp.getFalseValue()].push_back(
-          selectOp.getResult());
+    } else {
+      visitForwardedCBitRegisters(op, [&](Value source, Value dest) {
+        forwardedRegisters[source].push_back(dest);
+      });
     }
   });
 
@@ -520,40 +499,22 @@ static LogicalResult prepareCBitRegisterAccesses(Operation* moduleOp,
   }
 
   bool hasInvalidAccess = false;
-  const auto prepareRead = [&](Operation* operation, Value reg) {
+  for (auto [op, reg] : accesses) {
     const auto representation = representations.lookup(reg);
     if (representation == MIXED_CBIT_REGISTER) {
-      operation->emitOpError(
-          "adaptive QIR conversion cannot merge returned and local CBit "
-          "registers");
+      op->emitOpError("adaptive QIR conversion cannot merge returned and "
+                      "local CBit registers");
       hasInvalidAccess = true;
     } else if (representation == RETURNED_CBIT_REGISTER) {
-      state.returnedCBitAccesses.insert(operation);
-    }
-  };
-  moduleOp->walk(
-      [&](cbit::LoadOp loadOp) { prepareRead(loadOp, loadOp.getReg()); });
-  moduleOp->walk([&](cbit::StoreOp storeOp) {
-    if (storeOp->hasAttr(QIR_FUSED_STORE_ATTR)) {
-      return;
-    }
-    const auto representation = representations.lookup(storeOp.getReg());
-    if (representation == MIXED_CBIT_REGISTER) {
-      storeOp.emitOpError(
-          "adaptive QIR conversion cannot merge returned and local CBit "
-          "registers");
-      hasInvalidAccess = true;
-    } else if (representation == RETURNED_CBIT_REGISTER) {
-      if (state.useWritableResults) {
-        state.returnedCBitAccesses.insert(storeOp);
-        return;
+      if (isa<cbit::StoreOp>(op) && !state.useWritableResults) {
+        op->emitOpError("adaptive QIR conversion does not support "
+                        "non-measurement writes to returned CBit registers");
+        hasInvalidAccess = true;
+      } else {
+        state.returnedCBitAccesses.insert(op);
       }
-      storeOp.emitOpError(
-          "adaptive QIR conversion does not support non-measurement writes "
-          "to returned CBit registers");
-      hasInvalidAccess = true;
     }
-  });
+  }
   return success(!hasInvalidAccess);
 }
 

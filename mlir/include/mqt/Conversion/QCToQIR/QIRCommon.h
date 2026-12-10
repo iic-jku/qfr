@@ -45,6 +45,11 @@ class OpPassManager;
 /// Register dialects and bufferization interfaces for constant tensor reads.
 void registerQIRClassicalTensorDialects(DialectRegistry& registry);
 
+/// Visit CBit register handles forwarded to a select result or control-flow
+/// successor.
+void visitForwardedCBitRegisters(Operation* op,
+                                 function_ref<void(Value, Value)> visit);
+
 /// State object for tracking lowering information during QIR conversion
 struct LoweringState {
   std::optional<CompilerTarget> nativeTarget;
