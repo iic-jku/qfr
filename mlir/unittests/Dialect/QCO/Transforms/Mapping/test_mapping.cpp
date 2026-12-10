@@ -62,7 +62,6 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
-#include "llvm/Support/Threading.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
@@ -3753,9 +3752,7 @@ TEST_F(MappingPassFixture, LookaheadAllocationFollowsCircuitSize) {
 }
 
 TEST_F(MappingPassFixture, DefaultSearchBudgetIsIndependentOfThreading) {
-  const size_t expectedTrials =
-      std::max(8U, llvm::hardware_concurrency().compute_thread_count());
-  EXPECT_EQ(MappingPassOptions{}.ntrials, expectedTrials);
+  EXPECT_EQ(MappingPassOptions{}.ntrials, 8U);
   EXPECT_EQ(MappingPassOptions{}.niterations, 2U);
 
   const auto target = getSquareGridTarget(3);
@@ -3781,7 +3778,7 @@ TEST_F(MappingPassFixture, DefaultSearchBudgetIsIndependentOfThreading) {
     ASSERT_TRUE(succeeded(verify(*automatic)));
     for (const auto& options : {
              MappingPassOptions{},
-             MappingPassOptions{.niterations = 2, .ntrials = expectedTrials},
+             MappingPassOptions{.niterations = 2, .ntrials = 8},
          }) {
       OwningOpRef<ModuleOp> explicitOptions = input->clone();
       PassManager pm(context.get());

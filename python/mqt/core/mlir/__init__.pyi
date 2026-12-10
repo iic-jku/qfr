@@ -775,7 +775,7 @@ class MappingOptions:
     ) -> None: ...
     @property
     def trials(self) -> int | None:
-        """Positive trial count; None uses the available logical CPU count, with a minimum of 8."""
+        """Maximum number of starting layouts. None uses eight."""
 
     @trials.setter
     def trials(self, arg: int | None, /) -> None: ...

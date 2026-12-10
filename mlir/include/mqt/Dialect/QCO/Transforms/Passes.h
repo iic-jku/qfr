@@ -16,9 +16,6 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
 
-#include "llvm/Support/Threading.h"
-
-#include <algorithm>
 #include <cstdint>
 #include <memory>
 

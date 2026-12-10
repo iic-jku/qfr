@@ -424,8 +424,7 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     the layout and wire cursors repeat at the end of a round. With zero
     rounds the starting layouts are compared directly.
 
-    The default is two refinement rounds. The default trial count is the
-    number of logical CPUs available to LLVM, with a minimum of eight.
+    The default is eight trials with two refinement rounds.
     Disabling multithreading runs the same trials sequentially. Set both
     `ntrials` and `seed` for reproducible choices across machines.
 
@@ -464,13 +463,8 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
        Option<"niterations", "niterations", "std::size_t", "2",
               "The maximum number of forwards and backwards traversals to "
               "improve the initial layout. Must be >= 0.">,
-       Option<
-           "ntrials", "ntrials", "std::size_t",
-           "std::max(8U, llvm::hardware_concurrency().compute_thread_count())",
-           "The total number of greedy/identity/random trials of "
-           "the forwards and backwards mechanism. Defaults to "
-           "the available logical CPU count, with a minimum of 8. "
-           "Must be > 0.">,
+       Option<"ntrials", "ntrials", "std::size_t", "8",
+              "The maximum number of starting layouts. Must be > 0.">,
        Option<"seed", "seed", "std::size_t", "42",
               "A seed used for randomization.">,
        Option<"searchMemoryLimit", "search-memory-limit", "size_t",
