@@ -45,9 +45,13 @@ class Context:
     """Retain a QDMI device and target snapshot."""
 
     def __init__(
-        self, device: mqt.core.qdmi.Device, *, program_format: mqt.core.qdmi.ProgramFormat | None = None
+        self,
+        device: mqt.core.qdmi.Device,
+        *,
+        program_format: mqt.core.qdmi.ProgramFormat | None = None,
+        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
     ) -> None:
-        """Create an execution context from an open device."""
+        """Create an execution context from an open device with optional default job parameters."""
 
     @property
     def environment(self) -> mqt.core.mlir.TargetEnvironment[mqt.core.mlir.CompiledProgram]:
@@ -78,7 +82,8 @@ class Context:
             programs: Programs with one payload format.
             num_shots: Nonnegative shot count applied to every program.
             seed: Optional base seed for the program group.
-            custom_parameters: Provider-specific parameters keyed by slot.
+            custom_parameters: Provider-specific parameters keyed by slot. Omit to use
+                the context defaults.
             destination: Validated destination from prepare, or this context's snapshot.
         """
 
@@ -98,7 +103,8 @@ class Context:
             count: Positive number of programs in the job.
             num_shots: Nonnegative shot count applied to every program.
             seed: Optional base seed for the program group.
-            custom_parameters: Provider-specific parameters keyed by slot.
+            custom_parameters: Provider-specific parameters keyed by slot. Omit to use
+                the context defaults.
 
         Returns:
             False if the device declines this format and count with these parameters.

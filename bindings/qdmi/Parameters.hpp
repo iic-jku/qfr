@@ -45,17 +45,26 @@ toCustomJobParameter(const PythonCustomJobParameter& parameter) {
 }
 
 /// Byte spans borrow the Python objects in the converted mapping.
-[[nodiscard]] inline qdmi::JobParameters
-toJobParameters(std::optional<size_t> shots, std::optional<uint32_t> seed,
-                const std::optional<JobParameterMap>& parameters) {
-  qdmi::JobParameters result{.shots = shots, .seed = seed};
+[[nodiscard]] inline auto
+toCustomJobParameters(const std::optional<JobParameterMap>& parameters) {
+  decltype(qdmi::JobParameters::custom) result{};
   if (parameters) {
     for (const auto& [slot, value] : *parameters) {
-      result.custom.at(slot - QDMI_JOB_PARAMETER_CUSTOM1) =
+      result.at(slot - QDMI_JOB_PARAMETER_CUSTOM1) =
           toCustomJobParameter(value);
     }
   }
   return result;
+}
+
+[[nodiscard]] inline qdmi::JobParameters
+toJobParameters(std::optional<size_t> shots, std::optional<uint32_t> seed,
+                const std::optional<JobParameterMap>& parameters) {
+  return {
+      .shots = shots,
+      .seed = seed,
+      .custom = toCustomJobParameters(parameters),
+  };
 }
 
 } // namespace mqt::bindings

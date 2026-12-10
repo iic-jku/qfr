@@ -241,12 +241,13 @@ job ID alone cannot recover frontend outputs.
 
 ### Device-specific execution options
 
-Backend subclasses declare options in `_default_options` and validate/encode
-them in `_job_parameters(options)` as a mapping keyed by `CustomJobParameter`.
-The hook receives merged defaults and run overrides, excluding the base options
-`shots`, `memory`, `seed_simulator`, and `max_retries`. It runs before
-submission; unknown option names fail. The base backend defines no
-provider-specific option names.
+Backend subclasses declare options in `_default_options`. The backend passes
+their effective values as keyword arguments to `_job_parameters` once per run. A
+provider can use its direct submission helper here, as DDSIM does with
+`_job_parameters = staticmethod(ddsim.job_parameters)`. The helper returns a
+mapping keyed by `CustomJobParameter`. Invalid options raise
+`CircuitValidationError` before submission. The backend handles `shots`,
+`memory`, `seed_simulator`, and `max_retries` itself.
 
 `backend.set_options(...)` also sets defaults for primitives. Sampler accepts
 `run_options={...}`; Estimator uses backend defaults.

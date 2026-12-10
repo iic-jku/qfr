@@ -16,6 +16,7 @@
 #include "qdmi/QDMI.hpp"
 
 #include "CircuitRecorder.h"
+#include "QDMIContext.h"
 #include "QDMIDevice.h"
 #include "QDMIReadout.h"
 
@@ -36,11 +37,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <span>
 #include <string>
-#include <type_traits>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace mqt::bindings::pennylane {
@@ -143,23 +141,6 @@ mlir::QCProgram importCircuit(const nb::object& tape, const nb::object& wires) {
   return recorder.takeProgram();
 }
 
-// Contexts outlive Python calls, so byte parameters need owned storage.
-static catalyst::JobParameter
-ownJobParameter(const PythonCustomJobParameter& parameter) {
-  return std::visit(
-      [](const auto& value) -> catalyst::JobParameter {
-        if constexpr (std::is_same_v<std::decay_t<decltype(value)>,
-                                     nb::bytes>) {
-          const auto bytes =
-              std::as_bytes(std::span(value.c_str(), value.size()));
-          return std::vector<std::byte>(bytes.begin(), bytes.end());
-        } else {
-          return value;
-        }
-      },
-      parameter);
-}
-
 void registerBindings(nb::module_& m) {
   auto pennylane = m.def_submodule(
       "_pennylane", "Runtime support for the PennyLane QDMI device.");
@@ -171,13 +152,7 @@ void registerBindings(nb::module_& m) {
                        std::optional<QDMI_Program_Format> programFormat,
                        const std::optional<mlir::CompilationOptions>& options,
                        std::optional<uint32_t> seed) {
-             catalyst::JobParameters parameters{};
-             if (customParameters) {
-               for (const auto& [slot, value] : *customParameters) {
-                 parameters.at(slot - QDMI_JOB_PARAMETER_CUSTOM1) =
-                     ownJobParameter(value);
-               }
-             }
+             auto parameters = toCustomJobParameters(customParameters);
              const nb::gil_scoped_release release;
              return catalyst::Context::create(
                  device, std::move(parameters), programFormat,

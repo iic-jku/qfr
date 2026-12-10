@@ -81,15 +81,20 @@ void registerQDMIRuntime(nb::module_& module) {
   nb::class_<runtime::Context>(runtimeModule, "Context",
                                "Retain a QDMI device and target snapshot.")
       .def(nb::new_([](qdmi::Device device,
-                       std::optional<QDMI_Program_Format> programFormat) {
+                       std::optional<QDMI_Program_Format> programFormat,
+                       const std::optional<JobParameterMap>& customParameters) {
+             auto parameters = toCustomJobParameters(customParameters);
              const nb::gil_scoped_release release;
              auto environment = unwrap(
                  mlir::targetEnvironmentFromDevice(device, programFormat));
              return std::make_shared<runtime::Context>(std::move(device),
-                                                       std::move(environment));
+                                                       std::move(environment),
+                                                       std::move(parameters));
            }),
            "device"_a, nb::kw_only(), "program_format"_a = nb::none(),
-           "Create an execution context from an open device.")
+           "custom_parameters"_a.noconvert() = nb::none(),
+           "Create an execution context from an open device with optional "
+           "default job parameters.")
       .def_prop_ro(
           "environment", &runtime::Context::environment,
           "Target environment used to compile programs for this context.")
@@ -134,7 +139,9 @@ destinations indexed by format.
              const std::optional<JobParameterMap>& customParameters,
              const mlir::TargetEnvironment* destination) {
             const auto parameters =
-                toJobParameters(shots, seed, customParameters);
+                customParameters
+                    ? toJobParameters(shots, seed, customParameters)
+                    : context.jobParameters(shots, seed);
             const nb::gil_scoped_release release;
             return unwrap(context.trySubmit(programs, parameters, destination));
           },
@@ -147,7 +154,8 @@ Args:
     programs: Programs with one payload format.
     num_shots: Nonnegative shot count applied to every program.
     seed: Optional base seed for the program group.
-    custom_parameters: Provider-specific parameters keyed by slot.
+    custom_parameters: Provider-specific parameters keyed by slot. Omit to use
+        the context defaults.
     destination: Validated destination from prepare, or this context's snapshot.
 )doc")
       .def(
@@ -156,7 +164,9 @@ Args:
              const size_t count, size_t shots, std::optional<uint32_t> seed,
              const std::optional<JobParameterMap>& customParameters) {
             const auto parameters =
-                toJobParameters(shots, seed, customParameters);
+                customParameters
+                    ? toJobParameters(shots, seed, customParameters)
+                    : context.jobParameters(shots, seed);
             const nb::gil_scoped_release release;
             return unwrap(context.supports(format, count, parameters));
           },
@@ -169,7 +179,8 @@ Args:
     count: Positive number of programs in the job.
     num_shots: Nonnegative shot count applied to every program.
     seed: Optional base seed for the program group.
-    custom_parameters: Provider-specific parameters keyed by slot.
+    custom_parameters: Provider-specific parameters keyed by slot. Omit to use
+        the context defaults.
 
 Returns:
     False if the device declines this format and count with these parameters.

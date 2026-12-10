@@ -567,7 +567,7 @@ def test_native_program_group_preserves_circuit_results(
     shared.get_counts.side_effect = lambda program_index: {f"{program_index:02b}": 4}
     native = MagicMock(return_value=shared)
     monkeypatch.setattr(backend.device, "try_submit_job", native)
-    monkeypatch.setattr(backend, "_job_parameters", lambda _options: {CustomJobParameter.CUSTOM1: "native-options"})
+    monkeypatch.setattr(backend, "_job_parameters", lambda **_options: {CustomJobParameter.CUSTOM1: "native-options"})
     circuits = [QuantumCircuit(2, 2, name=f"native-{index}") for index in range(3)]
     for circuit in circuits:
         circuit.measure(range(2), range(2))

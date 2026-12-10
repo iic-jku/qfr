@@ -44,7 +44,7 @@ from mqt.core.qdmi import Job as QDMIJobHandle
 pytestmark = pytest.mark.usefixtures("mock_device_snapshot")
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Sequence
 
     from qiskit.providers import Options
 
@@ -643,13 +643,11 @@ class ExecutionOptionsBackend(QDMIBackend):
         return options
 
     @override
-    def _job_parameters(self, options: Mapping[str, object]) -> QDMIJobParameters:
-        mode = options["execution_mode"]
-        assert options == {"execution_mode": mode}
-        if mode not in {"default", "selected"}:
+    def _job_parameters(self, *, execution_mode: str = "default") -> QDMIJobParameters:
+        if execution_mode not in {"default", "selected"}:
             msg = "Invalid execution_mode"
             raise CircuitValidationError(msg)
-        return {CustomJobParameter.CUSTOM1: str(mode)}
+        return {CustomJobParameter.CUSTOM1: execution_mode}
 
 
 def test_execution_options_defaults_overrides_and_validation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -689,7 +687,7 @@ def test_execution_options_survive_retry(monkeypatch: pytest.MonkeyPatch) -> Non
     circuit.measure(0, 0)
     backend.set_options(execution_mode="selected")
     parameters = {CustomJobParameter.CUSTOM1: b"\x00\xff"}
-    monkeypatch.setattr(backend, "_job_parameters", lambda _options: parameters)
+    monkeypatch.setattr(backend, "_job_parameters", lambda **_options: parameters)
     job = backend.run(circuit, shots=3, max_retries=1)
     backend.set_options(execution_mode="default")
     parameters[CustomJobParameter.CUSTOM1] = b"changed"
@@ -729,7 +727,7 @@ def test_declared_options_without_encoding_are_rejected() -> None:
     device = MockQDMIDevice(num_qubits=1)
     backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type]
     backend.options.update_options(unmapped=True)
-    with pytest.raises(CircuitValidationError, match="Unsupported execution options: unmapped"):
+    with pytest.raises(CircuitValidationError, match="unmapped"):
         backend.run(QuantumCircuit(1))
 
 

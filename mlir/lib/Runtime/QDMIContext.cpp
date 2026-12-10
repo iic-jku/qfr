@@ -16,13 +16,33 @@
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <span>
 #include <utility>
+#include <variant>
 
 namespace mqt::runtime {
 
-Context::Context(qdmi::Device device, mlir::TargetEnvironment environment)
-    : device_(std::move(device)), environment_(std::move(environment)) {}
+Context::Context(qdmi::Device device, mlir::TargetEnvironment environment,
+                 CustomJobParameters defaults)
+    : device_(std::move(device)), environment_(std::move(environment)),
+      defaults_(std::move(defaults)) {
+  for (auto& value : defaults_) {
+    if (!value) {
+      continue;
+    }
+    if (auto* bytes = std::get_if<std::span<const std::byte>>(&*value)) {
+      // Moving the inner vectors leaves their storage in place.
+      *bytes = parameterBytes_.emplace_back(bytes->begin(), bytes->end());
+    }
+  }
+}
+
+qdmi::JobParameters Context::jobParameters(size_t shots,
+                                           std::optional<uint32_t> seed) const {
+  return {.shots = shots, .seed = seed, .custom = defaults_};
+}
 
 llvm::Expected<mlir::TargetEnvironment>
 Context::prepare(llvm::ArrayRef<const mlir::CompiledProgram*> programs) const {

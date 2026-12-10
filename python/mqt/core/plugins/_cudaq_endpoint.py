@@ -28,16 +28,14 @@ if TYPE_CHECKING:
     from cudaq._experimental.runtime_endpoint import CompiledModule, KernelArgs, SampleResult
 
     from mqt.core.mlir import CompiledProgram
-    from mqt.core.typing import QDMIJobParameters
 
 
 class _Endpoint:
     is_simulator = False
     supports_jit = False
 
-    def __init__(self, execution: Context, job_parameters: QDMIJobParameters) -> None:
+    def __init__(self, execution: Context) -> None:
         self._execution = execution
-        self._job_parameters = job_parameters
 
         # Retain two specializations on this target snapshot for alternating inputs.
         @lru_cache(maxsize=2)
@@ -70,7 +68,7 @@ class _Endpoint:
         if width is None:
             msg = "QDMI sampling requires a compiled program with binary measurement results."
             raise RuntimeError(msg)
-        job = self._execution.try_submit((program,), shots_count, custom_parameters=self._job_parameters)
+        job = self._execution.try_submit((program,), shots_count)
         if job is None:
             msg = "The QDMI device declined the compiled program."
             raise RuntimeError(msg)
@@ -106,11 +104,13 @@ def set_python_target(device: str, program_format: str, job_options: dict[str, s
     compile_target.support_explicit_measurements = False
     compile_target.support_sample_without_measurements = False
     requested_format = None if program_format == "auto" else ProgramFormat[program_format.upper().replace("-", "_")]
-    execution = Context(builtin_driver.open_device(device), program_format=requested_format)
     parameters = {CustomJobParameter[name.removeprefix("job_").upper()]: value for name, value in job_options.items()}
+    execution = Context(
+        builtin_driver.open_device(device), program_format=requested_format, custom_parameters=parameters
+    )
     target = CustomTarget(
         compile_target=compile_target,
-        runtime_endpoint=_Endpoint(execution, parameters),
+        runtime_endpoint=_Endpoint(execution),
     )
     cudaq.set_target(target)
     return target

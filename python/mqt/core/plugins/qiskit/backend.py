@@ -14,7 +14,6 @@ Provides a Qiskit BackendV2-compatible interface to QDMI devices.
 from __future__ import annotations
 
 __lazy_modules__ = {
-    "mqt.core",
     "mqt.core.mlir",
     "mqt.core.mlir._qdmi",
     "mqt.core.mlir._qiskit",
@@ -207,29 +206,16 @@ class QDMIBackend(BackendV2):
         """
         return Options(shots=1024, memory=False, max_retries=0)
 
-    def _job_parameters(self, options: Mapping[str, object]) -> QDMIJobParameters | None:  # ruff:ignore[no-self-use]
-        """Validate and encode backend-specific execution options before submission.
+    def _job_parameters(self) -> QDMIJobParameters | None:  # ruff:ignore[no-self-use]
+        """Encode the provider options for one run.
 
-        Subclasses declare supported options in :meth:`_default_options` and
-        override this hook to map their values to QDMI custom job parameters.
-        An override replaces this implementation and must handle every option
-        it declares. The mapping contains resolved backend defaults and per-run
-        overrides, excluding ``shots``, ``memory``, ``max_retries``, and ``seed_simulator``.
-        This hook runs once, before any job is submitted, and must not submit
-        jobs or mutate backend options.
-
-        Args:
-            options: Effective execution options for every circuit in this run.
+        Subclasses can use a static function with keyword parameters matching
+        the options they declare in :meth:`_default_options`. The backend passes
+        their effective values once, before preparing or submitting any circuit.
 
         Returns:
-            Custom parameters for :meth:`~mqt.core.qdmi.Device.submit_job`, or None for device defaults.
-
-        Raises:
-            CircuitValidationError: If an option has no submission mapping.
+            A mapping from custom QDMI job slots to their values, or None for device defaults.
         """
-        if options:
-            msg = f"Unsupported execution options: {', '.join(sorted(options))}"
-            raise CircuitValidationError(msg)
         return None
 
     def _build_target(self) -> Target:
@@ -358,7 +344,7 @@ class QDMIBackend(BackendV2):
             )
             raise CircuitValidationError(msg)
 
-        options = {**dict(self._options), **options}
+        options = {**self._options, **options}
         unsupported = options.keys() - self._options.keys()
         seed = options.pop("seed_simulator", None)
         # Qiskit's primitives pass seed_simulator=None even on hardware.
@@ -386,7 +372,10 @@ class QDMIBackend(BackendV2):
             msg = f"max_retries must be a nonnegative integer, got {max_retries!r}."
             raise CircuitValidationError(msg)
         max_retries = int(max_retries)
-        job_parameters = self._job_parameters(options)
+        try:
+            job_parameters = self._job_parameters(**options)
+        except (TypeError, ValueError) as exc:
+            raise CircuitValidationError(str(exc)) from exc
         prepared_programs: list[CompiledProgram] = []
         # Prepare every circuit before submitting any job, so validation cannot leave a partial batch.
 
@@ -474,7 +463,4 @@ class DDSIMBackend(QDMIBackend):
         options.update_options(max_workers=0)
         return options
 
-    @staticmethod
-    @override
-    def _job_parameters(options: Mapping[str, Any]) -> QDMIJobParameters:
-        return ddsim.job_parameters(**options)
+    _job_parameters = staticmethod(ddsim.job_parameters)

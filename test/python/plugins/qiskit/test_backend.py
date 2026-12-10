@@ -851,10 +851,10 @@ def test_ddsim_validates_declared_options_before_submission() -> None:
     """Pass all declared DDSIM options to the encoder before creating a job."""
     backend = DDSIMBackend(num_qubits=1)
     circuit = QuantumCircuit(1)
-    with pytest.raises(ValueError, match="max_workers"):
+    with pytest.raises(CircuitValidationError, match="max_workers"):
         backend.run(circuit, max_workers=-1)
     backend.options.update_options(unmapped=True)
-    with pytest.raises(TypeError, match="unexpected keyword argument 'unmapped'"):
+    with pytest.raises(CircuitValidationError, match="unmapped"):
         backend.run(circuit)
     assert backend.last_job is None
 

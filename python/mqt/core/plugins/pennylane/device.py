@@ -178,7 +178,6 @@ class QDMIDevice(Device):
         self._max_retries = int(max_retries)
         self.last_job: PennyLaneJob | None = None
         session_parameters = session_parameters or {}
-        job_parameters = dict(job_parameters or {})
         if unknown := session_parameters.keys() - QDMISessionParameters.__optional_keys__:
             msg = f"Unknown QDMI session parameter(s): {', '.join(sorted(unknown))}."
             raise ConfigurationError(msg)
@@ -225,7 +224,6 @@ class QDMIDevice(Device):
         except (RuntimeError, TypeError, ValueError) as exc:
             raise ConfigurationError(str(exc)) from exc
         self._compile_options = compile_options
-        self._job_parameters = job_parameters
         self.device_kwargs = {"context": self._context.id}
         self._submitted_jobs = 0
         self._execution_time = 0.0
