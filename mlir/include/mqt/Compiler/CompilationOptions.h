@@ -19,7 +19,8 @@ namespace mlir {
 
 /// Controls for native placement and routing.
 struct MappingOptions {
-  /// Maximum number of starting layouts. Defaults to eight.
+  /// Positive trial count; omission uses the available logical CPU count, with
+  /// a minimum of 8.
   std::optional<size_t> trials;
   /// Forward/backward refinement rounds; zero scores each start directly.
   size_t iterations = 2;

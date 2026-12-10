@@ -291,7 +291,7 @@ int mqtCoreRunCompiler(int argc, char** argv, MQTQPYWriter qpyWriter) {
       "seed", llvm::cl::desc("Override all compiler random seeds"));
   llvm::cl::opt<size_t> mappingTrials(
       "mapping-trials", llvm::cl::desc("Positive native mapping trial count "
-                                       "(default: 8)"));
+                                       "(default: max(8, logical CPUs))"));
   llvm::cl::opt<size_t> mappingIterations(
       "mapping-iterations",
       llvm::cl::desc(

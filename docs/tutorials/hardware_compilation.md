@@ -187,9 +187,10 @@ assert circuits["Line"].count_ops()["cx"] > circuits["All-to-all"].count_ops()["
 
 This experiment illustrates routing cost, not an optimality guarantee. The
 compiler uses heuristics; exact layouts and decompositions can change between
-versions or machines. By default, mapping tries up to eight initial layouts. The
-[target guide](../mlir/target_compilation.md#define-a-target) describes explicit
-pass options for reproducible mapping experiments.
+versions or machines. By default, mapping uses at least eight initial-layout
+trials, increasing the count to the number of available logical CPUs when that
+is larger. The [target guide](../mlir/target_compilation.md#define-a-target)
+describes explicit pass options for reproducible mapping experiments.
 
 Verify that the compiler used native gates and that every emitted CX on the line
 joins adjacent sites:
