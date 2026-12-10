@@ -43,6 +43,23 @@ def CombineControlledGates
   }];
 }
 
+def CommuteRotationsThroughCX
+    : Pass<"commute-rotations-through-cx", "mlir::ModuleOp"> {
+  let dependentDialects = ["mlir::qco::QCODialect",
+                           "::mlir::arith::ArithDialect",
+                           "::mlir::math::MathDialect"];
+  let summary = "Merge RZ rotations across a CX control and RX rotations "
+                "across its target";
+  let description = [{
+    A pair of RZ gates on the control wire of a CX becomes one RZ after the CX.
+    The same rule applies to RX on the target wire. The rotations must directly
+    precede and follow the CX on that wire in the same block. Operations on
+    independent wires can occur between them. For successive pairs along the
+    same wire, the pass sums all angles at the last rotation. The sum preserves
+    global phase for both constant and runtime angles.
+  }];
+}
+
 def MergeSingleQubitRotationGates
     : Pass<"merge-single-qubit-rotation-gates", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::qco::QCODialect",
