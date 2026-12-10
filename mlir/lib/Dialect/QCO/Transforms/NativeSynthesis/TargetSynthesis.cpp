@@ -1157,6 +1157,25 @@ static LogicalResult synthesizeTargetOperation(
   if (!basis->entangler) {
     return unsupported("the target has no usable two-qubit entangler");
   }
+  if (isa<SWAPOp>(operation) && target.synthesisEntanglers().size() == 1 &&
+      basis->entangler->gate == CompilerTarget::GateKind::CX &&
+      (sites ? target.supports(*basis->entangler, *sites) &&
+                   target.supports(*basis->entangler,
+                                   std::array{(*sites)[1], (*sites)[0]})
+             : target.supports(*basis->entangler))) {
+    // SWAP = CX(0,1) CX(1,0) CX(0,1), with no local gates or global phase.
+    const auto cx = [&](Value control, Value targetQubit) {
+      return CtrlOp::create(
+          rewriter, op.getLoc(), control, targetQubit, [&](Value wire) {
+            return XOp::create(rewriter, op.getLoc(), wire).getOutputQubit(0);
+          });
+    };
+    auto first = cx(op.getInputQubit(0), op.getInputQubit(1));
+    auto middle = cx(first.getOutputTarget(0), first.getOutputControl(0));
+    auto last = cx(middle.getOutputTarget(0), middle.getOutputControl(0));
+    rewriter.replaceOp(operation, last.getResults());
+    return success();
+  }
   if (const auto sequence = decomposition::getPauliRotations(operation)) {
     const auto counts = decomposition::countPauliRotations(*sequence);
     if (const auto choice =
