@@ -251,7 +251,7 @@ html_theme_options = {
 def setup(app: Sphinx) -> None:
     """Prepare executable notebooks."""
     # Execute notebooks with the packaged devices, independently of host registry settings.
-    os.environ["MQT_CORE_QDMI_CONFIG_FILE"] = str(app.srcdir / "qdmi" / "packaged-devices.json")
+    os.environ["MQT_CORE_QDMI_CONFIG_FILE"] = str(app.srcdir / "qdmi" / "empty-config.json")
     os.environ.pop("MQT_CORE_QDMI_CONFIG_JSON", None)
     os.environ.pop("MQT_CORE_QDMI_MANIFEST_DIRS", None)
 
