@@ -6,12 +6,10 @@ kernelspec:
 
 # C++ libraries and API reference
 
-The <a href="cpp/index.html">native C++ API reference</a> documents the
-installed public headers, including decision diagrams, benchmarks, and QDMI. It
-is generated from the same source revision as this guide. The device C
-interfaces start with {cpp-api:func}`MQT_DDSIM_QDMI_device_initialize` for DDSIM
-and {cpp-api:func}`MQT_SC_QDMI_device_initialize` for the superconducting
-device.
+The <a href="cpp/index.html">C and C++ API reference</a> covers decision
+diagrams, benchmarks, and QDMI, including the C interfaces for
+{cpp-api:func}`DDSIM <MQT_DDSIM_QDMI_device_initialize>` and the
+{cpp-api:func}`superconducting device <MQT_SC_QDMI_device_initialize>`.
 
 ## Use the wheel's native runtime
 
