@@ -833,7 +833,8 @@ double precision.
 
 MQT Bench puts input qubit zero at the left of `hidden_string`. MQT Core puts it
 at the right of `hidden_bitstring`. Reverse the string when porting an instance
-from MQT Bench to preserve the same measurement distribution.
+from MQT Bench to reproduce its oracle function. Both use the lowest-index input
+qubit whose period bit is one as the oracle control.
 
 ```{code-cell} ipython3
 from mqt.core.bench import simon

@@ -34,13 +34,10 @@ SmallVector<Value> superdenseCoding(qc::QCProgramBuilder& builder,
   auto result =
       builder.allocClassicalBitRegister(width, benchmark.output().name);
   auto root = builder.loadQubit(qubits, builder.indexConstant(0));
-  const auto fanOut = [&] {
-    builder.scfFor(1, width, 1, [&](Value index) {
-      builder.cx(root, builder.loadQubit(qubits, index));
-    });
-  };
   builder.h(root);
-  fanOut();
+  builder.scfFor(1, width, 1, [&](Value index) {
+    builder.cx(root, builder.loadQubit(qubits, index));
+  });
 
   // Alice leaves Bob's last qubit untouched. Flipping the root flips every
   // other bit on decoding, so compensate on Alice's remaining qubits.
@@ -59,7 +56,12 @@ SmallVector<Value> superdenseCoding(qc::QCProgramBuilder& builder,
     builder.scfIf(encode, [&] { builder.x(builder.loadQubit(qubits, index)); });
   });
 
-  fanOut();
+  // Undo the GHZ preparation in reverse gate order.
+  auto end = builder.indexConstant(width);
+  builder.scfFor(1, width, 1, [&](Value index) {
+    auto target = arith::SubIOp::create(builder, end, index);
+    builder.cx(root, builder.loadQubit(qubits, target));
+  });
   builder.h(root);
   builder.measureQubitRegister(qubits, result, width);
   return {result};

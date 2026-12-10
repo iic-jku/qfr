@@ -178,6 +178,22 @@ TEST(GenerateProgramTest,
       llvm::cantFail(Simon::create({.hiddenBitstring = "110"})), 2048);
 }
 
+TEST(GenerateProgramTest, SimonUsesLowestSetBitAsOracleControl) {
+  auto program = test::generateQCO(
+      llvm::cantFail(Simon::create({.hiddenBitstring = "110"})));
+  ASSERT_TRUE(succeeded(program));
+  auto package = llvm::cantFail(dd::Package::create(0));
+  auto state = qco::simulateStatevector(
+      mlir::mqt::getEntryPoint(program->module()), *package);
+  ASSERT_TRUE(succeeded(state));
+  // For s=110 the oracle clears output bit 1. With query 000, output 100
+  // is possible and 010 is forbidden. Output wires occupy odd positions.
+  EXPECT_NEAR(llvm::cantFail(dd::getValueByIndex(*state, 0b10'00'00)).real(),
+              0.25, 1e-10);
+  EXPECT_NEAR(llvm::cantFail(dd::getValueByIndex(*state, 0b00'10'00)).real(),
+              0., 1e-10);
+}
+
 TEST(GenerateProgramTest, KeepsSimonsDecisionDiagramCompact) {
   const std::string hidden(10, '1');
   auto program = test::generateQCO(

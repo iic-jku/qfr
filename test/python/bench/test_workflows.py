@@ -13,6 +13,7 @@ from __future__ import annotations
 from fractions import Fraction
 
 import pytest
+from qiskit import qasm2
 
 from mqt.core.bench import (
     bell,
@@ -115,3 +116,11 @@ def test_benchmark_workflow(benchmark: ReferenceBenchmark) -> None:
     # Binding smoke checks; native sampling tests distinguish the reference distributions.
     assert evaluation.total_variation_distance < 0.2
     assert evaluation.squared_hellinger_fidelity > 0.9
+
+
+def test_superdense_coding_cnot_order() -> None:
+    """The exported circuit decodes in the reverse of MQT Bench's preparation order."""
+    benchmark = superdense_coding.SuperdenseCoding(superdense_coding.Options(message="1010"))
+    circuit = qasm2.loads(benchmark.generate().to_openqasm2().source)
+    targets = [circuit.find_bit(inst.qubits[1]).index for inst in circuit.data if inst.operation.name == "cx"]
+    assert targets == [1, 2, 3, 3, 2, 1]
