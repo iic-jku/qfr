@@ -49,17 +49,14 @@ void registerQFT(const nb::module_& m) {
               "qubit reuse.")
       .def_ro(
           "period_exponent", &bench::QFTOptions::periodExponent,
-          R"pb(The exponent :math:`k` of the periodic input, or zero for a GHZ input. The period is :math:`2^k`.)pb")
+          R"pb(The exponent :math:`k` of the input period :math:`2^k`. This property is zero for a GHZ input.)pb")
       .def_ro("method", &bench::QFTOptions::method, "The circuit method.");
 
   auto qft = nb::class_<bench::QFT>(m, "QFT", R"pb(A validated QFT benchmark.
 
-The semiclassical method uses measurements and classical feedback in place of
-controlled gates before readout. For periodic inputs it also
-prepares each input bit as needed and reuses one measured and reset qubit.
-The standard method uses a full register. Both methods return the same number
-of bits; qubit reuse is an implementation choice in addition to the
-semiclassical transform.)pb");
+The standard method transforms the full periodic or GHZ input register.
+For a periodic input, the semiclassical method uses one qubit, preparing and
+measuring each bit in turn and correcting later phases by classical feedback.)pb");
   qft.def("__init__", benchmarkInit(&bench::QFT::create), "options"_a)
       .def_prop_ro("options", &bench::QFT::options,
                    nb::rv_policy::reference_internal,

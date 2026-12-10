@@ -454,8 +454,9 @@ parseQAOAParameters(const Json& parameters, std::string_view source) {
       !enumValue<QFTInput>(
           parameters, "input", options.input,
           {{"periodic", QFTInput::Periodic}, {"ghz", QFTInput::GHZ}}, path) ||
-      !sizeValue(parameters, "period_exponent", options.periodExponent, path,
-                 options.input == QFTInput::GHZ) ||
+      (options.input == QFTInput::Periodic &&
+       !sizeValue(parameters, "period_exponent", options.periodExponent,
+                  path)) ||
       !enumValue<QFTMethod>(parameters, "method", options.method,
                             {
                                 {"standard", QFTMethod::Standard},
@@ -706,18 +707,16 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
 
 [[nodiscard]] Json parametersJSON(const QFT& benchmark) {
   const auto& options = benchmark.options();
-  if (options.input == QFTInput::GHZ) {
-    return llvm::json::Object{
-        {"input", "ghz"},
-        {"method", methodName(options.method)},
-        {"qubits", options.qubits},
-    };
-  }
-  return llvm::json::Object{
+  llvm::json::Object parameters{
       {"method", methodName(options.method)},
-      {"period_exponent", options.periodExponent},
       {"qubits", options.qubits},
   };
+  if (options.input == QFTInput::GHZ) {
+    parameters["input"] = "ghz";
+  } else {
+    parameters["period_exponent"] = options.periodExponent;
+  }
+  return parameters;
 }
 
 [[nodiscard]] Json parametersJSON(const QFTAdder& benchmark) {

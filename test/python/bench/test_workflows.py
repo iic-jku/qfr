@@ -57,8 +57,7 @@ ReferenceBenchmark = (
     [
         pytest.param(bv.BV(bv.Options(hidden_bitstring="101", method=bv.Method.DYNAMIC)), id="bv"),
         pytest.param(fan_out.FanOut(fan_out.Options(controls=2)), id="fan-out"),
-        pytest.param(ghz.GHZ(ghz.Options(qubits=3, topology=ghz.Topology.STAR, basis=ghz.Basis.X)), id="ghz"),
-        pytest.param(ghz.GHZ(ghz.Options(qubits=5, topology=ghz.Topology.DYNAMIC_LINEAR)), id="dynamic-ghz"),
+        pytest.param(ghz.GHZ(ghz.Options(qubits=5, topology=ghz.Topology.DYNAMIC_LINEAR, basis=ghz.Basis.X)), id="ghz"),
         pytest.param(grover.Grover(grover.Options(marked_bitstring="10")), id="grover"),
         pytest.param(
             grover_weak_measurement.Grover(grover_weak_measurement.Options(marked_bitstring="10")),

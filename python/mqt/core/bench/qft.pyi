@@ -46,7 +46,7 @@ class Options:
 
     @property
     def period_exponent(self) -> int:
-        """The exponent :math:`k` of the periodic input, or zero for a GHZ input. The period is :math:`2^k`."""
+        """The exponent :math:`k` of the input period :math:`2^k`. This property is zero for a GHZ input."""
 
     @property
     def method(self) -> Method:
@@ -55,12 +55,9 @@ class Options:
 class QFT:
     """A validated QFT benchmark.
 
-    The semiclassical method uses measurements and classical feedback in place of
-    controlled gates before readout. For periodic inputs it also
-    prepares each input bit as needed and reuses one measured and reset qubit.
-    The standard method uses a full register. Both methods return the same number
-    of bits; qubit reuse is an implementation choice in addition to the
-    semiclassical transform.
+    The standard method transforms the full periodic or GHZ input register.
+    For a periodic input, the semiclassical method uses one qubit, preparing and
+    measuring each bit in turn and correcting later phases by classical feedback.
     """
 
     def __init__(self, options: Options) -> None: ...

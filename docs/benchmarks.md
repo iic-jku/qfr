@@ -355,16 +355,17 @@ assert benchmark.probability("0011") == 0.0625
 assert benchmark.generate().is_valid
 ```
 
-### Dynamic GHZ preparation
+### GHZ state preparation
 
-Set the `ghz` topology to `dynamic_linear` to prepare a GHZ state on a line with
-the intermediate measurements and classical feedback used in MQT Bench's
-`ghz_dynamic` circuit. Odd qubits measure the parity between neighboring even
-qubits. The circuit conditionally flips each measured qubit back to zero,
-corrects the even qubits from the preceding parities, and entangles each odd
-qubit with its left neighbor. The benchmark returns the final readout. In the Z
-basis, the all-zero and all-one strings each have probability one half. In the X
-basis, the outcomes are uniform over strings with even parity.
+The `ghz` family prepares an equal superposition of the all-zero and all-one
+states. Choose `linear` for a chain of CNOTs, `star` to connect every qubit to
+the first, or `dynamic_linear` for MQT Bench's `ghz_dynamic` circuit. The
+dynamic circuit measures parity on interior odd qubits, uses the preceding
+parities to correct the even qubits, and entangles each odd qubit with its left
+neighbor. Only the final readout contributes to the score.
+
+In the Z basis, the all-zero and all-one strings each have probability one half.
+In the X basis, the outcomes are uniform over strings with even parity.
 
 ```{code-cell} ipython3
 from mqt.core.bench import ghz
@@ -633,26 +634,22 @@ total sum width, including an optional carry bit, is limited to 1024.
 
 ### Quantum Fourier transform
 
-The `qft` family applies a QFT to a uniform superposition of multiples of $2^k$,
-where `period_exponent` selects $k$. The opening example uses
-`Method.SEMICLASSICAL`; `Method.STANDARD` prepares the full input register
-before the transform and measurement.
+The `qft` family transforms either a periodic input or a GHZ state. The `qubits`
+parameter sets the transform width and the number of output bits.
 
-A {term}`semiclassical QFT` replaces controlled gates before measurement with
-single-qubit gates and classical feedback. This does not by itself require qubit
-reuse. MQT Core's benchmark also prepares its input one bit at a time, so its
-semiclassical implementation can measure, reset, and reuse a single qubit. Both
-methods produce `qubits` output bits and use the same reference distribution;
-`qubits` is the transform width, not necessarily the number of qubits needed by
-the implementation.
+For a periodic input, set `period_exponent` to $k$ to prepare a uniform
+superposition of multiples of $2^k$. The standard method uses the full register.
+The {term}`semiclassical QFT` replaces controlled gates before measurement with
+classical feedback. For this input, MQT Core can also prepare each bit as needed
+and reuse one measured and reset qubit, as in the opening example. Both methods
+have the same output distribution.
 
-For MQT Bench's `qftentangled` circuit, select a GHZ input with
-`qft.Options.ghz(qubits=n)` or the JSON parameters
-`{"qubits": n, "input": "ghz"}`. The standard QFT transforms the full entangled
-register and reverses the qubit order with terminal swaps. With $N=2^n$, the
-probability of measuring integer $k$ is $2\cos^2(\pi k/N)/N$. It vanishes
-exactly at $k=N/2$. This input supports 1–359 qubits so that every nonzero
-probability fits in a double, including the two bins next to $N/2$.
+For MQT Bench's `qftentangled` circuit, use `qft.Options.ghz(qubits=n)` or set
+`"input": "ghz"` and `"qubits"` in the JSON parameters. The standard QFT acts on
+the full GHZ register and swaps qubits into output order. For $N=2^n$, the
+probability of measuring integer $k$ is $2\cos^2(\pi k/N)/N$. At $k=N/2$ it is
+exactly zero. Widths from 1 to 359 keep the neighboring nonzero probabilities
+representable in double precision.
 
 ```{code-cell} ipython3
 from mqt.core.bench import qft

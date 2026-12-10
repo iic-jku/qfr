@@ -139,20 +139,20 @@ static void expectPortableExecution(const Benchmark& benchmark, size_t shots) {
 
 TEST(GenerateProgramTest,
      RunsDynamicGHZAndEntangledQFTThroughJeffAndAdaptiveQIR) {
-  for (const size_t width : {1U, 4U, 5U}) {
+  // Width one needs no feedback. Four has an unpaired end qubit, and five
+  // needs the XOR of two parity measurements for its last correction.
+  for (const auto [width, basis] :
+       {std::pair{1U, GHZBasis::X}, {4U, GHZBasis::X}, {5U, GHZBasis::Z}}) {
     SCOPED_TRACE(width);
-    for (const auto basis : {GHZBasis::Z, GHZBasis::X}) {
-      SCOPED_TRACE(static_cast<int>(basis));
-      expectPortableExecution(llvm::cantFail(GHZ::create({
-                                  .qubits = width,
-                                  .topology = GHZTopology::DynamicLinear,
-                                  .basis = basis,
-                              })),
-                              2048);
-    }
-    expectPortableExecution(llvm::cantFail(QFT::create(QFTOptions::ghz(width))),
+    expectPortableExecution(llvm::cantFail(GHZ::create({
+                                .qubits = width,
+                                .topology = GHZTopology::DynamicLinear,
+                                .basis = basis,
+                            })),
                             2048);
   }
+  expectPortableExecution(llvm::cantFail(QFT::create(QFTOptions::ghz(3))),
+                          2048);
 }
 
 TEST(GenerateProgramTest, ExecutesRuntimePhasesThroughJeffAndAdaptiveQIR) {

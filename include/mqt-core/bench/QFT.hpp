@@ -61,10 +61,10 @@ struct QFTOptions {
 
 /// A validated QFT benchmark.
 ///
-/// The semiclassical method replaces controlled gates before measurement with
-/// classical feedback. For periodic inputs it also prepares each
-/// input bit as needed and reuses one measured and reset qubit. The standard
-/// method uses a full register. Both methods return the same number of bits.
+/// The standard method transforms the full periodic or GHZ input register.
+/// For a periodic input, the semiclassical method uses one qubit, preparing and
+/// measuring each bit in turn and correcting later phases by classical
+/// feedback.
 class MQT_CORE_BENCH_EXPORT QFT final {
 public:
   [[nodiscard]] static llvm::Expected<QFT> create(QFTOptions options);

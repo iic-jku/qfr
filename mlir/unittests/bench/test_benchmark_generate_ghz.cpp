@@ -15,6 +15,8 @@
 
 #include "gtest/gtest.h"
 
+#include "mlir/Dialect/SCF/IR/SCF.h"
+
 #include "llvm/Support/Error.h"
 
 namespace mqt::bench {
@@ -40,6 +42,9 @@ TEST(GenerateProgramTest, KeepsLargestGHZStructured) {
     })));
     ASSERT_TRUE(mlir::succeeded(program));
     EXPECT_LT(test::countOperations(program->module()), 100U);
+    if (topology == GHZTopology::DynamicLinear) {
+      EXPECT_GT(test::countOps<mlir::scf::IfOp>(program->module()), 0U);
+    }
   }
 }
 
