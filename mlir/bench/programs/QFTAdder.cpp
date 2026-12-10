@@ -17,19 +17,12 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
-#include "mlir/IR/BuiltinAttributes.h"
-#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
-#include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/SmallVector.h"
-
 #include <cstdint>
 #include <numbers>
-#include <ranges>
-#include <string_view>
 
 namespace mqt::bench {
 
@@ -66,23 +59,6 @@ static void addQuantumRegister(qc::QCProgramBuilder& builder, Value addend,
   }
 }
 
-[[nodiscard]] static Value addendBits(qc::QCProgramBuilder& builder,
-                                      std::string_view addend, bool carry) {
-  SmallVector<bool> bits;
-  bits.reserve(addend.size() + 1U);
-  for (const char bit : addend | std::views::reverse) {
-    bits.push_back(bit == '1');
-  }
-  if (carry) {
-    bits.push_back(false);
-  }
-
-  const auto type = RankedTensorType::get({static_cast<int64_t>(bits.size())},
-                                          builder.getI1Type());
-  const auto value = DenseElementsAttr::get(type, ArrayRef<bool>(bits));
-  return arith::ConstantOp::create(builder, value).getResult();
-}
-
 SmallVector<Value> qftAdder(qc::QCProgramBuilder& builder,
                             const QFTAdder& benchmark) {
   const auto& options = benchmark.options();
@@ -103,7 +79,7 @@ SmallVector<Value> qftAdder(qc::QCProgramBuilder& builder,
   if (addend) {
     addQuantumRegister(builder, addend, sum, qubits, carry);
   } else {
-    auto bits = addendBits(builder, options.addend, carry);
+    auto bits = detail::binaryInput(builder, options.addend, carry);
     detail::phaseAdditionLoop(
         builder, sumQubits,
         [&](Value target) {

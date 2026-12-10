@@ -16,15 +16,38 @@
 #include "QFTUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/StringRef.h"
+
+#include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace mqt::bench {
 
 using namespace mlir;
+
+static void prepareOperand(qc::QCProgramBuilder& builder, Value reg,
+                           std::string_view bits) {
+  // Keep long zero gaps out of the circuit. Dense inputs use one fixed loop
+  // so their serialized JEFF programs can still map wires before execution.
+  const auto runs = llvm::StringRef(bits).count("01") +
+                    static_cast<size_t>(bits.front() == '1');
+  if (runs <= 2 || runs < bits.size() / 64) {
+    detail::prepareRegister(builder, reg, bits);
+    return;
+  }
+  auto mask = detail::binaryInput(builder, bits);
+  builder.scfFor(0, static_cast<int64_t>(bits.size()), 1, [&](Value index) {
+    auto bit =
+        tensor::ExtractOp::create(builder, mask, ValueRange{index}).getResult();
+    builder.scfIf(bit, [&] { builder.x(builder.loadQubit(reg, index)); });
+  });
+}
 
 static void cdkm(qc::QCProgramBuilder& builder, int64_t width, Value a, Value b,
                  Value carryIn, Value carryOut) {
@@ -143,8 +166,8 @@ SmallVector<Value> rippleCarryAdder(qc::QCProgramBuilder& builder,
   if (options.carryIn) {
     builder.x(carryIn);
   }
-  detail::prepareRegister(builder, a, options.addend);
-  detail::prepareRegister(builder, b, options.accumulator);
+  prepareOperand(builder, a, options.addend);
+  prepareOperand(builder, b, options.accumulator);
   if (options.method == RippleCarryAdderMethod::CDKM) {
     if (!carryIn) {
       carryIn = builder.allocQubitRegister(1, "help")[0];

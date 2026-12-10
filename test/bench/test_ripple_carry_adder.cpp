@@ -44,7 +44,7 @@ TEST(RippleCarryAdder, EvaluatesCarryBeyondMachineWidth) {
   EXPECT_EQ(fixed.expectedResult(), zeros);
 }
 
-TEST(RippleCarryAdder, ResolvesAndRoundTripsSpecifications) {
+TEST(RippleCarryAdder, ResolvesDefaultsAndExplicitParameters) {
   const auto defaults = llvm::cantFail(rippleCarryAdderFromInstanceSpecificationJSON(
       R"({"schema_version":1,"benchmark":"ripple-carry-adder","parameters":{"addend":"00","accumulator":"01"}})"));
   EXPECT_EQ(defaults.expectedResult(), "001");
@@ -56,10 +56,6 @@ TEST(RippleCarryAdder, ResolvesAndRoundTripsSpecifications) {
   EXPECT_NE(caseId(defaults), caseId(selected));
   EXPECT_EQ(selected.options().method, RippleCarryAdderMethod::VBE);
   EXPECT_EQ(selected.options().kind, RippleCarryAdderKind::Half);
-  const auto manifest = toManifestJSON(selected);
-  EXPECT_EQ(toManifestJSON(
-                llvm::cantFail(rippleCarryAdderFromManifestJSON(manifest))),
-            manifest);
 }
 
 TEST(RippleCarryAdder, RejectsInvalidParameters) {

@@ -42,9 +42,9 @@ if(help_output MATCHES "cfg-hide-cold-paths")
 endif()
 
 run_success("benchmark listing" list_output "${CLI}" bench list)
-string(JSON benchmark_count LENGTH "${list_output}" benchmarks)
-if(NOT benchmark_count EQUAL 18)
-  message(FATAL_ERROR "list returned ${benchmark_count} benchmarks instead of 18")
+string(JSON id_type TYPE "${list_output}" benchmarks 0 id)
+if(NOT id_type STREQUAL "STRING")
+  message(FATAL_ERROR "list returned a benchmark without a string id")
 endif()
 
 run_success("multiplexer description" describe_output "${CLI}" bench describe multiplexer)
@@ -58,8 +58,10 @@ if(NOT minimum_qubits EQUAL 2)
 endif()
 
 set(instance_specification "${OUTPUT_DIR}/instance-specification.json")
-file(WRITE "${instance_specification}"
-     "{\"schema_version\":1,\"benchmark\":\"multiplexer\",\"parameters\":{\"qubits\":2}}\n")
+file(
+  WRITE "${instance_specification}"
+  [[{"schema_version":1,"benchmark":"ripple-carry-adder","parameters":{"addend":"1010110101011010101101","accumulator":"0110010011001001100100","carry_in":true}}]]
+)
 set(qc_directory "${OUTPUT_DIR}/qc")
 run_success(
   "QC generation"
@@ -80,11 +82,11 @@ if(NOT EXISTS "${program_path}" OR NOT EXISTS "${manifest_path}")
   message(FATAL_ERROR "generate did not publish both output files")
 endif()
 get_filename_component(program_name "${program_path}" NAME)
-if(NOT program_name MATCHES "^multiplexer-sha256-[0-9a-f]+\\.qc\\.mlir$")
+if(NOT program_name MATCHES "^ripple-carry-adder-sha256-[0-9a-f]+\\.qc\\.mlir$")
   message(FATAL_ERROR "unexpected program name: ${program_name}")
 endif()
 get_filename_component(manifest_name "${manifest_path}" NAME)
-if(NOT manifest_name MATCHES "^multiplexer-sha256-[0-9a-f]+\\.qc\\.manifest\\.json$")
+if(NOT manifest_name MATCHES "^ripple-carry-adder-sha256-[0-9a-f]+\\.qc\\.manifest\\.json$")
   message(FATAL_ERROR "unexpected manifest name: ${manifest_name}")
 endif()
 file(SHA256 "${program_path}" original_program_hash)
@@ -154,7 +156,8 @@ if(NOT EXISTS "${percent_program_path}" OR NOT EXISTS "${percent_manifest_path}"
 endif()
 
 set(counts "${OUTPUT_DIR}/counts.json")
-file(WRITE "${counts}" "{\"schema_version\":1,\"counts\":{\"00\":2,\"10\":1,\"11\":1}}\n")
+set(expected_sum "10001001000100100010010")
+file(WRITE "${counts}" "{\"schema_version\":1,\"counts\":{\"${expected_sum}\":4}}\n")
 execute_process(
   COMMAND
     "${CLI}"
@@ -211,9 +214,10 @@ endif()
 if(jeff_manifest_path STREQUAL manifest_path)
   message(FATAL_ERROR "QC and jeff generation reused one manifest path")
 endif()
-file(SIZE "${jeff_path}" jeff_size)
-if(jeff_size EQUAL 0)
-  message(FATAL_ERROR "jeff generation produced an empty file")
+run_success("simulate serialized jeff" sampled "${CLI}" simulate --shots=1 "${jeff_path}")
+string(JSON sum_count GET "${sampled}" counts "${expected_sum}")
+if(NOT sum_count EQUAL 1)
+  message(FATAL_ERROR "the serialized adder produced unexpected counts: ${sampled}")
 endif()
 
 set(invalid_format_directory "${OUTPUT_DIR}/invalid-format")

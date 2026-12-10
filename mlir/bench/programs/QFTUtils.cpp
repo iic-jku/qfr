@@ -15,18 +15,41 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <ranges>
 #include <string_view>
 
 namespace mqt::bench::detail {
 
 using namespace mlir;
+
+Value binaryInput(qc::QCProgramBuilder& builder, std::string_view input,
+                  bool extend) {
+  SmallVector<bool> bits;
+  bits.reserve(input.size() + 1U);
+  for (const char bit : input | std::views::reverse) {
+    bits.push_back(bit == '1');
+  }
+  if (extend) {
+    bits.push_back(false);
+  }
+
+  const auto type = RankedTensorType::get({static_cast<int64_t>(bits.size())},
+                                          builder.getI1Type());
+  const auto value = DenseElementsAttr::get(type, ArrayRef<bool>(bits));
+  return arith::ConstantOp::create(builder, value).getResult();
+}
 
 void prepareRegister(qc::QCProgramBuilder& builder, Value reg,
                      std::string_view bits) {

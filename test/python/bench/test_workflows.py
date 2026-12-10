@@ -87,7 +87,7 @@ ReferenceBenchmark = (
         pytest.param(
             ripple_carry_adder.RippleCarryAdder(
                 ripple_carry_adder.Options(
-                    addend="111", accumulator="000", method=ripple_carry_adder.Method.VBE, carry_in=True
+                    addend="101011", accumulator="010101", method=ripple_carry_adder.Method.VBE, carry_in=True
                 )
             ),
             id="ripple-carry-adder",

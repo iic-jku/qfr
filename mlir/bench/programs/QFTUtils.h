@@ -27,6 +27,11 @@ class QCProgramBuilder;
 
 namespace mqt::bench::detail {
 
+/// Pack a big-endian binary input into an LSB-first tensor with an optional
+/// high zero bit.
+mlir::Value binaryInput(mlir::qc::QCProgramBuilder& builder,
+                        std::string_view input, bool extend = false);
+
 /// Prepare a big-endian register from '0', '1', and '+' input bits.
 void prepareRegister(mlir::qc::QCProgramBuilder& builder, mlir::Value reg,
                      std::string_view bits);

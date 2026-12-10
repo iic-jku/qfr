@@ -761,25 +761,25 @@ error correction.
 
 ### Ripple-carry addition
 
-The `ripple-carry-adder` family adds two equal-width binary operands in place
-and measures the sum. Supply the big-endian `addend` and `accumulator`, keeping
-leading zeros to set the width. Full addition accepts a Boolean `carry_in` and
-returns one extra carry bit. Half addition also returns the carry bit and starts
-with zero carry. Fixed-width addition wraps the sum modulo $2^n$ for $n$ operand
-bits. The analytical reference assigns probability one to the resulting sum.
+The `ripple-carry-adder` family adds two big-endian binary operands in place.
+Give `addend` and `accumulator` the same width $n$, from 1 to 1,000,000 bits.
+Leading zeros count toward the width. For long alternating operands, the
+generator stores the input bits in a constant and uses a loop to apply the
+initial X gates. The measured result contains the sum, with any carry-out as its
+most significant bit. The analytical reference assigns probability one to that
+bitstring.
 
-| MQT Bench circuit         | MQT Core `method` | MQT Core `kind`            |
-| ------------------------- | ----------------- | -------------------------- |
-| `full_adder`              | `cdkm`            | `full`                     |
-| `cdkm_ripple_carry_adder` | `cdkm`            | `full`, `half`, or `fixed` |
-| `vbe_ripple_carry_adder`  | `vbe`             | `full`, `half`, or `fixed` |
+| `kind`  | Carry behavior                               | CDKM qubits | VBE qubits |
+| ------- | -------------------------------------------- | ----------- | ---------- |
+| `full`  | Accepts `carry_in` and returns carry-out     | $2n+2$      | $3n+1$     |
+| `half`  | Starts with zero carry and returns carry-out | $2n+2$      | $3n$       |
+| `fixed` | Starts with zero carry and returns $n$ bits  | $2n+1$      | $3n-1$     |
 
-MQT Bench's full adder uses the CDKM majority and unmajority circuit. Set both
-operands to all zeros and leave `carry_in` false to reproduce its initial state.
-With $n$ operand bits, full and half CDKM use $2n+2$ qubits, and fixed CDKM uses
-$2n+1$. Full, half, and fixed VBE use $3n+1$, $3n$, and $3n-1$, respectively.
-Only the sum register, including any carry-out, appears in the measurement
-result. Core omits MQT Bench's final barrier before measurement.
+Set `method` to `cdkm` or `vbe` for MQT Bench's `cdkm_ripple_carry_adder` or
+`vbe_ripple_carry_adder`. Its `full_adder` uses CDKM with `kind` set to `full`,
+the MQT Core default. To reproduce MQT Bench's initial state, set both operands
+to zero and leave `carry_in` false. MQT Core measures the sum directly after the
+adder. MQT Bench inserts a barrier before measurement.
 
 ```{code-cell} ipython3
 from mqt.core.bench import ripple_carry_adder
