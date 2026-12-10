@@ -33,6 +33,7 @@ void registerQFT(const nb::module_& m);
 void registerQFTAdder(const nb::module_& m);
 void registerQPE(const nb::module_& m);
 void registerRepeatUntilSuccess(const nb::module_& m);
+void registerRippleCarryAdder(const nb::module_& m);
 void registerShor(nb::module_& m);
 void registerTeleportation(const nb::module_& m);
 void registerWState(const nb::module_& m);
@@ -118,6 +119,11 @@ void registerBench(nb::module_& m) {
   const nb::module_ repeatUntilSuccess = m.def_submodule(
       "repeat_until_success", "Repeat-until-success benchmark instance.");
   registerRepeatUntilSuccess(repeatUntilSuccess);
+
+  const nb::module_ rippleCarryAdder =
+      m.def_submodule("ripple_carry_adder",
+                      "Ripple-carry adder benchmark instances and options.");
+  registerRippleCarryAdder(rippleCarryAdder);
 
   nb::module_ shor =
       m.def_submodule("shor", "Shor benchmark instances and options.");

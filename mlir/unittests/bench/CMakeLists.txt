@@ -23,6 +23,7 @@ add_executable(
   test_benchmark_generate_qft_adder.cpp
   test_benchmark_generate_qpe.cpp
   test_benchmark_generate_repeat_until_success.cpp
+  test_benchmark_generate_ripple_carry_adder.cpp
   test_benchmark_generate_shor.cpp
   test_benchmark_generate_teleportation.cpp
   test_benchmark_generate_w_state.cpp)

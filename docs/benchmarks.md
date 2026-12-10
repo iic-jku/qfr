@@ -759,6 +759,38 @@ many qubits. See {doc}`mlir/target_compilation` for device and control-flow
 limits. The benchmark models an ideal adaptive circuit without physical noise or
 error correction.
 
+### Ripple-carry addition
+
+The `ripple-carry-adder` family adds two equal-width binary operands in place
+and measures the sum. Supply the big-endian `addend` and `accumulator`, keeping
+leading zeros to set the width. Full addition accepts a Boolean `carry_in` and
+returns one extra carry bit. Half addition also returns the carry bit and starts
+with zero carry. Fixed-width addition wraps the sum modulo $2^n$ for $n$ operand
+bits. The analytical reference assigns probability one to the resulting sum.
+
+| MQT Bench circuit         | MQT Core `method` | MQT Core `kind`            |
+| ------------------------- | ----------------- | -------------------------- |
+| `full_adder`              | `cdkm`            | `full`                     |
+| `cdkm_ripple_carry_adder` | `cdkm`            | `full`, `half`, or `fixed` |
+| `vbe_ripple_carry_adder`  | `vbe`             | `full`, `half`, or `fixed` |
+
+MQT Bench's full adder uses the CDKM majority and unmajority circuit. Set both
+operands to all zeros and leave `carry_in` false to reproduce its initial state.
+With $n$ operand bits, full and half CDKM use $2n+2$ qubits, and fixed CDKM uses
+$2n+1$. Full, half, and fixed VBE use $3n+1$, $3n$, and $3n-1$, respectively.
+Only the sum register, including any carry-out, appears in the measurement
+result. Core omits MQT Bench's final barrier before measurement.
+
+```{code-cell} ipython3
+from mqt.core.bench import ripple_carry_adder
+
+adder = ripple_carry_adder.RippleCarryAdder(
+    ripple_carry_adder.Options(addend="011", accumulator="100", carry_in=True)
+)
+assert adder.expected_result == "1000"
+assert adder.evaluate({"1000": 8, "0000": 2}).success_probability == 0.8
+```
+
 ### Shor order finding
 
 The `shor` family implements the semiclassical circuit in Sections 2.3–2.4 of

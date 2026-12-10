@@ -25,6 +25,7 @@
 #include "bench/QFTAdder.hpp"
 #include "bench/QPE.hpp"
 #include "bench/RepeatUntilSuccess.hpp"
+#include "bench/RippleCarryAdder.hpp"
 #include "bench/Shor.hpp"
 #include "bench/Teleportation.hpp"
 #include "bench/WState.hpp"
@@ -32,6 +33,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/SHA256.h"
@@ -487,6 +489,41 @@ parseQFTAdderParameters(const Json& parameters, std::string_view source) {
   return withParameterSource(source, QFTAdder::create(std::move(options)));
 }
 
+[[nodiscard]] llvm::Expected<RippleCarryAdder>
+parseRippleCarryAdderParameters(const Json& parameters,
+                                std::string_view source) {
+  RippleCarryAdderOptions options{};
+  const auto diagnosticSource = std::string(source) + ":$/parameters";
+  llvm::json::Path::Root diagnostic(diagnosticSource);
+  const llvm::json::Path path(diagnostic);
+  llvm::json::ObjectMapper object(parameters, path);
+  if (!object ||
+      !keys(parameters, {"addend", "accumulator", "method", "kind", "carry_in"},
+            path) ||
+      !object.map("addend", options.addend) ||
+      !object.map("accumulator", options.accumulator) ||
+      !object.mapOptional("carry_in", options.carryIn) ||
+      !enumValue<RippleCarryAdderMethod>(
+          parameters, "method", options.method,
+          {
+              {"cdkm", RippleCarryAdderMethod::CDKM},
+              {"vbe", RippleCarryAdderMethod::VBE},
+          },
+          path) ||
+      !enumValue<RippleCarryAdderKind>(
+          parameters, "kind", options.kind,
+          {
+              {"full", RippleCarryAdderKind::Full},
+              {"half", RippleCarryAdderKind::Half},
+              {"fixed", RippleCarryAdderKind::Fixed},
+          },
+          path)) {
+    return diagnostic.getError();
+  }
+  return withParameterSource(source,
+                             RippleCarryAdder::create(std::move(options)));
+}
+
 [[nodiscard]] llvm::Expected<RepeatUntilSuccess>
 parseRepeatUntilSuccessParameters(const Json& parameters,
                                   std::string_view source) {
@@ -599,6 +636,32 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
 
 [[nodiscard]] std::string methodName(const QPEMethod method) {
   return method == QPEMethod::Standard ? "standard" : "iterative";
+}
+
+[[nodiscard]] llvm::StringRef kindName(const RippleCarryAdderKind kind) {
+  switch (kind) {
+  case RippleCarryAdderKind::Full:
+    return "full";
+  case RippleCarryAdderKind::Half:
+    return "half";
+  case RippleCarryAdderKind::Fixed:
+    return "fixed";
+  }
+  llvm_unreachable("unknown ripple-carry adder kind");
+}
+
+[[nodiscard]] Json parametersJSON(const RippleCarryAdder& benchmark) {
+  const auto& options = benchmark.options();
+  return llvm::json::Object{
+      {"addend", options.addend},
+      {"accumulator", options.accumulator},
+      {
+          "method",
+          options.method == RippleCarryAdderMethod::CDKM ? "cdkm" : "vbe",
+      },
+      {"kind", kindName(options.kind)},
+      {"carry_in", options.carryIn},
+  };
 }
 
 [[nodiscard]] Json parametersJSON(const Shor& benchmark) {
@@ -768,6 +831,11 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
       {"outcome_order", "big_endian"}, {"output", benchmark.output().name},
       {"version", uint64_t{1}},
   };
+}
+
+[[nodiscard]] Json referenceJSON(const RippleCarryAdder& benchmark) {
+  return analyticReferenceJSON(benchmark.output(), "ripple_carry_adder",
+                               benchmark.expectedResult());
 }
 
 [[nodiscard]] Json referenceJSON(const Shor& benchmark) {
@@ -1456,6 +1524,62 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
                       {"minimum", 1},
                       {"maximum", RepeatUntilSuccessOptions::MAX_DATA_QUBITS},
                       {"type", "integer"},
+                  },
+              },
+          },
+      },
+  });
+}
+
+[[nodiscard]] Json rippleCarryAdderInstanceSpecificationSchema() {
+  llvm::json::Object properties{
+      {"addend", bitstringSchema(1, RippleCarryAdderOptions::MAX_BITS)},
+      {"accumulator", bitstringSchema(1, RippleCarryAdderOptions::MAX_BITS)},
+      {
+          "method",
+          llvm::json::Object{
+              {"default", "cdkm"},
+              {"enum", llvm::json::Array{"cdkm", "vbe"}},
+          },
+      },
+      {
+          "kind",
+          llvm::json::Object{
+              {"default", "full"},
+              {
+                  "enum",
+                  llvm::json::Array{
+                      "full",
+                      "half",
+                      "fixed",
+                  },
+              },
+          },
+      },
+      {"carry_in", llvm::json::Object{{"type", "boolean"}, {"default", false}}},
+  };
+  return baseInstanceSpecificationSchema<RippleCarryAdder>(llvm::json::Object{
+      {"properties", std::move(properties)},
+      {"required", llvm::json::Array{"addend", "accumulator"}},
+      {
+          "if",
+          llvm::json::Object{
+              {
+                  "properties",
+                  llvm::json::Object{
+                      {"carry_in", llvm::json::Object{{"const", true}}},
+                  },
+              },
+              {"required", llvm::json::Array{"carry_in"}},
+          },
+      },
+      {
+          "then",
+          llvm::json::Object{
+              {
+                  "properties",
+                  llvm::json::Object{
+                      {"kind", llvm::json::Object{{"const", "full"}}},
                   },
               },
           },
