@@ -24,7 +24,6 @@
 #include <cstring>
 #include <set>
 #include <string>
-#include <string_view>
 #include <vector>
 
 using testing::AnyOf;
@@ -277,23 +276,47 @@ TEST(OperationProperties, BasicQueries) {
   }
 }
 
-TEST(OperationProperties, ArbitraryPositiveControlsMetadata) {
-  constexpr std::string_view expectedMetadata =
-      "mqt.compiler-target.v1:arbitrary-positive-controls";
+TEST(OperationProperties, ArbitraryPositiveControls) {
   const std::set<std::string> expectedMarked{
-      "i",   "x",   "y",           "z",          "h",    "s",   "sdg", "t",
-      "tdg", "sx",  "sxdg",        "r",          "rx",   "ry",  "rz",  "p",
-      "u2",  "u",   "swap",        "iswap",      "dcx",  "ecr", "rxx", "ryy",
-      "rzz", "rzx", "xx_minus_yy", "xx_plus_yy", "rccx",
+      "gphase", "i",   "x",   "y",           "z",          "h",    "s",   "sdg",
+      "t",      "tdg", "sx",  "sxdg",        "r",          "rx",   "ry",  "rz",
+      "p",      "u2",  "u",   "swap",        "iswap",      "dcx",  "ecr", "rxx",
+      "ryy",    "rzz", "rzx", "xx_minus_yy", "xx_plus_yy", "rccx",
   };
   const std::set<std::string> expectedUnmarked{
-      "gphase",   "cx",         "ccx",         "mcx",        "cy",
-      "cz",       "ccz",        "ch",          "cs",         "csdg",
-      "csx",      "crx",        "cry",         "crz",        "cp",
-      "mcp",      "u1",         "cu1",         "u3",         "cu3",
-      "cswap",    "measure",    "reset",       "barrier",    "if_else",
-      "for_loop", "while_loop", "switch_case", "break_loop", "continue_loop",
-      "store",    "gpi",        "gpi2",        "sqrt_iswap",
+      "cx",
+      "ccx",
+      "mcx",
+      "cy",
+      "cz",
+      "ccz",
+      "ch",
+      "cs",
+      "csdg",
+      "csx",
+      "crx",
+      "cry",
+      "crz",
+      "cp",
+      "mcp",
+      "u1",
+      "cu1",
+      "u3",
+      "cu3",
+      "cswap",
+      "measure",
+      "reset",
+      "barrier",
+      "if_else",
+      "for_loop",
+      "while_loop",
+      "switch_case",
+      "break_loop",
+      "continue_loop",
+      "store",
+      "gpi",
+      "gpi2",
+      "sqrt_iswap",
   };
 
   const qdmi_test::SessionGuard s{};
@@ -314,29 +337,14 @@ TEST(OperationProperties, ArbitraryPositiveControlsMetadata) {
     ASSERT_EQ(nameBuffer.back(), '\0');
     const std::string name{nameBuffer.data()};
 
-    size_t metadataSize = 0;
-    const auto rc = MQT_DDSIM_QDMI_device_session_query_operation_property(
-        s.session, operation, 0, nullptr, 0, nullptr,
-        QDMI_OPERATION_PROPERTY_CUSTOM1, 0, nullptr, &metadataSize);
-    if (rc == QDMI_ERROR_NOTSUPPORTED) {
-      unmarked.emplace(name);
-      continue;
-    }
-
-    ASSERT_EQ(rc, QDMI_SUCCESS) << name;
-    ASSERT_EQ(metadataSize, expectedMetadata.size() + 1) << name;
-    std::vector<char> metadata(metadataSize);
+    bool controls = false;
     ASSERT_EQ(MQT_DDSIM_QDMI_device_session_query_operation_property(
                   s.session, operation, 0, nullptr, 0, nullptr,
-                  QDMI_OPERATION_PROPERTY_CUSTOM1, metadata.size(),
-                  metadata.data(), nullptr),
+                  QDMI_OPERATION_PROPERTY_SUPPORTSARBITRARYCONTROLS,
+                  sizeof(controls), &controls, nullptr),
               QDMI_SUCCESS)
         << name;
-    EXPECT_EQ(metadata.back(), '\0') << name;
-    EXPECT_EQ(std::string_view(metadata.data(), metadata.size() - 1),
-              expectedMetadata)
-        << name;
-    marked.emplace(name);
+    (controls ? marked : unmarked).emplace(name);
   }
 
   EXPECT_EQ(marked, expectedMarked);

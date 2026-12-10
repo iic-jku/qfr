@@ -19,11 +19,13 @@ add_library(
     ModularArithmetic.cpp
     ModularMultiplier.cpp
     Multiplexer.cpp
+    QAE.cpp
     QAOA.cpp
     QFT.cpp
     QFTAdder.cpp
     QFTUtils.cpp
     QPE.cpp
+    QPEUtils.cpp
     RepeatUntilSuccess.cpp
     Shor.cpp
     Teleportation.cpp

@@ -710,6 +710,11 @@ Expected<std::optional<bool>> Operation::isApplicableEverywhere() const {
       propertyQuery(QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE, {}, {}),
       "Querying operation applicability");
 }
+Expected<std::optional<bool>> Operation::supportsArbitraryControls() const {
+  return queryOptionalProperty<bool>(
+      propertyQuery(QDMI_OPERATION_PROPERTY_SUPPORTSARBITRARYCONTROLS, {}, {}),
+      "Querying support for arbitrary positive controls");
+}
 Expected<bool> Operation::isZoned() const {
   auto result = queryProperty<std::optional<bool>>(
       QDMI_OPERATION_PROPERTY_ISZONED, {}, {});

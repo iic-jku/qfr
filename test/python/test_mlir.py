@@ -2079,8 +2079,6 @@ def test_compiler_target_construction_preserves_validation_errors() -> None:
             1,
             site_tuples=[CompilerTarget.SiteTuple([])],
         )
-    with pytest.raises(ValueError, match="variadic minimum must be positive"):
-        CompilerTarget.OperationCapability("x", CompilerTarget.OperationArity.variadic(0), 0)
     with pytest.raises(ValueError, match="variadic operation cannot contain site tuples"):
         CompilerTarget.OperationCapability(
             "x",

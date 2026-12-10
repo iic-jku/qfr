@@ -116,12 +116,6 @@ static bool isWalkableUnitaryShell(Operation* op) {
          !isExcludedFromTopLevelUnitaryWalk(op);
 }
 
-/// Multi-target control bodies lack a supported operand-to-matrix mapping.
-static bool assignTwoQubitOpMatrix(UnitaryOpInterface op, Matrix4x4& matrix) {
-  return (!isa<CtrlOp>(op) || op.getNumControls() == 1) &&
-         op.getUnitaryMatrix4x4(matrix);
-}
-
 static Operation* singleControlledGate(Operation* operation) {
   auto controlled = dyn_cast<CtrlOp>(operation);
   if (!controlled || controlled.getNumControls() != 1 ||
@@ -149,11 +143,7 @@ twoQubitRunMemberMatrix(UnitaryOpInterface unitary) {
       !isWalkableUnitaryShell(unitary.getOperation())) {
     return std::nullopt;
   }
-  Matrix4x4 matrix;
-  if (!assignTwoQubitOpMatrix(unitary, matrix)) {
-    return std::nullopt;
-  }
-  return matrix;
+  return unitary.getUnitaryMatrix<Matrix4x4>();
 }
 
 // --- Wire navigation ------------------------------------------------------ //
@@ -836,7 +826,7 @@ NativeCostAnalysis::operationCost(UnitaryOpInterface operation,
     }
   }
   Matrix4x4 matrix;
-  if (!assignTwoQubitOpMatrix(operation, matrix)) {
+  if (!operation.getUnitaryMatrix4x4(matrix)) {
     return std::nullopt;
   }
   return matrixCost(matrix, target, sites);
@@ -1286,19 +1276,6 @@ void RoutingCosts::merge(RoutingCosts& child) {
   physical_.merge(child.physical_);
 }
 
-static bool canEmitSwapAsCX(const CompilerTarget& target,
-                            NativeCostAnalysis::Sites sites) {
-  const auto entanglers = target.synthesisEntanglers();
-  if (entanglers.size() != 1 ||
-      entanglers.front().gate != CompilerTarget::GateKind::CX) {
-    return false;
-  }
-  const auto cx = entanglers.front();
-  return sites ? target.supports(cx, *sites) &&
-                     target.supports(cx, std::array{(*sites)[1], (*sites)[0]})
-               : target.supports(cx);
-}
-
 static LogicalResult synthesizeTargetOperation(
     IRRewriter& rewriter, UnitaryOpInterface op, const CompilerTarget& target,
     std::optional<CompilerTarget::SynthesisBasis> basis,
@@ -1353,20 +1330,6 @@ static LogicalResult synthesizeTargetOperation(
   if (!basis->entangler) {
     return unsupported("the target has no usable two-qubit entangler");
   }
-  if (isa<SWAPOp>(operation) && canEmitSwapAsCX(target, sites)) {
-    // SWAP = CX(0,1) CX(1,0) CX(0,1), with no local gates or global phase.
-    const auto cx = [&](Value control, Value targetQubit) {
-      return CtrlOp::create(
-          rewriter, op.getLoc(), control, targetQubit, [&](Value wire) {
-            return XOp::create(rewriter, op.getLoc(), wire).getOutputQubit(0);
-          });
-    };
-    auto first = cx(op.getInputQubit(0), op.getInputQubit(1));
-    auto middle = cx(first.getOutputTarget(0), first.getOutputControl(0));
-    auto last = cx(middle.getOutputTarget(0), middle.getOutputControl(0));
-    rewriter.replaceOp(operation, last.getResults());
-    return success();
-  }
   if (const auto sequence = decomposition::getPauliRotations(operation)) {
     const auto counts = decomposition::countPauliRotations(*sequence);
     if (const auto choice =
@@ -1380,7 +1343,7 @@ static LogicalResult synthesizeTargetOperation(
     }
   }
   Matrix4x4 matrix;
-  if (!assignTwoQubitOpMatrix(op, matrix)) {
+  if (!op.getUnitaryMatrix4x4(matrix)) {
     return unsupported("its unitary matrix is not available at compile time");
   }
   const auto selected = analysis.decompose(matrix, target, sites);
@@ -1651,8 +1614,6 @@ static std::optional<size_t> countNativeRecipes(func::FuncOp entry,
     }
     if (NativeCostAnalysis::nativeOrientation(gate, target, locus)) {
       ++count;
-    } else if (body == nullptr && canEmitSwapAsCX(target, locus)) {
-      count += 3;
     } else {
       const auto matrix = gate.getUnitaryMatrix<Matrix4x4>();
       if (!matrix) {

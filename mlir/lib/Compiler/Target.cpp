@@ -366,10 +366,6 @@ CompilerTarget::OperationCapability::create(
           validateFidelity(fidelity, "Compiler target operation fidelity")) {
     return std::move(error);
   }
-  if (arity.kind() == Arity::Kind::Variadic && arity.value() == 0) {
-    return invalidTarget(
-        "Compiler target operation variadic minimum must be positive");
-  }
   if (arity.kind() == Arity::Kind::Variadic && !siteTuples.empty()) {
     return invalidTarget(
         "Compiler target variadic operation cannot contain site tuples");
@@ -994,7 +990,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
   const auto supports = [&](GateKind gate) {
     return supportsGate(gate, locus, AngleSupport::Fixed, !locus);
   };
-  const auto supportsRotation =
+  const auto supportsSingleQubitOp =
       [&](StringRef name, size_t numParameters,
           function_ref<std::optional<double>(size_t)> parameterAt = nullptr) {
         return supportsOperation(name, 1, numParameters, locus, false, nullptr,
@@ -1008,7 +1004,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
   std::optional<QuarterTurnGates> quarterTurnGates;
   bool hasHalfTurn = true;
   const bool hasRZ = supports(GateKind::RZ);
-  const bool phaseRotation = !hasRZ && supportsRotation("p", 1);
+  const bool phaseRotation = !hasRZ && supportsSingleQubitOp("p", 1);
   const bool hasZRotation = hasRZ || phaseRotation;
   if (supports(GateKind::U)) {
     singleQubit = SingleQubitBasis::U;
@@ -1028,7 +1024,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
       const auto& descriptor =
           qc::getStandardGateDescriptor(gateSpecification(gate).gate);
       const auto supportsFixedRotation = [&](double angle) {
-        return supportsRotation(
+        return supportsSingleQubitOp(
             descriptor.operationSymbol, descriptor.parameterCount,
             [angle](size_t parameter) {
               return std::optional{parameter == 0 ? angle : 0.};
@@ -1065,7 +1061,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
   if (!singleQubit &&
       llvm::all_of(std::array{std::numbers::pi, std::numbers::pi / 2.},
                    [&](double angle) {
-                     return supportsRotation(
+                     return supportsSingleQubitOp(
                          "r", 2,
                          [angle](size_t parameter) -> std::optional<double> {
                            return parameter == 0 ? std::optional{angle}
@@ -1073,6 +1069,11 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
                          });
                    })) {
     singleQubit = SingleQubitBasis::GPI;
+  }
+  const bool xRotationViaHadamard =
+      !singleQubit && hasZRotation && supportsSingleQubitOp("h", 0);
+  if (xRotationViaHadamard) {
+    singleQubit = SingleQubitBasis::ZXZ;
   }
   if (!singleQubit) {
     return std::nullopt;
@@ -1084,6 +1085,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
       .quarterTurnGates = quarterTurnGates,
       .hasHalfTurn = hasHalfTurn,
       .phaseRotation = phaseRotation,
+      .xRotationViaHadamard = xRotationViaHadamard,
   };
 }
 

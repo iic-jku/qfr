@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, assert_type, cast
 
 import pytest
 
-from mqt.core.bench import qpe, repeat_until_success, shor
+from mqt.core.bench import qae, qpe, repeat_until_success, shor
 from mqt.core.mlir import (
     CompiledProgram,
     CompilerTarget,
@@ -25,6 +25,7 @@ from mqt.core.mlir import (
     QIRProfile,
     TargetEnvironment,
     compile_program,
+    decode_counts,
     sample,
     submit_program,
 )
@@ -94,8 +95,7 @@ def test_computed_classical_outputs(ddsim_device: Device, program_format: Progra
     if capture:
         output = job.get_custom_result(CustomProperty.CUSTOM1, str)
         assert isinstance(output, str)
-        for index, value in enumerate(("false", "false", "true", "false")):
-            assert output.count(f"OUTPUT\tBOOL\t{value}\tcomputed_{index}\n") == 4
+        assert output.count("OUTPUT\tRESULT_ARRAY\t0010\tcomputed\n") == 4
 
 
 @pytest.mark.parametrize(
@@ -326,6 +326,19 @@ def test_shor_device_execution(
     assert result.status == shor.FactorStatus.SUCCESS
     assert result.factors == factors
     assert result.attempts == 1
+
+
+def test_qae_device_execution(ddsim_device: Device) -> None:
+    """Estimate a known probability through DDSIM's native controlled-Z gates."""
+    problem = qae.Problem(good_states=["01"], amplitude=0.5)
+
+    benchmark = qae.QAE(qae.Options(problem=problem, method=qae.Canonical(3)))
+    compiled = compile_program(benchmark.generate(), target=ddsim_device)
+    shots = 32
+    job = submit_program(compiled, target=ddsim_device, num_shots=shots, seed=17)
+    job.wait()
+    counts = decode_counts(job.get_counts(), compiled.result_width, shots, compiled.result_layout)
+    assert benchmark.evaluate(counts).estimate == pytest.approx(0.5)
 
 
 @pytest.mark.parametrize(

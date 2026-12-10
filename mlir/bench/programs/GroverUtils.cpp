@@ -31,11 +31,22 @@ void maskMarkedState(mlir::qc::QCProgramBuilder& builder,
   }
 }
 
+void markAllOnesPhase(mlir::qc::QCProgramBuilder& builder,
+                      llvm::ArrayRef<mlir::Value> search, mlir::Value control) {
+  if (control) {
+    builder.mcz(search, control);
+  } else if (search.size() == 1) {
+    builder.z(search.front());
+  } else {
+    builder.mcz(search.drop_back(), search.back());
+  }
+}
+
 void markPhase(mlir::qc::QCProgramBuilder& builder,
                llvm::ArrayRef<mlir::Value> search,
                std::string_view markedBitstring) {
   maskMarkedState(builder, search, markedBitstring);
-  builder.mcz(search.drop_back(), search.back());
+  markAllOnesPhase(builder, search);
   maskMarkedState(builder, search, markedBitstring);
 }
 

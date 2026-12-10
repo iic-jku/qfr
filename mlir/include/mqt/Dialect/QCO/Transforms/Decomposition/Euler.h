@@ -117,8 +117,9 @@ struct SynthesizedUnitary1Q {
 };
 
 /// Returns whether @p op belongs to @p basis.
-[[nodiscard]] bool isSingleQubitBasisGate(Operation* op,
-                                          SingleQubitBasis basis);
+[[nodiscard]] bool
+isSingleQubitBasisGate(Operation* op,
+                       const CompilerTarget::SynthesisBasis& basis);
 
 /// Extracts `(theta, phi, lambda, phase)` of @p matrix in @p basis.
 ///

@@ -90,6 +90,12 @@ bool commutesWithZFrames(UnitaryOpInterface gate) {
   return isa<RZZOp>(gate.getOperation());
 }
 
+/// A controlled unitary leaves the computational basis of each control intact.
+static bool commutesWithZFrameOn(UnitaryOpInterface gate, Value input) {
+  return llvm::is_contained(gate.getInputControls(), input) ||
+         commutesWithZFrames(gate);
+}
+
 LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
                                const CompilerTarget& target) {
   const bool equatorial =
@@ -140,7 +146,7 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
             auto anchor = wire;
             auto gate = anchor.getDefiningOp<UnitaryOpInterface>();
             while (gate && gate->getBlock() == &block &&
-                   commutesWithZFrames(gate)) {
+                   commutesWithZFrameOn(gate, gate.getInputForOutput(anchor))) {
               anchor = gate.getInputForOutput(anchor);
               gate = anchor.getDefiningOp<UnitaryOpInterface>();
             }
@@ -211,11 +217,16 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
             return normalizeRotationParameter(rewriter, loc, angle);
           };
           auto gate = dyn_cast<UnitaryOpInterface>(operation);
-          if (gate && commutesWithZFrames(gate)) {
+          if (gate && (gate.isControlled() || commutesWithZFrames(gate))) {
             for (auto [input, output] : llvm::zip_equal(
                      gate.getInputQubits(), gate.getOutputQubits())) {
-              if (frames.contains(input)) {
+              if (!frames.contains(input)) {
+                continue;
+              }
+              if (commutesWithZFrameOn(gate, input)) {
                 frames.try_emplace(output, take(input));
+              } else {
+                flush(input, loc);
               }
             }
             continue;
@@ -227,7 +238,8 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
               auto next = dyn_cast<UnitaryOpInterface>(
                   *gate.getOutputQubit(0).user_begin());
               // Leave isolated native rotations and their angles intact.
-              if (!next || !commutesWithZFrames(next)) {
+              if (!next ||
+                  !commutesWithZFrameOn(next, gate.getOutputQubit(0))) {
                 continue;
               }
             }

@@ -48,15 +48,10 @@ inline constexpr double WEYL_TOLERANCE = 1e-12;
 /// Default average-gate fidelity for @ref TwoQubitWeylDecomposition::create.
 inline constexpr double WEYL_DEFAULT_FIDELITY = 1.0 - WEYL_TOLERANCE;
 
-/// Relative tolerance for super-controlled basis-gate checks.
-inline constexpr double WEYL_SUPER_CONTROLLED_MAX_RELATIVE = 1e-9;
-
 /// Maps `|Tr(U^dag V)|` to average gate fidelity for 2-qubit unitaries.
 ///
 /// Horodecki et al., Phys. Rev. A 60, 1888 (1999):
-/// `F_avg = (d + |Tr(U^dag V)|^2) / (d(d+1))`. @ref
-/// TwoQubitBasisDecomposer::traces supplies overlap traces (each scaled by 4)
-/// when ranking how many basis gates to use.
+/// `F_avg = (d + |Tr(U^dag V)|^2) / (d(d+1))`.
 ///
 /// @note Adapted from Qiskit's `trace_to_fid`.
 [[nodiscard]] inline double traceToFidelity(const Complex& trace) {
@@ -102,12 +97,10 @@ public:
   /// decomposition at the stricter Weyl tolerance.
   ///
   /// When @p fidelity is set, @ref applySpecialization may replace `(a, b, c)`
-  /// with an equivalent specialized form whose overlap with the
-  /// pre-specialization chamber meets this bound; the result is
-  /// fidelity-bounded, not necessarily matrix-exact. When `std::nullopt`, no
-  /// fidelity-driven specialization is applied and the decomposition matches
-  /// the input up to global phase (modulo floating-point error). Invalid values
-  /// (non-finite or outside `[0, 1]`) trigger a fatal error.
+  /// with specialized coordinates whose average gate fidelity meets the bound.
+  /// At unit fidelity, the coordinates must agree within diagonalization
+  /// precision. `std::nullopt` skips specialization. Invalid values (non-finite
+  /// or outside `[0, 1]`) trigger a fatal error.
   ///
   /// @param unitaryMatrix Input 4x4 unitary (up to global phase).
   /// @param fidelity Optional average gate-fidelity floor in `[0, 1]`.
@@ -144,13 +137,12 @@ public:
   [[nodiscard]] Matrix4x4 unitaryMatrix() const;
 
 private:
-  bool applySpecialization(const std::optional<double>& requestedFidelity);
+  bool applySpecialization(double requestedFidelity);
 
   bool finalizeSpecializationPhase(bool flippedFromOriginal,
                                    double preSpecializationA,
                                    double preSpecializationB,
-                                   double preSpecializationC,
-                                   const std::optional<double>& fidelity);
+                                   double preSpecializationC, double fidelity);
 
   double a_{};
   double b_{};
@@ -223,8 +215,9 @@ public:
   /// @param targetDecomposition Weyl decomposition of the target unitary.
   /// @param numBasisGateUses Requested number of basis-gate applications in
   /// `{0, 1, 2, 3}`. Pass `std::nullopt` to pick the count that maximizes
-  /// `traceToFidelity(trace[i]) * basisFidelity^i` over supported counts:
-  /// `{0, 1, 2, 3}` for a super-controlled basis and `{0, 1}` otherwise.
+  /// the average gate fidelity weighted by `basisFidelity` per use. Counts
+  /// `{0, 1, 2, 3}` are supported for a super-controlled basis and `{0, 1}`
+  /// otherwise.
   /// @return A native decomposition on success, or `std::nullopt` when the
   /// requested count is unsupported (e.g. more than one basis gate for a
   /// non-super-controlled basis, or a value outside `{0, 1, 2, 3}`).
@@ -331,8 +324,6 @@ private:
                               const TwoQubitWeylDecomposition& target) const;
   void decomp3Supercontrolled(SmallVectorImpl<Matrix2x2>& out,
                               const TwoQubitWeylDecomposition& target) const;
-  [[nodiscard]] std::array<std::complex<double>, 4>
-  traces(std::array<double, 3> coordinates) const;
 
   TwoQubitBasisDecomposer() = default;
 

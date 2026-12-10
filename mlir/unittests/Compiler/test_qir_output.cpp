@@ -24,6 +24,7 @@
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Support/Passes.h"
+#include "mqt/Target/QIR/Capabilities.h"
 
 #include "CompilerPipelineTest.h"
 #include "Support/IRVerification.h"
@@ -1021,6 +1022,85 @@ TEST_F(CompilerPipelineTest, QIRChecksLoopBoundsBeforeLowering) {
     auto qc = std::move(*qco).intoQC();
     ASSERT_TRUE(succeeded(qc));
     EXPECT_TRUE(succeeded(std::move(*qc).intoQIR(QIRProfile::Adaptive)));
+  }
+}
+
+TEST_F(CompilerPipelineTest, WritableResultsRequireConfirmedTargetSupport) {
+  for (const StringRef support :
+       {"confirmed", "unknown", "absent", "constrained"}) {
+    SCOPED_TRACE(support.str());
+    QCProgramBuilder builder(context.get());
+    builder.initialize();
+    auto qubit = builder.allocQubit();
+    auto bits = builder.allocClassicalBitRegister(3);
+    builder.storeClassicalBit(builder.boolConstant(true), bits, 0);
+    auto first = builder.measure(qubit, bits, 0);
+    builder.x(qubit);
+    auto last = builder.measure(qubit, bits, 1);
+    auto corrected = arith::XOrIOp::create(builder, first, last);
+    auto index =
+        arith::IndexCastUIOp::create(builder, builder.getIndexType(), first);
+    builder.storeClassicalBit(corrected, bits, index.getResult());
+    auto input =
+        QCProgram::fromModule(context, builder.finalize({bits, first}));
+    MQT_ASSERT_SUCCESS(input);
+    const auto supported = llvm::cantFail(
+        PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
+    std::vector<ProgramCapability> capabilities(
+        supported.capabilities().begin(), supported.capabilities().end());
+    if (support == "absent") {
+      llvm::erase_if(capabilities, [](const auto& capability) {
+        return capability.id == "qir.writable-results";
+      });
+    }
+    if (support == "constrained") {
+      for (auto& capability : capabilities) {
+        if (capability.id == "qir.writable-results") {
+          capability.constraints.push_back({.id = "vendor-limit", .value = 1});
+        }
+      }
+    }
+    auto payload = llvm::cantFail(PayloadSpecification::create(
+        supported.format(), capabilities, support != "unknown"));
+    attachTargetEnvironment(
+        input->module(),
+        TargetEnvironment(makeUnrestrictedTarget(), std::move(payload)));
+    auto output = std::move(*input).intoQIR(QIRProfile::Adaptive);
+    MQT_ASSERT_SUCCESS(output);
+    if (support == "confirmed") {
+      llvm::erase_if(capabilities, [](const auto& capability) {
+        return capability.id == "qir.writable-results";
+      });
+      const auto unsupported = llvm::cantFail(PayloadSpecification::create(
+          supported.format(), std::move(capabilities), true));
+      const ScopedDiagnosticHandler handler(
+          context.get(), [](Diagnostic&) { return success(); });
+      EXPECT_TRUE(failed(
+          mlir::qir::validateCapabilities(output->module(), unsupported)));
+    }
+    EXPECT_TRUE(succeeded(output->cleanup()));
+    auto ir = std::move(*output).intoLLVMIR();
+    MQT_ASSERT_SUCCESS(ir);
+    EXPECT_EQ(ir->find("!\"writable_results\", i1 true") != std::string::npos,
+              support == "confirmed");
+    if (support == "confirmed") {
+      // Model a backend whose unassigned static result starts as one.
+      const auto init = ir->find("call void @__quantum__rt__initialize(");
+      ASSERT_NE(init, std::string::npos);
+      ir->insert(ir->find('\n', init),
+                 "\n  call void @__quantum__rt__write_result(i1 true, ptr "
+                 "inttoptr (i64 2 to ptr))");
+    }
+    std::string sinkText;
+    llvm::raw_string_ostream sink(sinkText);
+    auto session = value(::qir::JitSession::create(
+        *ir, "computed-output", ::qir::Execution::Sampling, 17, &sink));
+    std::vector<std::string> shots;
+    ASSERT_EQ(value(session->sample(8, shots)), 0);
+    EXPECT_EQ(shots, std::vector<std::string>(8, "1100"));
+    if (support == "confirmed") {
+      EXPECT_NE(sinkText.find("OUTPUT\tRESULT_ARRAY\t110"), std::string::npos);
+    }
   }
 }
 

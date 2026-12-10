@@ -100,9 +100,6 @@ constexpr dd::DDPackageConfig RESULT_PACKAGE_CONFIG{
 constexpr uintptr_t OFFSET = 0x10000U;
 constexpr auto MAX_QUBITS = std::numeric_limits<dd::Qubit>::max();
 
-constexpr auto ARBITRARY_POSITIVE_CONTROLS_METADATA =
-    "mqt.compiler-target.v1:arbitrary-positive-controls";
-
 constexpr std::array SUPPORTED_PROGRAM_FORMATS = {
     QDMI_PROGRAM_FORMAT_QASM2,
     QDMI_PROGRAM_FORMAT_QASM3,
@@ -299,7 +296,7 @@ auto Device::queryProperty(const QDMI_Device_Property prop, const size_t size,
     return writeValue(true, size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_CUSTOM3:
     return writeString(
-        R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"},{"id":"counted-iteration"},{"id":"conditional-loop"},{"id":"multiway-branching"},{"id":"classical-assignment"},{"id":"qir.dynamic-qubit-management"},{"id":"qir.dynamic-result-management"},{"id":"qir.arrays"},{"id":"qir.ir-functions"},{"id":"qir.multiple-return-points"},{"id":"qir.int-computations"},{"id":"qir.float-computations"}]})",
+        R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"},{"id":"counted-iteration"},{"id":"conditional-loop"},{"id":"multiway-branching"},{"id":"classical-assignment"},{"id":"qir.dynamic-qubit-management"},{"id":"qir.dynamic-result-management"},{"id":"qir.writable-results"},{"id":"qir.arrays"},{"id":"qir.ir-functions"},{"id":"qir.multiple-return-points"},{"id":"qir.int-computations"},{"id":"qir.float-computations"}]})",
         size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS:
     return writeList(SUPPORTED_PROGRAM_FORMATS, size, value, sizeRet);
@@ -473,11 +470,9 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::queryOperationProperty(
     return qdmi::writeValue(operationNumParams, size, value, sizeRet);
   case QDMI_OPERATION_PROPERTY_FIDELITY:
     return qdmi::writeValue(1.0, size, value, sizeRet);
-  case QDMI_OPERATION_PROPERTY_CUSTOM1:
-    return supportsArbitraryPositiveControls
-               ? qdmi::writeString(ARBITRARY_POSITIVE_CONTROLS_METADATA, size,
-                                   value, sizeRet)
-               : QDMI_ERROR_NOTSUPPORTED;
+  case QDMI_OPERATION_PROPERTY_SUPPORTSARBITRARYCONTROLS:
+    return qdmi::writeValue(supportsArbitraryPositiveControls, size, value,
+                            sizeRet);
   default:
     return QDMI_ERROR_NOTSUPPORTED;
   }

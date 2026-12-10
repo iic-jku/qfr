@@ -15,14 +15,30 @@
 #include "llvm/Support/Error.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <system_error>
 
 namespace mqt::bench::detail {
+
+[[nodiscard]] inline std::optional<uint64_t>
+parseBinaryValue(const std::string_view bitstring) {
+  uint64_t value = 0;
+  const auto* const begin = bitstring.data();
+  const auto* const end = std::to_address(bitstring.end());
+  const auto [parsedEnd, error] =
+      std::from_chars(begin, end, value, /*base=*/2);
+  if (error != std::errc{} || parsedEnd != end) {
+    return std::nullopt;
+  }
+  return value;
+}
 
 inline llvm::Error validateOutcome(const std::string_view outcome,
                                    const size_t width) {

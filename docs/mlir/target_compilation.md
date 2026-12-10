@@ -239,12 +239,20 @@ reusable gate definitions because they can affect relative phase.
 
 ### Native single-qubit gates
 
+For targets with Hadamard and an unrestricted `rz` or `p`, MQT Core can
+implement the X rotation in a ZXZ decomposition as $H R_Z(\theta) H$. A general
+single-qubit gate then needs at most two Hadamards and three Z rotations, even
+when its angles are known only at runtime. Each `p` used for a Z rotation
+contributes a compensating global phase.
+
 The
 [GPi/GPi2 gate set](https://docs.ionq.com/features/getting-started-with-native-gates)
 uses half and quarter turns about an equatorial axis. MQT Core's `gpi` synthesis
 option represents these using `R(π, φ)` and `R(π/2, φ)`, where `φ` is the axis
-angle in radians. These rotation matrices differ from the native gate matrices
-by
+angle in radians. A general single-qubit gate needs at most three pulses.
+Equatorial half and quarter turns need one pulse, and Hadamard and general Z
+rotations need at most two. These rotation matrices differ from the native gate
+matrices by
 
 ```{math}
 \operatorname{GPi}(\phi) = i R(\pi, \phi), \qquad
@@ -293,9 +301,7 @@ On a sparse device, a two-qubit gate can serve as the synthesis entangler if it
 supports the required angles on every coupling edge in at least one direction.
 For example, single-qubit rotations can cover every qubit of a ring while CZ
 covers only neighboring pairs. Native calls still respect each gate's ordered
-placements. When CX is the only synthesis entangler and a pair supports it in
-both directions, native synthesis can lower a SWAP to three alternating CX
-gates.
+placements.
 
 Explicit coupling graphs keep source SWAPs before later interactions because
 they can help routing. The compiler elides terminal straight-line SWAPs and

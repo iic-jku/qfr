@@ -717,8 +717,7 @@ def DecomposeMultiControlled
   let dependentDialects = ["mlir::qco::QCODialect",
                            "mlir::qtensor::QTensorDialect",
                            "::mlir::arith::ArithDialect"];
-  let summary = "Decompose controlled X/Y/Z/rotation/phase/SWAP gates and "
-                "qco.rccx that act on at least min-qubits qubits";
+  let summary = "Decompose multi-controlled gates by width and control count";
   let description = [{
     Decomposes multi-qubit controlled operations that act on at least
     `min-qubits` qubits (default 3: everything wider than a two-qubit gate).
@@ -745,7 +744,8 @@ def DecomposeMultiControlled
     | X/Z | 10–23 | da Silva-Park SP22 MCP(π) core (`H · MCP(π) · H` for X) |
     | X/Z | ≥24 | Huang-Palsberg (HP24) phase ladder with relative-phase partitioned incrementers |
     | Y | ≥3 | X decomposition with `S†` before and `S` after on the target |
-    | RX/RY/RZ | ≥3 | Relative-phase control halves with quarter-angle RZ rotations; basis changes give RX/RY |
+    | RX/RY/RZ | 3–4 | Gray-code rotations on the target |
+    | RX/RY/RZ | ≥5 | Relative-phase control halves with quarter-angle RZ rotations; basis changes give RX/RY |
     | RXX/RYY/RZX/RZZ | ≥3 | Pauli basis changes and two CX gates around a controlled RZ on the second target |
     | Phase | 3 | Optimized `C^2(P)` |
     | Phase | 4–9 | Relative-phase RZ construction with recursive scalar-phase correction |
@@ -754,7 +754,9 @@ def DecomposeMultiControlled
     | SWAP | ≥ `min-qubits` | `MCSWAP(C, a, b) = CX(a,b) · MCX(C ∪ {b}, a) · CX(a,b)` |
 
     Width is the total number of qubits the gate acts on (controls plus
-    targets).
+    targets). Set `min-controls` to also require a minimum number of controls.
+    For example, `min-controls=256` preserves gates with up to 255 controls
+    regardless of the number of targets. The `qco.rccx` gate has two controls.
 
     HP24 borrows one of the gate's qubits as a dirty ancilla for odd control
     counts and two for even counts. The exact adjoint restores them and cancels
@@ -786,11 +788,12 @@ def DecomposeMultiControlled
     compilation, declared allocations must fit the target. On explicit
     topologies, the pass borrows only before physical sites are assigned.
   }];
-  let options = targetOptions#[Option<
-      "minQubits", "min-qubits", "uint64_t", "3",
-      "Decompose controlled X/Y/Z/rotation/phase/SWAP gates and qco.rccx "
-      "that act on at least this many qubits (must be at least 3; default 3 "
-      "means wider than two-qubit).">];
+  let options =
+      targetOptions#[Option<"minQubits", "min-qubits", "uint64_t", "3",
+                            "Minimum gate width including controls and targets "
+                            "(at least 3).">,
+                     Option<"minControls", "min-controls", "uint64_t", "0",
+                            "Minimum number of controls.">];
 }
 
 //===----------------------------------------------------------------------===//

@@ -184,8 +184,6 @@ public:
       [[nodiscard]] static Arity fixed(size_t value) noexcept;
 
       /// Create an operation arity with the given inclusive minimum.
-      ///
-      /// Capability construction requires a positive minimum.
       [[nodiscard]] static Arity variadic(size_t minimum) noexcept;
 
       /// Return the arity kind.
@@ -386,6 +384,8 @@ public:
     bool hasHalfTurn = true;
     /// Emit Z rotations as phase gates with their compensating global phase.
     bool phaseRotation = false;
+    /// Realize the X rotation in ZXZ as H RZ H.
+    bool xRotationViaHadamard = false;
 
     friend bool operator==(const SynthesisBasis&,
                            const SynthesisBasis&) = default;

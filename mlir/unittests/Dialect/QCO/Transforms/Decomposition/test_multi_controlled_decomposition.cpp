@@ -112,7 +112,7 @@ static constexpr std::array K_TWO_QUBIT_ROTATIONS = {
     return 4 * (k - 1) * (k - 1);
   }
   if (k >= 4) {
-    return 6 * k * k - 26 * k + 40;
+    return 6 * k * k - 26 * k + 38;
   }
   constexpr std::array<size_t, 4> small = {0, 0, 6, 14};
   return small[k];
@@ -121,19 +121,20 @@ static constexpr std::array K_TWO_QUBIT_ROTATIONS = {
 /// Effective CX for MCP: elementary Ctrl@X plus ~2 CX per leftover
 /// single-controlled P.
 ///
-/// Use recursive RZ phase correction through k=8, then the cheaper SP22 LDD.
+/// Use recursive RZ phase correction through k=8 and SP22 thereafter.
 [[nodiscard]] static constexpr size_t expectedMcpCx(size_t k) {
   if (k >= 9) {
     return (4 * k * k) - (4 * k) + 2;
   }
-  return k == 2 ? 6 : (6 * k * k) - (26 * k) + 40;
+  return k == 2 ? 6 : (6 * k * k) - (26 * k) + 38;
 }
 
 /// CX regression budget for relative-phase halves with no external ancillas.
 ///
-/// Each half occurs twice and costs 1 CX at one control, else 6n−8 CX.
+/// The two- and three-control Gray codes use one CX per control state.
+/// For larger widths each half occurs twice and costs 6n−8 CX.
 [[nodiscard]] static constexpr size_t expectedMcrCxBudget(size_t k) {
-  return k == 2 ? 4 : k == 3 ? 10 : 12 * k - 32;
+  return k <= 3 ? size_t{1} << k : 12 * k - 32;
 }
 
 namespace {
@@ -680,8 +681,8 @@ TEST_P(AncillaFamilyTest, FallsBackWithoutAvailableAncillas) {
   ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*module)));
   // SWAP targets, tensor holes, dead wires, and future wires are ineligible.
   const size_t expected = ancillaRotationAxis(family)     ? 28
-                          : family == AncillaFamily::Swap ? 62
-                                                          : 60;
+                          : family == AncillaFamily::Swap ? 60
+                                                          : 58;
   EXPECT_EQ(countEffectiveCxOps(*module), expected);
 }
 
@@ -856,7 +857,7 @@ TEST_P(AncillaAngleTest, RuntimeAnglesAndAncillaRestoration) {
     ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
     expectFullyLowered(*moduleOp);
     EXPECT_EQ(countEffectiveCxOps(*moduleOp),
-              axis ? (mixed ? 22U : 28U) : (mixed ? 28U : 60U));
+              axis ? (mixed ? 20U : 28U) : (mixed ? 26U : 58U));
     for (double theta : K_ANCILLA_ANGLES) {
       SCOPED_TRACE(theta);
       auto package = llvm::cantFail(dd::Package::create(9));
@@ -913,8 +914,8 @@ TEST_P(AncillaAngleTest, DirtyConstantAnglesAndMixedSelection) {
       ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
       if (theta == 0.73) {
         EXPECT_EQ(countEffectiveCxOps(*moduleOp), axis    ? (mixed ? 34U : 40U)
-                                                  : mixed ? 66U
-                                                          : 100U);
+                                                  : mixed ? 64U
+                                                          : 98U);
       }
       auto package = llvm::cantFail(dd::Package::create(11));
       auto actual = buildFunctionality(
@@ -1034,7 +1035,7 @@ TEST_F(MultiControlledDecompositionTest, RuntimePhaseNeedsFullDirtyLadder) {
     ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
     expectFullyLowered(*moduleOp);
     EXPECT_EQ(countEffectiveCxOps(*moduleOp),
-              numAncillas == k - 2 ? 282U : 290U);
+              numAncillas == k - 2 ? 280U : 290U);
     auto package = llvm::cantFail(dd::Package::create(width));
     const DDArgumentBindings bindings{
         {
@@ -1100,7 +1101,7 @@ TEST_P(AncillaAngleTest, ResetAndRestoredAncillaReuse) {
     // survive the first gate so the second can borrow the same tensor slot.
     EXPECT_EQ(countEffectiveCxOps(*moduleOp), ancillaRotationAxis(family)
                                                   ? (reset ? 44U : 56U)
-                                                  : (reset ? 76U : 120U));
+                                                  : (reset ? 72U : 116U));
   }
 }
 
@@ -1318,7 +1319,7 @@ TEST_F(MultiControlledDecompositionTest,
     // occupancy.
     unknownExtract.getIndexMutable().assign(function.getArgument(0));
     ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*module)));
-    EXPECT_EQ(countEffectiveCxOps(*module), restore ? 42U : 60U);
+    EXPECT_EQ(countEffectiveCxOps(*module), restore ? 42U : 58U);
   }
 }
 

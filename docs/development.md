@@ -347,12 +347,11 @@ or when explicitly asked. Feature and fix PR descriptions must explain
 user-facing changes, limitations, and required migrations, with relevant labels
 for Release Drafter.
 
-For changes that warrant a changelog entry, include the proposed text in the PR
-description's "Proposed changelog entry" section, starting with the appropriate
-gitmoji and using imperative mood. If the change should be associated with an
-existing entry, write `Associate with <PR link>` instead, linking to the PR
-associated with that entry. Remove the section when no changelog entry is
-needed.
+In the PR description's "Proposed changelog entries" section, write one
+stand-alone Markdown list item per noteworthy change. Start each item with `-`,
+an appropriate gitmoji, and an imperative verb. To include a change in another
+PR's entry, write `Associate with <PR link>` instead. Remove the section when no
+changelog entry is needed.
 
 During release preparation, record noteworthy changes to behavior,
 compatibility, security, or performance with PR references and all contributing
