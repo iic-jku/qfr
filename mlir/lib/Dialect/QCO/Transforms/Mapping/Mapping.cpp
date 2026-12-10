@@ -2142,10 +2142,12 @@ private:
     // Keep the earliest ready region in block order. Hot placement threads
     // every wire through it, so later regions must wait for its exit layout.
 
+    size_t blocked = 0;
     walkProgramGraph<Direction>(wires, [&](const Frontier& frontier,
                                            SmallVectorImpl<Operation*>&
                                                released) {
-      for (const auto& [op, indices] : frontier) {
+      for (const auto& [op, indices] :
+           frontier.getArrayRef().drop_front(blocked)) {
         if (boundary.operation() != nullptr &&
             precedes<Direction>(boundary.operation(), op)) {
           continue;
@@ -2203,6 +2205,11 @@ private:
         return WalkResult::interrupt();
       }
 
+      // Blocked gates stay at the front until routing changes the layout.
+      // A region can become executable when another wire advances.
+      if (boundary.operation() == nullptr) {
+        blocked = frontier.size() - released.size();
+      }
       return WalkResult::advance();
     });
 
