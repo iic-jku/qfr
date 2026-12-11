@@ -322,6 +322,7 @@ static void populateTargetPreparationCleanup(OpPassManager& pm) {
 namespace {
 
 enum class TargetSource : uint8_t { Explicit, Attached };
+enum class TargetPipeline : uint8_t { Compile, Synthesize };
 
 class PrepareTargetCompilationPass
     : public PassWrapper<PrepareTargetCompilationPass,
@@ -329,12 +330,12 @@ class PrepareTargetCompilationPass
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PrepareTargetCompilationPass)
 
-  explicit PrepareTargetCompilationPass(
-      TargetEnvironment environment, bool allToAllOnly = false,
-      const MappingOptions& mapping = {},
-      TargetSource source = TargetSource::Explicit)
+  explicit PrepareTargetCompilationPass(TargetEnvironment environment,
+                                        TargetPipeline pipeline,
+                                        const MappingOptions& mapping,
+                                        TargetSource source)
       : environment_(std::move(environment)), mapping_(mapping),
-        allToAllOnly_(allToAllOnly), source_(source) {}
+        pipeline_(pipeline), source_(source) {}
 
 protected:
   void runOnOperation() override {
@@ -374,7 +375,7 @@ protected:
       signalPassFailure();
       return;
     }
-    if (allToAllOnly_ &&
+    if (pipeline_ == TargetPipeline::Synthesize &&
         environment_.target().connectivityKind() !=
             CompilerTarget::Connectivity::Kind::AllToAll &&
         !hasStatic) {
@@ -445,7 +446,7 @@ protected:
 private:
   TargetEnvironment environment_;
   MappingOptions mapping_;
-  bool allToAllOnly_;
+  TargetPipeline pipeline_;
   TargetSource source_;
 };
 
@@ -497,7 +498,8 @@ protected:
     }
     OpPassManager pm(ModuleOp::getOperationName());
     pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
-        *working, false, MappingOptions{}, TargetSource::Attached));
+        *working, TargetPipeline::Compile, MappingOptions{},
+        TargetSource::Attached));
     populateTargetPreparationCleanup(pm);
     if (failed(runPipeline(pm, moduleOp))) {
       moduleOp->setAttr(mqt::TargetEnvAttr::name, original);
@@ -580,22 +582,27 @@ static void populateDecompositionAndPlacement(OpPassManager& pm,
   }
 }
 
-static void populateTargetCompilationPipeline(
-    OpPassManager& pm, const TargetEnvironment& environment,
-    const MappingOptions& mapping, TargetSource source) {
-  pm.addPass(std::make_unique<PrepareTargetCompilationPass>(environment, false,
-                                                            mapping, source));
+static void populateTargetPipeline(OpPassManager& pm,
+                                   const TargetEnvironment& environment,
+                                   const MappingOptions& mapping,
+                                   TargetSource source,
+                                   TargetPipeline pipeline) {
+  pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
+      environment, pipeline, mapping, source));
   const auto& target = environment.target();
   populateTargetPreparationCleanup(pm);
   pm.addPass(qco::createCombineControlledGates(target));
   pm.addPass(mqt::createSimplifyQuantum());
-  // Eliminate identity loops before unrolling applies its clone budget.
+  // Remove identity branches and loops before checking payload support or
+  // applying the unroll budget.
   pm.addPass(createCanonicalizerPass());
-  pm.addPass(createSCCPPass());
-  pm.addPass(qco::createUnrollLoopsForPayload());
-  pm.addPass(createSCCPPass());
-  // Unrolling exposes static register indices and tensor slots.
-  populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
+  if (pipeline == TargetPipeline::Compile) {
+    pm.addPass(createSCCPPass());
+    pm.addPass(qco::createUnrollLoopsForPayload());
+    pm.addPass(createSCCPPass());
+    // Unrolling exposes static register indices and tensor slots.
+    populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
+  }
   pm.addPass(qco::createLegalizeControlFlow());
   populateDecompositionAndPlacement(pm, target);
   pm.addPass(qco::createFuseTwoQubitGates(target));
@@ -607,8 +614,9 @@ static void populateTargetCompilationPipeline(
   }
   // Keep native controlled U bodies; distribute other composites for lowering.
   pm.addPass(mqt::createUnrollModifiers());
-  switch (target.connectivityKind()) {
-  case CompilerTarget::Connectivity::Kind::Explicit: {
+  if (pipeline == TargetPipeline::Compile &&
+      target.connectivityKind() ==
+          CompilerTarget::Connectivity::Kind::Explicit) {
     qco::MappingPassOptions mappingOptions;
     if (mapping.trials) {
       mappingOptions.ntrials = *mapping.trials;
@@ -617,48 +625,22 @@ static void populateTargetCompilationPipeline(
     mappingOptions.nlookahead = mapping.lookahead;
     mappingOptions.searchMemoryLimit = mapping.searchMemoryLimit;
     pm.addPass(qco::createMappingPass(mappingOptions));
-    break;
   }
-  case CompilerTarget::Connectivity::Kind::AllToAll:
-    break;
-  }
-  qco::populateTargetNativeSynthesisPipeline(pm);
-}
-
-static void populateTargetSynthesisPipeline(
-    OpPassManager& pm, const TargetEnvironment& environment,
-    const MappingOptions& mapping, TargetSource source) {
-  pm.addPass(std::make_unique<PrepareTargetCompilationPass>(environment, true,
-                                                            mapping, source));
-  const auto& target = environment.target();
-  populateTargetPreparationCleanup(pm);
-  pm.addPass(qco::createCombineControlledGates(target));
-  pm.addPass(mqt::createSimplifyQuantum());
-  // Remove identity branches before checking payload control-flow support.
-  pm.addPass(createCanonicalizerPass());
-  pm.addPass(qco::createLegalizeControlFlow());
-  populateDecompositionAndPlacement(pm, target);
-  pm.addPass(qco::createFuseTwoQubitGates(target));
-  if (const auto basis = target.synthesisBasis();
-      basis && basis->singleQubit == CompilerTarget::SingleQubitBasis::U) {
-    pm.addPass(qco::createFuseSingleQubitUnitaryRuns(target));
-  }
-  pm.addPass(mqt::createUnrollModifiers());
   qco::populateTargetNativeSynthesisPipeline(pm);
 }
 
 void populateTargetCompilationPipeline(OpPassManager& pm,
                                        const TargetEnvironment& environment,
                                        const MappingOptions& mapping) {
-  populateTargetCompilationPipeline(pm, environment, mapping,
-                                    TargetSource::Explicit);
+  populateTargetPipeline(pm, environment, mapping, TargetSource::Explicit,
+                         TargetPipeline::Compile);
 }
 
 void populateTargetSynthesisPipeline(OpPassManager& pm,
                                      const TargetEnvironment& environment,
                                      const MappingOptions& mapping) {
-  populateTargetSynthesisPipeline(pm, environment, mapping,
-                                  TargetSource::Explicit);
+  populateTargetPipeline(pm, environment, mapping, TargetSource::Explicit,
+                         TargetPipeline::Synthesize);
 }
 
 namespace {
@@ -705,7 +687,6 @@ public:
             PayloadSpecification::forProgramFormat(ProgramFormat::OpenQASM3)));
     OpPassManager pm(ModuleOp::getOperationName());
     populateTargetCompilationPipeline(pm, environment);
-    populateTargetSynthesisPipeline(pm, environment);
     pm.getDependentDialects(registry);
   }
 
@@ -735,13 +716,11 @@ protected:
         .searchMemoryLimit = searchMemoryLimit,
     };
     OpPassManager pm(ModuleOp::getOperationName());
-    if (working->target().hasDeviceConstraints()) {
-      populateTargetCompilationPipeline(pm, *working, mapping,
-                                        TargetSource::Attached);
-    } else {
-      populateTargetSynthesisPipeline(pm, *working, mapping,
-                                      TargetSource::Attached);
-    }
+    const auto pipeline = working->target().hasDeviceConstraints()
+                              ? TargetPipeline::Compile
+                              : TargetPipeline::Synthesize;
+    populateTargetPipeline(pm, *working, mapping, TargetSource::Attached,
+                           pipeline);
     const auto result = runPipeline(pm, moduleOp);
     moduleOp->setAttr(mqt::TargetEnvAttr::name, original);
     if (failed(result)) {
