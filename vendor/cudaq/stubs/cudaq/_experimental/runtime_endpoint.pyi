@@ -21,6 +21,7 @@ class _Module:
 class CompiledModule:
     is_fully_specialized: bool
     mlir_module: _Module | None
+    def get_mlir_bytecode(self, *, desired_version: int | None = None) -> bytes | None: ...
 
 class KernelArgs: ...
 
