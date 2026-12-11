@@ -1408,21 +1408,10 @@ public:
                     bool checkCloseToOne = true);
 
 private:
-  /// Computes the normalized (partial) trace using a compute table to
-  /// store results for eliminated nodes.
-  ///
-  /// At each level, perform a lookup and store results in the compute
-  /// table only if all lower-level qubits are eliminated as well.
-  ///
-  /// This optimization allows the full trace
-  /// computation to scale linearly with respect to the number of nodes.
-  /// However, the partial trace computation still scales with the number of
-  /// paths to the lowest level in the DD that should be traced out.
-  ///
-  /// For matrices, normalization is continuously applied, dividing by two at
-  /// each level marked for elimination, thereby ensuring that the result is
-  /// mapped to the interval [0,1] (as opposed to the interval [0,2^N]).
-  mCachedEdge trace(const mEdge& a, std::span<const size_t> eliminatedBelow);
+  /// An empty prefix requests a full trace. Otherwise entry i is the
+  /// number of eliminated levels below i.
+  mCachedEdge traceImpl(const mEdge& edge,
+                        std::span<const size_t> eliminatedBelow);
 
 public:
   //

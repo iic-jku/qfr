@@ -544,24 +544,6 @@ TEST(DDPackageTest, PartialTraceKeepInnerQubits) {
   EXPECT_EQ(fullTrace, fullTraceOriginal);
 }
 
-TEST(DDPackageTest, TraceComplexity) {
-  // Check that the full trace computation scales with the number of nodes
-  // instead of paths in the DD due to the usage of a compute table
-  for (std::size_t numQubits = 1; numQubits <= 10; ++numQubits) {
-    auto dd = value(Package::create(numQubits));
-    auto const& computeTable = dd->getTraceComputeTable();
-    const auto hGate = getDD(TestGate(0, Fixture::H), *dd);
-    auto hKron = hGate;
-    for (std::size_t i = 0; i < numQubits - 1; ++i) {
-      hKron = value(dd->kronecker(hKron, hGate, 1));
-    }
-    value(dd->trace(hKron, numQubits));
-    const auto& stats = computeTable.getStats();
-    ASSERT_EQ(stats.lookups, (2 * numQubits) - 1);
-    ASSERT_EQ(stats.hits, numQubits - 1);
-  }
-}
-
 TEST(DDPackageTest, KeepBottomQubitsPartialTraceComplexity) {
   // Check that during the trace computation, once a level is reached
   // where the remaining qubits should not be eliminated, the function does not
@@ -591,36 +573,50 @@ TEST(DDPackageTest, KeepBottomQubitsPartialTraceComplexity) {
   }
 }
 
-TEST(DDPackageTest, PartialTraceComplexity) {
-  // In the worst case, the partial trace computation scales with the number of
-  // paths in the DD. This situation arises particularly when tracing out the
-  // bottom qubits.
-  constexpr std::size_t numQubits = 9;
-  auto dd = value(Package::create(numQubits));
-  auto const& uniqueTable = dd->getUniqueTable<mNode>();
-  const auto hGate = getDD(TestGate(0, Fixture::H), *dd);
-  auto hKron = hGate;
-  for (std::size_t i = 0; i < numQubits - 2; ++i) {
-    hKron = value(dd->kronecker(hKron, hGate, 1));
+TEST(DDPackageTest, TraceReusesSharedBlocksDespiteCacheCollisions) {
+  constexpr size_t width = 9;
+  auto dd = value(Package::create(width, {.ctMatTraceNumBucket = 1}));
+  auto a = value(dd->makeGateDD(Z_MAT, 0));
+  auto b = value(dd->makeGateDD(GateMatrix{1., 0., 0., 0.5}, 0));
+  fp traceA = 0.;
+  fp traceB = 0.75;
+  for (Qubit q = 1; q < width; ++q) {
+    const auto block = [&](fp scale) {
+      const mEdge scaled{.p = b.p, .w = dd->cn.lookup(scale)};
+      return dd->makeDDNode(
+          q, std::array{a, mEdge::zero(), mEdge::zero(), scaled});
+    };
+    const auto plus = block(0.5);
+    b = block(-0.5);
+    a = plus;
+    const auto next = (traceA + (0.5 * traceB)) / 2.;
+    traceB = (traceA - (0.5 * traceB)) / 2.;
+    traceA = next;
   }
-  hKron = value(dd->kronecker(hKron, Package::makeIdent(), 1));
+  EXPECT_EQ(value(dd->trace(a, width)), ComplexValue(traceA));
+  EXPECT_LE(dd->getTraceComputeTable().getStats().lookups, 4 * width);
+}
 
-  constexpr std::size_t maxNodeVal = 6;
-  std::array<std::size_t, maxNodeVal + 1> lookupValues{};
-  for (std::size_t i = 1; i <= maxNodeVal; ++i) {
-    // Store the number of lookups performed so far for levels 1 through 6
-    lookupValues[i] = value(uniqueTable.getStats(i)).lookups;
+TEST(DDPackageTest, TraceSharesSubdiagrams) {
+  constexpr size_t width = 9;
+  auto dd = value(Package::create(width));
+  const auto gate = value(dd->makeGateDD(GateMatrix{1., 0.5, 0.5, 1.}, 0));
+  auto product = gate;
+  for (size_t q = 1; q < width; ++q) {
+    product = value(dd->kronecker(product, gate, 1));
   }
+  EXPECT_EQ(value(dd->trace(product, width)), ComplexValue(1.));
+  EXPECT_GT(dd->getTraceComputeTable().getStats().hits, 0U);
+  EXPECT_LE(dd->getTraceComputeTable().getStats().lookups, 2 * width);
 
-  value(dd->partialTrace(
-      hKron, {true, false, false, false, false, false, false, true, true}));
-  for (std::size_t i = 1; i < maxNodeVal; ++i) {
-    // Check that the number of lookups scales with the number of paths in the
-    // DD
-    ASSERT_EQ(value(uniqueTable.getStats(i)).lookups,
-              lookupValues[i] +
-                  static_cast<std::size_t>(std::pow(4, (maxNodeVal - i))));
-  }
+  // Tracing the low factor leaves the same product on one fewer qubit.
+  // Count rebuilds at the bottom of the retained DD, where paths converge.
+  std::vector<bool> mask(width);
+  mask[0] = true;
+  const auto before = value(dd->mUniqueTable.getStats(0)).lookups;
+  const auto reduced = value(dd->partialTrace(product, mask));
+  EXPECT_LE(value(dd->mUniqueTable.getStats(0)).lookups - before, width);
+  EXPECT_EQ(value(dd::getValueByIndex(reduced, width - 1, 0, 1)), 0.5);
 }
 
 TEST(DDPackageTest, VectorSerializationTest) {
