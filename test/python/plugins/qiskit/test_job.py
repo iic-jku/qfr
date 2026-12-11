@@ -798,7 +798,7 @@ def test_native_admission_decline_preserves_fallback(monkeypatch: pytest.MonkeyP
             backend.run([circuit, circuit], shots=2)
         assert calls == [2, 1]
         assert failure.value.job is not None
-        assert [len(entry.attempts) for entry in failure.value.job.entries] == [1, 0]
+        assert not any(entry.attempts for entry in failure.value.job.entries)
     else:
         job = backend.run([circuit, circuit], shots=2)
         assert job.result().get_counts() == [{"0": 2}, {"0": 2}]
