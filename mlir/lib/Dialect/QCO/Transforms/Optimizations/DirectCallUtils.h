@@ -22,7 +22,6 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <optional>
@@ -59,25 +58,14 @@ public:
     }
   }
 
-  /// The view lasts until the callee's calls are replaced.
+  /// The view lasts until the callee's calls are replaced. Only func.call
+  /// can target a helper with register arguments or local allocations.
   [[nodiscard]] ArrayRef<CallOpInterface> getCalls(func::FuncOp callee) const {
     auto it = calls_.find(callee.getSymNameAttr());
     if (it == calls_.end() || !it->second) {
       return {};
     }
     return *it->second;
-  }
-
-  /// Signature changes can rebuild ordinary function calls.
-  [[nodiscard]] ArrayRef<CallOpInterface>
-  getFunctionCalls(func::FuncOp callee) const {
-    auto calls = getCalls(callee);
-    if (llvm::any_of(calls, [](CallOpInterface call) {
-          return !isa<func::CallOp>(call.getOperation());
-        })) {
-      return {};
-    }
-    return calls;
   }
 
 private:

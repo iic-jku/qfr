@@ -31,6 +31,7 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cmath>
@@ -139,21 +140,16 @@ static Operation* findInverse(Operation* inner, TypeID type, Value angle,
   auto gate = cast<UnitaryOpInterface>(outer);
   ValueRange wires = atReturn ? ValueRange(gate.getInputQubits())
                               : ValueRange(gate.getOutputQubits());
-  const auto matches = [&](ArrayRef<size_t> orderedPorts) {
-    return llvm::all_of(llvm::zip_equal(wires, orderedPorts), [&](auto pair) {
-      auto [wire, index] = pair;
-      return wire == wireAt(index);
-    });
-  };
-  if (isa<DCXOp>(inner) ||
-      (isa<SWAPOp, RXXOp, RYYOp, RZZOp>(inner) && !matches(ports))) {
-    // DCX's inverse exchanges its two operands. Symmetric gates accept either
-    // order.
-    return wires[0] == wireAt(ports[1]) && wires[1] == wireAt(ports[0])
-               ? outer
-               : nullptr;
+  if (!isa<DCXOp>(inner) &&
+      llvm::equal(wires, llvm::map_range(ports, wireAt))) {
+    return outer;
   }
-  return matches(ports) ? outer : nullptr;
+  // DCX requires reversed operands. Symmetric gates accept either order.
+  if (isa<DCXOp, SWAPOp, RXXOp, RYYOp, RZZOp>(inner) &&
+      wires[0] == wireAt(ports[1]) && wires[1] == wireAt(ports[0])) {
+    return outer;
+  }
+  return nullptr;
 }
 
 static void eraseGate(Operation* op) {
@@ -162,13 +158,13 @@ static void eraseGate(Operation* op) {
   op->erase();
 }
 
+using MovedInputs = llvm::SmallSetVector<BlockArgument, 4>;
+
 static bool cancelBoundary(ValueRange wires, Block& entry,
-                           ArrayRef<CallOpInterface> calls, bool atReturn) {
+                           ArrayRef<CallOpInterface> calls, bool atReturn,
+                           MovedInputs& moved,
+                           SmallVectorImpl<size_t>& pending) {
   bool changed = false;
-  SmallVector<size_t> pending;
-  for (size_t i = wires.size(); i != 0; --i) {
-    pending.push_back(i - 1);
-  }
   SmallVector<size_t, 3> ports;
   SmallVector<Operation*> matches;
   matches.reserve(calls.size());
@@ -186,7 +182,7 @@ static bool cancelBoundary(ValueRange wires, Block& entry,
     // Moving a leading fixed single-qubit gate to the unmatched calls costs
     // one gate per miss and removes one per match plus the gate in the helper.
     const size_t maxMisses =
-        !atReturn && inner->getNumOperands() == 1 ? (calls.size() + 1) / 2 : 0;
+        !atReturn && ports.size() == 1 && !angle ? (calls.size() + 1) / 2 : 0;
     size_t misses = 0;
     matches.clear();
     for (auto call : calls) {
@@ -205,6 +201,9 @@ static bool cancelBoundary(ValueRange wires, Block& entry,
         eraseGate(outer);
       } else {
         auto& operand = call->getOpOperand(ports.front());
+        if (auto arg = dyn_cast<BlockArgument>(operand.get())) {
+          moved.insert(arg);
+        }
         IRMapping mapping;
         mapping.map(inner->getOperand(0), operand.get());
         OpBuilder builder(call);
@@ -230,35 +229,49 @@ struct QuantumFunctionBoundaryCommutation final
 protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
+    MovedInputs moved;
     bool changed = false;
-    for (auto callee : moduleOp.getOps<func::FuncOp>()) {
-      if (!callee.isPrivate() || callee.isExternal()) {
-        continue;
-      }
-      auto& entry = callee.getBody().front();
-      auto ret = dyn_cast<func::ReturnOp>(entry.getTerminator());
-      ValueRange results = ret ? ret.getOperands() : ValueRange{};
-      if (llvm::none_of(entry.getArguments(),
-                        [&](Value wire) {
-                          return getInverseType(boundaryOp(wire, &entry,
-                                                           /*producer=*/false))
-                              .has_value();
-                        }) &&
-          llvm::none_of(results, [&](Value wire) {
-            return getInverseType(boundaryOp(wire, &entry, /*producer=*/true))
-                .has_value();
-          })) {
-        continue;
+    const auto cancel = [&](func::FuncOp callee, ValueRange wires,
+                            bool atReturn, SmallVector<size_t> pending = {}) {
+      if (pending.empty()) {
+        for (size_t i = wires.size(); i != 0; --i) {
+          if (getInverseType(
+                  boundaryOp(wires[i - 1], &callee.front(), atReturn))) {
+            pending.push_back(i - 1);
+          }
+        }
+        if (pending.empty()) {
+          return;
+        }
       }
       auto calls = getAnalysis<DirectCallInventory>().getCalls(callee);
       if (calls.empty() || llvm::any_of(calls, [&](CallOpInterface call) {
             return call->getParentOfType<func::FuncOp>() == callee;
           })) {
+        return;
+      }
+      changed |= cancelBoundary(wires, callee.front(), calls, atReturn, moved,
+                                pending);
+    };
+    for (auto callee : moduleOp.getOps<func::FuncOp>()) {
+      if (!callee.isPrivate() || callee.isExternal()) {
         continue;
       }
-      changed |= cancelBoundary(entry.getArguments(), entry, calls,
-                                /*atReturn=*/false);
-      changed |= cancelBoundary(results, entry, calls, /*atReturn=*/true);
+      cancel(callee, callee.getArguments(), /*atReturn=*/false);
+      if (auto ret = dyn_cast<func::ReturnOp>(callee.front().getTerminator())) {
+        cancel(callee, ret.getOperands(), /*atReturn=*/true);
+      }
+    }
+    // A move can expose a gate in a helper we have already visited.
+    // Revisit each such input at most once, even in recursive call graphs.
+    size_t next = 0;
+    while (next < moved.size()) {
+      auto arg = moved[next++];
+      auto callee = dyn_cast<func::FuncOp>(arg.getOwner()->getParentOp());
+      if (callee && callee->getParentOp() == moduleOp && callee.isPrivate() &&
+          arg.getOwner()->isEntryBlock()) {
+        cancel(callee, callee.getArguments(), false, {arg.getArgNumber()});
+      }
     }
     if (!changed) {
       markAllAnalysesPreserved();
