@@ -48,6 +48,7 @@
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
@@ -82,7 +83,7 @@ struct RegisterAccess {
 
 /// Indices already used for one register by a quantum operation.
 struct SeenRegisterIndices {
-  DenseSet<int64_t> constants;
+  llvm::SmallDenseSet<int64_t, 4> constants;
   SmallVector<Value, 4> dynamicValues;
 };
 
@@ -390,7 +391,12 @@ static LoweringState::OpenSlot& getOrOpenSlot(LoweringState& state,
 namespace {
 struct MaterializedQubits {
   SmallVector<Value> values;
-  SmallVector<std::optional<RegisterAccess>> accesses;
+  // Register bindings stay fixed between materialization and commit.
+  struct Target {
+    const RegisterAccess* access = nullptr;
+    std::optional<int64_t> slot;
+  };
+  SmallVector<Target, 4> targets;
 };
 } // namespace
 
@@ -400,37 +406,33 @@ materializeQubits(LoweringState& state, Operation* anchor, ValueRange qcQubits,
                   PatternRewriter& rewriter) {
   MaterializedQubits materialized;
   materialized.values.reserve(qcQubits.size());
-  materialized.accesses.reserve(qcQubits.size());
+  materialized.targets.resize(qcQubits.size());
 
-  // A dynamic index may alias any open slot, so close those registers before
-  // this operation claims constant slots of the same register.
-  for (auto qcQubit : qcQubits) {
-    if (const auto access = state.registerAccesses.find(qcQubit);
-        access != state.registerAccesses.end() &&
-        !getConstantIntValue(access->second.index)) {
-      std::ignore = flushTensor(state, anchor, access->second.reg, rewriter);
+  // A dynamic index can alias any open slot. Flush those registers before
+  // claiming any constant slots for this operation.
+  for (auto [qubit, target] : llvm::zip_equal(qcQubits, materialized.targets)) {
+    if (auto it = state.registerAccesses.find(qubit);
+        it != state.registerAccesses.end()) {
+      target.access = &it->second;
+      target.slot = getConstantIntValue(it->second.index);
+      if (!target.slot) {
+        std::ignore = flushTensor(state, anchor, it->second.reg, rewriter);
+      }
     }
   }
-
-  for (auto qcQubit : qcQubits) {
-    const auto accessIt = state.registerAccesses.find(qcQubit);
-    if (accessIt == state.registerAccesses.end()) {
-      materialized.values.push_back(lookupMappedQubit(state, anchor, qcQubit));
-      materialized.accesses.emplace_back();
+  for (auto [qubit, target] : llvm::zip_equal(qcQubits, materialized.targets)) {
+    auto [access, slot] = target;
+    if (access == nullptr) {
+      materialized.values.push_back(lookupMappedQubit(state, anchor, qubit));
       continue;
     }
-
-    const auto access = accessIt->second;
-    const auto constant = getConstantIntValue(access.index);
-    auto qubit = constant ? getOrOpenSlot(state, anchor, access.reg, *constant,
-                                          access.index, rewriter)
-                                .qubit
-                          : extractQubit(state, anchor, access.reg,
-                                         access.index, rewriter);
-    materialized.values.push_back(qubit);
-    materialized.accesses.emplace_back(access);
+    materialized.values.push_back(
+        slot ? getOrOpenSlot(state, anchor, access->reg, *slot, access->index,
+                             rewriter)
+                   .qubit
+             : extractQubit(state, anchor, access->reg, access->index,
+                            rewriter));
   }
-
   return materialized;
 }
 
@@ -440,17 +442,17 @@ static void commitQubits(LoweringState& state, Operation* anchor,
                          const MaterializedQubits& materialized,
                          PatternRewriter& rewriter) {
   assert(qcQubits.size() == qcoQubits.size());
-  assert(qcQubits.size() == materialized.accesses.size());
+  assert(qcQubits.size() == materialized.targets.size());
 
   for (std::size_t i = qcQubits.size(); i > 0; --i) {
     const auto position = i - 1;
-    const auto& access = materialized.accesses[position];
-    if (!access) {
+    auto [access, constant] = materialized.targets[position];
+    if (access == nullptr) {
       assignMappedQubit(state, anchor, qcQubits[position], qcoQubits[position]);
       continue;
     }
 
-    if (const auto constant = getConstantIntValue(access->index)) {
+    if (constant) {
       state.openSlots[{tensorRegion(state, anchor), access->reg}][*constant]
           .qubit = qcoQubits[position];
       continue;
@@ -843,7 +845,7 @@ checkDistinctOperands(Operation* operation, const LoweringState& state) {
   if (failed(qc::verifyDistinctQubitOperands(operation, operands))) {
     return failure();
   }
-  DenseMap<RegisterId, SeenRegisterIndices> registerIndices;
+  llvm::SmallDenseMap<RegisterId, SeenRegisterIndices, 4> registerIndices;
   for (auto qubit : operands) {
     if (!isa<qc::QubitType>(qubit.getType())) {
       continue;
