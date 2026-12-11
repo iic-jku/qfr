@@ -688,14 +688,6 @@ public:
                size_t shots, std::mt19937_64& mt, fp epsilon = 0.001);
 
 private:
-  /// Assigns probabilities to nodes in a decision diagram.
-  ///
-  /// @param edge The edge to start the probability assignment from.
-  /// @param probs A map to store the probabilities of each node.
-  /// @return The probability of the given edge.
-  static fp assignProbabilities(const vEdge& edge,
-                                std::unordered_map<const vNode*, fp>& probs);
-
   /// Project a state, caching the result without its incoming weight.
   vCachedEdge project(const vEdge& state, mNode* projector, bool measureZero);
 

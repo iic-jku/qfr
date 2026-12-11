@@ -27,6 +27,7 @@
 #include "dd/UniqueTable.hpp"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -48,15 +49,12 @@
 #include <limits>
 #include <map>
 #include <memory>
-#include <memory_resource>
 #include <numeric>
-#include <queue>
 #include <random>
 #include <span>
 #include <string>
 #include <system_error>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -855,22 +853,6 @@ Expected<std::map<std::string, size_t>> Package::sampleCounts(
   }
   return counts;
 }
-fp Package::assignProbabilities(const vEdge& edge,
-                                std::unordered_map<const vNode*, fp>& probs) {
-  auto const it = probs.find(edge.p);
-  if (it != probs.end()) {
-    return ComplexNumbers::mag2(edge.w) * it->second;
-  }
-  double sum{1};
-  if (!edge.isTerminal()) {
-    sum = assignProbabilities(edge.p->e[0], probs) +
-          assignProbabilities(edge.p->e[1], probs);
-  }
-
-  probs.insert({edge.p, sum});
-
-  return ComplexNumbers::mag2(edge.w) * sum;
-}
 std::pair<fp, fp>
 Package::determineMeasurementProbabilities(const vEdge& rootEdge,
                                            const Qubit index) {
@@ -883,60 +865,30 @@ Package::determineMeasurementProbabilities(const vEdge& rootEdge,
                      one.approximatelyZero() ? 0. : probability * one.mag2()};
   }
 
-#ifdef __cpp_lib_memory_resource
-  std::pmr::monotonic_buffer_resource memory;
-  std::pmr::unordered_map<const vNode*, fp> measurementProbabilities{&memory};
-#else
-  // macOS deployment targets before 14 do not provide memory resources.
-  std::unordered_map<const vNode*, fp> measurementProbabilities;
-#endif
-  std::queue<const vNode*> q;
-
-  measurementProbabilities.try_emplace(rootEdge.p,
-                                       ComplexNumbers::mag2(rootEdge.w));
-  q.push(rootEdge.p);
-
-  while (q.front()->v != index) {
-    const auto* ptr = q.front();
-    q.pop();
-    const fp prob = measurementProbabilities.at(ptr);
-
-    for (const auto& edge : ptr->e) {
+  // Insertion order gives a breadth-first traversal. Every parent has
+  // contributed before we read a node's probability.
+  llvm::SmallMapVector<const vNode*, fp, 16> probabilities;
+  probabilities[rootEdge.p] = ComplexNumbers::mag2(rootEdge.w);
+  std::array<fp, RADIX> outcomes{};
+  for (size_t i = 0; i < probabilities.size(); ++i) {
+    // Inserting children can invalidate references into the map.
+    const auto [node, probability] = probabilities.getArrayRef()[i];
+    for (size_t bit = 0; bit < RADIX; ++bit) {
+      const auto& edge = node->e[bit];
       const auto weight = static_cast<ComplexValue>(edge.w);
       if (weight.approximatelyZero()) {
         continue;
       }
-      assert(!edge.isTerminal() && "Measurement qubit must be in the state.");
-      const fp contribution = prob * weight.mag2();
-      auto [it, inserted] =
-          measurementProbabilities.try_emplace(edge.p, contribution);
-      if (inserted) {
-        q.push(edge.p);
+      const auto contribution = probability * weight.mag2();
+      if (node->v == index) {
+        outcomes[bit] += contribution;
       } else {
-        it->second += contribution;
+        assert(!edge.isTerminal() && "Measurement qubit must be in the state.");
+        probabilities[edge.p] += contribution;
       }
     }
   }
-
-  fp pzero{0};
-  fp pone{0};
-  while (!q.empty()) {
-    const auto* ptr = q.front();
-    q.pop();
-    const fp prob = measurementProbabilities.at(ptr);
-    const auto& s0 = ptr->e[0];
-    if (const auto s0w = static_cast<ComplexValue>(s0.w);
-        !s0w.approximatelyZero()) {
-      pzero += prob * s0w.mag2();
-    }
-    const auto& s1 = ptr->e[1];
-    if (const auto s1w = static_cast<ComplexValue>(s1.w);
-        !s1w.approximatelyZero()) {
-      pone += prob * s1w.mag2();
-    }
-  }
-
-  return std::pair{pzero, pone};
+  return {outcomes[0], outcomes[1]};
 }
 Expected<char> Package::measureOneCollapsing(vEdge& rootEdge, const Qubit index,
                                              std::mt19937_64& mt,
