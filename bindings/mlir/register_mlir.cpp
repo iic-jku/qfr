@@ -2771,10 +2771,11 @@ Raises:
       R"pb(Simulate a QCO program on a DD state.
 
 Args:
-    initial_state: Input state DD that spans at least the program's qubits and
-        has a live reference in ``dd_package``. Higher wires are preserved. A
-        valid input reference is consumed.
-    dd_package: DD package with enough qubits for the program.
+    initial_state: State covering the program's qubit arguments and static sites.
+        Allocations append new zero qubits above the input wires. Use
+        ``dd_package.zero_state(0)`` when the program allocates all its qubits.
+        Simulation consumes one live input reference from ``dd_package``.
+    dd_package: DD package that grows as needed.
     seed: Optional unsigned 32-bit seed. An explicit value produces reproducible results.
 
 Returns:
