@@ -1509,7 +1509,13 @@ bool CompilerTarget::areAdjacent(size_t source, size_t target) const {
   if (connectivityKind() == Connectivity::Kind::AllToAll) {
     return source != target;
   }
-  return llvm::is_contained(storage_->adjacency[source], target);
+  return llvm::is_contained(explicitNeighbours(source), target);
+}
+
+ArrayRef<size_t> CompilerTarget::explicitNeighbours(size_t vertex) const {
+  assert(connectivityKind() == Connectivity::Kind::Explicit &&
+         vertex < numSites());
+  return storage_->adjacency[vertex];
 }
 
 void CompilerTarget::forEachNeighbour(
@@ -1523,7 +1529,7 @@ void CompilerTarget::forEachNeighbour(
     }
     return;
   }
-  for (const auto neighbour : storage_->adjacency[vertex]) {
+  for (const auto neighbour : explicitNeighbours(vertex)) {
     callback(neighbour);
   }
 }
@@ -1779,8 +1785,12 @@ CompilerTarget::synthesisBasis() const noexcept {
   return storage_->basis;
 }
 
+bool CompilerTarget::hasUniformOperationSupport() const noexcept {
+  return storage_->allSiteCoverage.all();
+}
+
 bool CompilerTarget::supportsIndexedSynthesis() const noexcept {
-  if (storage_->allSiteCoverage.all()) {
+  if (hasUniformOperationSupport()) {
     return true;
   }
   if (!storage_->basis ||

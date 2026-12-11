@@ -503,6 +503,9 @@ public:
   [[nodiscard]] llvm::SmallVector<size_t>
   shortestPathBetween(size_t source, size_t target) const;
 
+  /// Borrow the sorted neighbors of a dense vertex on an explicit topology.
+  [[nodiscard]] llvm::ArrayRef<size_t> explicitNeighbours(size_t vertex) const;
+
   /// Invoke @p callback for every neighbour of a valid dense vertex.
   void forEachNeighbour(size_t vertex,
                         llvm::function_ref<void(size_t)> callback) const;
@@ -607,6 +610,9 @@ public:
   /// The cached basis remains valid while this target or a copy exists.
   [[nodiscard]] const std::optional<SynthesisBasis>&
   synthesisBasis() const noexcept;
+
+  /// Whether each native capability covers every legal ordered placement.
+  [[nodiscard]] bool hasUniformOperationSupport() const noexcept;
 
   /// Return whether native operations or a synthesis basis cover unknown sites.
   [[nodiscard]] bool supportsIndexedSynthesis() const noexcept;

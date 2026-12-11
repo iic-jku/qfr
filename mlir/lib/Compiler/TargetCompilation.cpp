@@ -44,9 +44,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/Threading.h"
 
-#include <algorithm>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
@@ -752,12 +750,9 @@ protected:
   }
 
 private:
-  Option<size_t> trials{
-      *this, "trials",
-      llvm::cl::desc("Positive mapping trial count (default: max(8, logical "
-                     "CPUs))"),
-      llvm::cl::init(std::max<size_t>(
-          8, llvm::hardware_concurrency().compute_thread_count()))};
+  Option<size_t> trials{*this, "trials",
+                        llvm::cl::desc("Maximum number of starting layouts"),
+                        llvm::cl::init(qco::MappingPassOptions{}.ntrials)};
   Option<size_t> iterations{
       *this, "iterations",
       llvm::cl::desc("Forward/backward layout refinement rounds"),

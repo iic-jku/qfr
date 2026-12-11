@@ -309,6 +309,10 @@ records the output permutation in the qubit layout. All-to-all targets also
 elide nonterminal permutations through supported tensor accesses and structured
 control flow.
 
+On an explicit coupling graph, the mapper tries to place interacting pairs on
+adjacent sites. It can also fit the most frequent pairs and route the remaining
+gates. This uses one of the configured starting layouts.
+
 When placement needs routing trials, the mapper ranks layouts by estimated
 native two-qubit gate count and then by estimated depth. If it cannot estimate a
 route, it uses the number of inserted SWAPs. Final synthesis can change the gate
