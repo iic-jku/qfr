@@ -125,9 +125,9 @@ bool SynthesisPhases::record(OpBuilder& builder, Location loc, double phase) {
 void SynthesisPhases::flush(OpBuilder& builder) {
   const OpBuilder::InsertionGuard guard(builder);
   for (const auto& [block, contribution] : blocks_) {
-    if (!contribution.sum.isZero()) {
+    if (const auto phase = contribution.sum.reduced(); phase != 0.) {
       builder.setInsertionPoint(block->getTerminator());
-      GPhaseOp::create(builder, contribution.loc, contribution.sum.reduced());
+      GPhaseOp::create(builder, contribution.loc, phase);
     }
   }
   blocks_.clear();
