@@ -8,6 +8,7 @@
 
 add_mlir_dialect_library(
   MLIRCBitDialect
+  EXCLUDE_FROM_LIBMLIR
   CBitOps.cpp
   ADDITIONAL_HEADER_DIRS
   ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/CBit

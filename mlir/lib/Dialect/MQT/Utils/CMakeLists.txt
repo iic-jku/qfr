@@ -8,6 +8,7 @@
 
 add_mlir_library(
   MLIRMQTUtils
+  EXCLUDE_FROM_LIBMLIR
   Angles.cpp
   ConstantFolding.cpp
   DenseUnitary.cpp

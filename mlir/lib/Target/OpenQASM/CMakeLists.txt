@@ -8,6 +8,7 @@
 
 add_mlir_library(
   MLIROpenQASMFrontend
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Frontend.cpp
   GateCatalog.cpp
@@ -37,6 +38,7 @@ target_sources(MLIROpenQASMFrontend PRIVATE ${OPENQASM_DETAIL_HEADERS_SOURCE})
 
 add_mlir_library(
   MLIRQCOpenQASMTranslation
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   OpenQASMToQCEmitter.cpp
   TranslateOpenQASMToQC.cpp

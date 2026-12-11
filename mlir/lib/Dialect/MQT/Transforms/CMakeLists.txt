@@ -8,6 +8,7 @@
 
 add_mlir_library(
   MLIRMQTTransforms
+  EXCLUDE_FROM_LIBMLIR
   RemoveUnusedQubits.cpp
   SimplifyQuantum.cpp
   NormalizeGlobalPhases.cpp
