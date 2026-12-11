@@ -188,7 +188,6 @@ nitpick_ignore_regex = [
     ("py:class", r"Ellipsis"),
     ("py:class", r"ParametersType"),
     ("py:class", r"pennylane\.tape\.QuantumScriptOrBatch"),
-    ("py:class", r"pennylane\.transforms\.core\.CompilePipeline"),
     ("py:class", r"pennylane\.typing\.(Result|ResultBatch)"),
     ("py:class", r"qiskit\.primitives\.containers\.EstimatorPubLike"),
     # PennyLane inherits these unqualified references without exporting their targets.

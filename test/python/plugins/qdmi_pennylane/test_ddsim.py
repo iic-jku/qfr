@@ -365,6 +365,25 @@ def test_deferred_measurements_reuse_spare_device_wires(wires: list[str] | list[
     assert circuit() == {"10": 5}
 
 
+def test_deferred_measurements_preserve_work_wires() -> None:
+    """Keep a nested gate's work wire distinct from temporary wire labels."""
+    import pennylane as qp
+
+    device = qp.device("mqt.ddsim.default", wires=[5, 6, 7, 8, 9, 0])
+
+    @qp.qnode(device, shots=5)
+    def circuit() -> CountsMP:
+        qp.X(5)
+        qp.X(6)
+        qp.X(7)
+        qp.adjoint(qp.MultiControlledX)(wires=[5, 6, 7, 8], work_wires=[0])
+        measured = qp.measure(8, reset=True)
+        qp.cond(measured, qp.X)(5)
+        return qp.counts(wires=[5, 8])
+
+    assert circuit() == {"00": 5}
+
+
 def test_device_requires_qnode_shots() -> None:
     """Do not submit a DDSIM job when a QNode omits its shot budget."""
     import pennylane as qp

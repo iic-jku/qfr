@@ -71,17 +71,16 @@ DDSIM scopes the session to the number of declared wires. An explicit
 
 ## Run a QNode
 
-Define a Bell-state circuit and set the number of shots when calling it:
+Prepare a Bell state and count the outcomes of 1,000 shots:
 
 ```{code-cell} ipython3
-@qp.qnode(device)
+@qp.qnode(device, shots=1000)
 def bell_state():
     qp.Hadamard(0)
     qp.CNOT(wires=[0, 1])
     return qp.counts(wires=[0, 1])
 
 
-bell_state = qp.set_shots(bell_state, shots=1000)
 bell_counts = bell_state()
 print({str(key): int(value) for key, value in sorted(bell_counts.items())})
 ```
@@ -89,14 +88,11 @@ print({str(key): int(value) for key, value in sorted(bell_counts.items())})
 Only the computational-basis states $00$ and $11$ have nonzero probability, up
 to finite-shot fluctuations in their relative frequencies.
 
-Add `qp.qjit` to compile a QNode with Catalyst:
+Use `@qp.qjit` on the same device to compile a QNode with Catalyst:
 
 ```python
-compiled_device = qp.device("mqt.ddsim.default", wires=2)
-
-
 @qp.qjit
-@qp.qnode(compiled_device, shots=1000, diff_method="parameter-shift")
+@qp.qnode(device, shots=1000)
 def compiled_expectation(angle):
     qp.RY(angle, 0)
     qp.CNOT(wires=[0, 1])
@@ -331,7 +327,7 @@ import catalyst
 @qp.qjit(capture=True, skip_preprocess=True)
 @catalyst.passes.diagonalize_measurements
 @qp.transform(pass_name="split-non-commuting")
-@qp.qnode(compiled_device, shots=1000)
+@qp.qnode(device, shots=1000)
 def captured_expectation(angle):
     qp.Hadamard(0)
     qp.S(0)
