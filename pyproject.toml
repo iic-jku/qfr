@@ -10,7 +10,7 @@
 build-backend = "scikit_build_core.build"
 requires = [
   "nanobind~=3.1.0",
-  "scikit-build-core>=1.1",
+  "scikit-build-core>=1.2",
 ]
 
 
@@ -173,7 +173,7 @@ docs = [
 build = [
   "cmake>=4.4.1",
   "nanobind~=3.1.0",
-  "scikit-build-core>=1.1",
+  "scikit-build-core>=1.2",
 ]
 catalyst = [ "mqt-core[catalyst]" ]
 cpp-lint = [
@@ -306,7 +306,6 @@ archs = "auto64"
 build-frontend = { name = "uv", args = [ "--no-build-isolation-package", "mqt-core" ] }
 config-settings = { "cmake.define.ENABLE_IPO" = "ON" }
 environment = { DEPLOY = "ON" }
-before-all = 'cmake -E rm -rf "{package}/build/cibuildwheel-stamps"'
 before-build = 'uv pip install --project "{package}" --group build'
 test-command = "pytest test/python --maxprocesses=4"
 test-groups = [ "test" ]
@@ -336,7 +335,6 @@ before-test = "uvx sccache --show-stats"
 # QIR-Runner's Linux wheels require a newer glibc than the manylinux_2_28
 # containers used to build and test MQT Core's broadly compatible wheels.
 test-groups = [ "test-base" ]
-inherit.before-all = "append"
 inherit.config-settings = "append"
 inherit.environment = "append"
 
