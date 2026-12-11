@@ -353,11 +353,12 @@ CompilerTarget::OperationCapability::create(
     std::vector<std::optional<double>> fixedParameters,
     std::optional<std::string> canonicalName,
     std::vector<std::optional<ParameterBounds>> parameterBounds) {
-  if (canonicalOperationName(name).empty()) {
+  const auto reported = canonicalOperationName(name);
+  if (reported.empty()) {
     return invalidTarget("Compiler target operation name must not be empty");
   }
   auto canonical =
-      canonicalOperationName(std::move(canonicalName).value_or(name));
+      canonicalName ? canonicalOperationName(*canonicalName) : reported;
   if (canonical.empty()) {
     return invalidTarget(
         "Compiler target canonical operation name must not be empty");
@@ -432,8 +433,11 @@ CompilerTarget::OperationCapability::create(
   }
 
   // Native aliases match their standard gate with the fixed parameters.
-  if (const auto alias = nativeGateAlias(canonical);
-      alias && arity == Arity::fixed(alias->numQubits) &&
+  const auto alias = nativeGateAlias(canonical);
+  if (alias && canonical != reported) {
+    return invalidTarget("A native gate alias must use its reported name");
+  }
+  if (alias && arity == Arity::fixed(alias->numQubits) &&
       numParameters == alias->numNativeParameters()) {
     fixedParameters.resize(numParameters);
     parameterBounds.resize(numParameters);
@@ -1674,16 +1678,21 @@ const CompilerTarget::OperationCapability* CompilerTarget::findNativeCall(
             (filter && !filter(operation))) {
           return false;
         }
-        // A native alias call passes only the open parameters.
-        SmallVector<std::optional<double>> values(parameters);
-        if (const auto alias = operation.nativeAlias();
-            alias && values.size() == alias->numNativeParameters()) {
-          values = alias->expandParameters<std::optional<double>>(
-              parameters, [](double value) { return std::optional(value); });
+        const auto matches = [&](ArrayRef<std::optional<double>> values) {
+          return values.size() == operation.numParameters() &&
+                 matchesParameters(operation,
+                                   [&](size_t i) { return values[i]; });
+        };
+        if (const auto alias = operation.nativeAlias()) {
+          // A canonical spelling cannot identify which fixed parameters to
+          // supply.
+          return name == operation.name() &&
+                 parameters.size() == alias->numNativeParameters() &&
+                 matches(alias->expandParameters<std::optional<double>>(
+                     parameters,
+                     [](double value) { return std::optional(value); }));
         }
-        return values.size() == operation.numParameters() &&
-               matchesParameters(operation,
-                                 [&](size_t i) { return values[i]; });
+        return matches(parameters);
       });
 }
 
