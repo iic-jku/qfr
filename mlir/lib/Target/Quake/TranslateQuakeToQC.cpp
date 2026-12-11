@@ -118,8 +118,7 @@ public:
     int64_t column = 0;
     for (const auto& site : sites_) {
       if (site.measured) {
-        builder_.storeClassicalBit(builder_.measure(site.qubit), result,
-                                   column++);
+        builder_.measure(site.qubit, result, column++);
       }
     }
     for (const auto& site : sites_) {
@@ -155,7 +154,7 @@ private:
     if (outputs == nullptr || outputs->empty()) {
       return entry.emitOpError("expected one nonempty output_names map");
     }
-    llvm::SmallDenseSet<size_t> selected;
+    SmallVector<bool> selected(sites_.size());
     for (auto [ordinal, item] : llvm::enumerate(*outputs)) {
       const auto* pair = item.getAsArray();
       const auto* info = pair != nullptr && pair->size() == 2
@@ -165,16 +164,15 @@ private:
                        ? info->front().getAsUINT64()
                        : std::nullopt;
       if (!index || *index >= sites_.size() || !sites_[*index].measured ||
-          !selected.insert(*index).second ||
-          pair->front().getAsUINT64() != ordinal || !(*info)[1].getAsString()) {
+          selected[*index] || pair->front().getAsUINT64() != ordinal ||
+          !(*info)[1].getAsString()) {
         return entry.emitOpError(
             "invalid combined measurement in output_names");
       }
+      selected[*index] = true;
     }
-    for (auto [i, site] : llvm::enumerate(sites_)) {
-      if (!selected.contains(i)) {
-        site.measured = false;
-      }
+    for (auto [site, measured] : llvm::zip_equal(sites_, selected)) {
+      site.measured = measured;
     }
     measurementCount_ = static_cast<int64_t>(outputs->size());
     return success();
