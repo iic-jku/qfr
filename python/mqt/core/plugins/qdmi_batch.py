@@ -145,6 +145,9 @@ class Batch(Generic[_Owner, _Result]):
         self._base_seed = seed
         self._supports_programs = supports_programs
         self._group_limits: dict[Hashable, int] = {}
+        # Selective recovery can observe job completion before all programs are queried.
+        # Attempts retain each handle, so its identity is stable for the batch lifetime.
+        self._finished_jobs: dict[int, Job.Status] = {}
 
     @property
     def _owner(self) -> _Owner:
@@ -305,42 +308,47 @@ class Batch(Generic[_Owner, _Result]):
             entry = self._entries[index]
             if entry.attempts and (handle := entry.attempts[-1].handle) is not None:
                 groups.setdefault(id(handle), []).append(index)
-        for group in groups.values():
+        for job_id, group in groups.items():
             pending = [i for i in group if self._entries[i].attempts[-1].job_status not in _TERMINAL]
             if not pending:
                 yield group
                 continue
             handle = self._entries[pending[0]].attempts[-1].handle
             assert handle is not None
-            stage = FailureStage.WAIT if wait else FailureStage.STATUS
-            try:
-                if wait and not handle.wait():
-                    msg = "Timed out waiting for the QDMI job."
-                    raise TimeoutError(msg)  # ruff:ignore[raise-within-try] Record timeouts with other wait failures.
-                stage = FailureStage.STATUS
-                aggregate = handle.check()
-            except BaseException as exc:
-                for index in pending:
-                    attempt = self._entries[index].attempts[-1]
-                    self._set_attempt(index, replace(attempt, status=None))
-                    self.record_failure(index, stage, exc)
-                if not isinstance(exc, Exception):
-                    raise
-            else:
-                # Resolve individual outcomes before attributing an aggregate failure.
-                for index in pending:
-                    attempt = self._entries[index].attempts[-1]
-                    try:
-                        status = aggregate
-                        if attempt.program_count > 1 and aggregate in {Job.Status.FAILED, Job.Status.CANCELED}:
-                            status = handle.get_program_status(attempt.program_index)
-                    except BaseException as exc:
+            aggregate = self._finished_jobs.get(job_id)
+            if aggregate is None:
+                stage = FailureStage.WAIT if wait else FailureStage.STATUS
+                try:
+                    if wait and not handle.wait():
+                        msg = "Timed out waiting for the QDMI job."
+                        raise TimeoutError(msg)  # ruff:ignore[raise-within-try] Record timeouts with other wait failures.
+                    stage = FailureStage.STATUS
+                    aggregate = handle.check()
+                except BaseException as exc:
+                    for index in pending:
+                        attempt = self._entries[index].attempts[-1]
                         self._set_attempt(index, replace(attempt, status=None))
-                        self.record_failure(index, FailureStage.STATUS, exc)
-                        if not isinstance(exc, Exception):
-                            raise
-                    else:
-                        self._set_attempt(index, replace(attempt, status=status, job_status=aggregate))
+                        self.record_failure(index, stage, exc)
+                    if not isinstance(exc, Exception):
+                        raise
+                    yield group
+                    continue
+                if aggregate in _TERMINAL and self._entries[pending[0]].attempts[-1].program_count > 1:
+                    self._finished_jobs[job_id] = aggregate
+            # Resolve individual outcomes before attributing an aggregate failure.
+            for index in pending:
+                attempt = self._entries[index].attempts[-1]
+                try:
+                    status = aggregate
+                    if attempt.program_count > 1 and aggregate in {Job.Status.FAILED, Job.Status.CANCELED}:
+                        status = handle.get_program_status(attempt.program_index)
+                except BaseException as exc:
+                    self._set_attempt(index, replace(attempt, status=None))
+                    self.record_failure(index, FailureStage.STATUS, exc)
+                    if not isinstance(exc, Exception):
+                        raise
+                else:
+                    self._set_attempt(index, replace(attempt, status=status, job_status=aggregate))
             yield group
 
     def statuses(self) -> tuple[Job.Status | None, ...]:
@@ -464,7 +472,7 @@ class Batch(Generic[_Owner, _Result]):
         groups: dict[int, list[tuple[int, int]]] = {}
         for index, entry in enumerate(self._entries):
             for position, attempt in enumerate(entry.attempts):
-                if attempt.status in _TERMINAL or attempt.job_status in _TERMINAL:
+                if attempt.status in _TERMINAL or id(attempt.handle) in self._finished_jobs:
                     continue
                 if attempt.handle is None:
                     success = False
