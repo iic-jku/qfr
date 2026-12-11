@@ -478,6 +478,15 @@ TEST(DDComplexTest, HashesSignedQuantizedWeights) {
   }
 }
 
+TEST(RealNumberTest, CollectionLeavesSharedConstantsUnmarked) {
+  for (auto* shared :
+       {&constants::zero, &constants::one, &constants::sqrt2over2}) {
+    RealNumber::mark(RealNumber::getNegativePointer(shared));
+    EXPECT_FALSE(RealNumber::isMarked(shared));
+    RealNumber::unmark(shared);
+  }
+}
+
 TEST(DDComplexTest, PreservesFlagsWhenRelinkingNumbers) {
   RealNumber entry{};
   RealNumber neighbor{};
