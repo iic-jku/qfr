@@ -47,19 +47,14 @@ namespace mlir::qco {
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
 
 namespace {
-using ScopedQubits = SmallVector<std::pair<AllocOp, SinkOp>>;
+using ScratchScope = std::pair<AllocOp, SinkOp>;
 } // namespace
 
 // Hoisting keeps all scratch live for the entire call. Require the original
 // lifetimes to overlap and check that other allocations happen during that
 // overlap, since peak scratch use can only increase at an allocation.
-[[nodiscard]] static bool
-preservesScratchPeak(Block& block,
-                     ArrayRef<std::pair<AllocOp, SinkOp>> scopes) {
-  if (llvm::range_size(block.getOps<AllocOp>()) != scopes.size()) {
-    return false;
-  }
-
+[[nodiscard]] static bool preservesScratchPeak(Block& block,
+                                               ArrayRef<ScratchScope> scopes) {
   auto lastAllocation = scopes.back().first;
   auto firstRelease =
       llvm::min_element(scopes, [](const auto& a, const auto& b) {
@@ -93,7 +88,7 @@ preservesScratchPeak(Block& block,
 }
 
 static LogicalResult hoist(func::FuncOp function, ArrayRef<func::CallOp> calls,
-                           ScopedQubits& scopes) {
+                           ArrayRef<ScratchScope> scopes) {
   SmallVector<Type> types;
   SmallVector<Location> locations;
   for (auto [alloc, sink] : scopes) {
@@ -162,7 +157,6 @@ protected:
       return;
     }
     const auto& graph = getAnalysis<CallGraph>();
-    const auto& callSites = getAnalysis<DirectCallInventory>();
     // Charge for every scratch operand introduced at a call site, even when
     // its allocation is later hoisted again. This bounds fanout in the call
     // DAG.
@@ -186,20 +180,23 @@ protected:
           dyn_cast<func::FuncOp>(node->getCallableRegion()->getParentOp());
       if (!function || function->getParentOp() != moduleOp ||
           !function.isPrivate() || !function.getBody().hasOneBlock() ||
-          !isa<func::ReturnOp>(function.getBody().front().getTerminator()) ||
-          function.getBody().front().getOps<AllocOp>().empty()) {
+          !isa<func::ReturnOp>(function.front().getTerminator())) {
         continue;
       }
-      auto calls = callSites.getCalls(function);
-      if (calls.empty()) {
+      auto& entry = function.front();
+      const auto count = llvm::range_size(entry.getOps<AllocOp>());
+      if (count == 0 || count > remaining) {
         continue;
       }
-      ScopedQubits scopes;
+      auto calls = getAnalysis<DirectCallInventory>().getCalls(function);
+      if (calls.empty() || count > remaining / calls.size()) {
+        continue;
+      }
+      SmallVector<ScratchScope> scopes;
       if (failed(collectScopedQubitReleases(function, scopes))) {
         return signalPassFailure();
       }
-      if (scopes.empty() || scopes.size() > remaining / calls.size() ||
-          !preservesScratchPeak(function.getBody().front(), scopes)) {
+      if (scopes.size() != count || !preservesScratchPeak(entry, scopes)) {
         continue;
       }
       remaining -= scopes.size() * calls.size();
@@ -208,7 +205,10 @@ protected:
       }
       changed = true;
     }
-    if (!changed) {
+    if (changed) {
+      // Rebuilt calls still connect the same regions.
+      markAnalysesPreserved<CallGraph>();
+    } else {
       markAllAnalysesPreserved();
     }
   }

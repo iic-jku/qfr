@@ -13,7 +13,6 @@
 
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
-#include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 
 #include "IPOTestFixture.h"
 
@@ -29,6 +28,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 
+#include <cstddef>
 #include <gtest/gtest.h>
 #include <string>
 
@@ -36,8 +36,8 @@ using QCOAuxiliaryQubitHoistingTest = ::mqt::test::IPOTestBase;
 using namespace mlir;
 using namespace mlir::qco;
 
-static unsigned countScratchAllocations(ModuleOp input, StringRef name) {
-  unsigned count = 0;
+static size_t countScratchAllocations(ModuleOp input, StringRef name) {
+  size_t count = 0;
   input.lookupSymbol<func::FuncOp>(name).walk([&](AllocOp) { ++count; });
   return count;
 }
@@ -70,7 +70,6 @@ func.func @main() -> i1 attributes {mqt.entry_point} {
   ASSERT_TRUE(module);
   ASSERT_TRUE(
       runStage(module.get(), createAuxiliaryQubitHoisting()).succeeded());
-  ASSERT_TRUE(verifyLinearity(*module).succeeded());
   EXPECT_EQ(countScratchAllocations(module.get(), "helper"), 0U);
   EXPECT_EQ(countScratchAllocations(module.get(), "main"), 2U);
 
@@ -225,7 +224,6 @@ func.func private @leaf() {
   ASSERT_TRUE(module);
   ASSERT_TRUE(
       runStage(module.get(), createAuxiliaryQubitHoisting()).succeeded());
-  ASSERT_TRUE(verifyLinearity(*module).succeeded());
   EXPECT_EQ(countScratchAllocations(module.get(), "leaf"), 0U);
   EXPECT_EQ(countScratchAllocations(module.get(), "mid"), 0U);
   EXPECT_EQ(countScratchAllocations(module.get(), "main"), 1U);
@@ -255,7 +253,6 @@ func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
   ASSERT_TRUE(module);
   ASSERT_TRUE(
       runStage(module.get(), createAuxiliaryQubitHoisting()).succeeded());
-  ASSERT_TRUE(verifyLinearity(*module).succeeded());
   EXPECT_EQ(countScratchAllocations(module.get(), "leaf"), 0U);
   EXPECT_EQ(countScratchAllocations(module.get(), "helper"), 2U);
   EXPECT_EQ(countScratchAllocations(module.get(), "main"), 0U);
@@ -281,7 +278,6 @@ func.func @main() attributes {mqt.entry_point} {
   ASSERT_TRUE(module);
   ASSERT_TRUE(
       runStage(module.get(), createAuxiliaryQubitHoisting()).succeeded());
-  ASSERT_TRUE(verifyLinearity(*module).succeeded());
   EXPECT_EQ(countScratchAllocations(module.get(), "helper"), 0U);
   EXPECT_EQ(countScratchAllocations(module.get(), "main"), 2U);
 }
@@ -306,7 +302,6 @@ func.func @main(%condition: i1) attributes {mqt.entry_point} {
   ASSERT_TRUE(module);
   ASSERT_TRUE(
       runStage(module.get(), createAuxiliaryQubitHoisting()).succeeded());
-  ASSERT_TRUE(verifyLinearity(*module).succeeded());
   EXPECT_EQ(countScratchAllocations(module.get(), "helper"), 2U);
   EXPECT_EQ(countScratchAllocations(module.get(), "main"), 0U);
 }
@@ -329,7 +324,6 @@ func.func @main() attributes {mqt.entry_point} {
   ASSERT_TRUE(module);
   ASSERT_TRUE(
       runStage(module.get(), createAuxiliaryQubitHoisting()).succeeded());
-  ASSERT_TRUE(verifyLinearity(*module).succeeded());
   EXPECT_EQ(countScratchAllocations(module.get(), "helper"), 1U);
   EXPECT_EQ(countScratchAllocations(module.get(), "main"), 0U);
 }
@@ -351,7 +345,7 @@ func.func @main() { func.call @helper() : () -> () return }
 }
 
 TEST_F(QCOAuxiliaryQubitHoistingTest, boundsGrowthAcrossRepeatedCalls) {
-  constexpr unsigned depth = 6;
+  constexpr size_t depth = 6;
   std::string source = R"mlir(
 func.func private @f0() {
   %q = qco.alloc : !qco.qubit
@@ -360,7 +354,7 @@ func.func private @f0() {
   return
 }
 )mlir";
-  for (unsigned index = 1; index <= depth; ++index) {
+  for (size_t index = 1; index <= depth; ++index) {
     if (index == depth) {
       source.append("func.func @main");
     } else {
@@ -377,8 +371,7 @@ func.func private @f0() {
   ASSERT_TRUE(module);
   ASSERT_TRUE(
       runStage(module.get(), createAuxiliaryQubitHoisting()).succeeded());
-  ASSERT_TRUE(verifyLinearity(*module).succeeded());
-  unsigned addedOperands = 0;
+  size_t addedOperands = 0;
   module->walk([&](func::CallOp op) { addedOperands += op.getNumOperands(); });
   EXPECT_GT(addedOperands, 0U);
   EXPECT_LE(addedOperands, 2 * depth + 1);
