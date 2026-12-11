@@ -2971,13 +2971,15 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
   return counts;
 }
 
-static FailureOr<std::map<std::string, size_t>>
+static LogicalResult
 sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
            std::mt19937_64& rng, const PreparedState& prepared,
-           std::vector<std::string>* shotResults,
-           std::optional<dd::VectorDD>* retainedState, const SamplingPlan& plan,
-           const DDExecutionOptions& options, bool collectCounts,
-           bool forceDynamic = false, bool* adaptiveFallback = nullptr) {
+           std::vector<std::string>* shotResults, dd::VectorDD* retainedState,
+           const SamplingPlan& plan, const DDExecutionOptions& options,
+           std::map<std::string, size_t>* counts,
+           bool* adaptiveFallback = nullptr) {
+  assert((counts != nullptr || shotResults != nullptr) &&
+         "missing sample destination");
   auto initial = dd::makeZeroState(prepared.qubits.numQubits, dd);
   if (!initial) {
     return func.emitError(llvm::toString(initial.takeError()));
@@ -2985,7 +2987,6 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
   const auto in = *initial;
   const auto inputGuard = llvm::scope_exit([&] { dd.decRef(in); });
   GateCache gateCache(dd);
-  std::map<std::string, size_t> counts;
   const auto record = [&](const ClassicalEnv& classical,
                           std::string basis) -> LogicalResult {
     auto outcome = encodeOutcome(plan.outputs, classical, std::move(basis),
@@ -2993,8 +2994,8 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
     if (failed(outcome)) {
       return failure();
     }
-    if (collectCounts) {
-      ++counts[*outcome];
+    if (counts != nullptr) {
+      ++(*counts)[*outcome];
     }
     if (shotResults != nullptr) {
       shotResults->push_back(std::move(*outcome));
@@ -3002,7 +3003,8 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
     return success();
   };
 
-  if (!plan.dynamic && !forceDynamic) {
+  // Only the terminal trial can request fallback to adaptive execution.
+  if (adaptiveFallback != nullptr) {
     // Entry-block gates execute only once during a terminal trial.
     gateCache.uncachedBlock = &func.getBody().front();
     ClassicalEnv classical;
@@ -3014,13 +3016,13 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
         &classical, &measuredWires, &deferredMeasurementUse, true, &gateCache);
     if (succeeded(state)) {
       const auto guard = llvm::scope_exit([&] { dd.decRef(*state); });
-      if (shotResults == nullptr && collectCounts) {
+      if (shotResults == nullptr) {
         auto sampled =
             sampleTerminalCounts(func, *state, plan, classical, shots, rng);
         if (failed(sampled)) {
           return failure();
         }
-        counts = std::move(*sampled);
+        *counts = std::move(*sampled);
       } else {
         for (size_t i = 0; i < shots; ++i) {
           auto outcome = dd.measureAll(*state, false, rng);
@@ -3036,18 +3038,15 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
         *retainedState = *state;
         dd.incRef(*state);
       }
-      return counts;
+      return success();
     }
     if (deferredMeasurementUse == nullptr) {
       return failure();
     }
-    if (adaptiveFallback != nullptr) {
-      *adaptiveFallback = true;
-      return counts;
-    }
+    *adaptiveFallback = true;
+    return success();
   }
 
-  gateCache.uncachedBlock = nullptr;
   for (size_t i = 0; i < shots; ++i) {
     ClassicalEnv classical;
     dd.incRef(in);
@@ -3069,7 +3068,7 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
       return failure();
     }
   }
-  return counts;
+  return success();
 }
 
 static FailureOr<std::map<std::string, size_t>>
@@ -3109,19 +3108,21 @@ sampleProgram(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
   if (shotResults != nullptr) {
     shotResults->reserve(shots);
   }
+  std::map<std::string, size_t> counts;
+  auto* histogram = collectCounts ? &counts : nullptr;
   if (!plan->dynamic) {
     bool adaptive = false;
-    std::optional<dd::VectorDD> state;
-    auto result =
-        sampleImpl(func, *dd, shots, rng, *prepared, shotResults,
-                   retainedState != nullptr ? &state : nullptr, *plan, options,
-                   collectCounts, /*forceDynamic=*/false, &adaptive);
-    if (failed(result) || !adaptive) {
-      if (succeeded(result) && state && retainedState != nullptr) {
-        retainedState->state = *state;
+    if (failed(sampleImpl(func, *dd, shots, rng, *prepared, shotResults,
+                          retainedState != nullptr ? &retainedState->state
+                                                   : nullptr,
+                          *plan, options, histogram, &adaptive))) {
+      return failure();
+    }
+    if (!adaptive) {
+      if (retainedState != nullptr) {
         retainedState->dd = std::move(dd);
       }
-      return result;
+      return counts;
     }
   }
   if (auto regions = collectBranchingOps(func)) {
@@ -3149,77 +3150,65 @@ sampleProgram(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
   }
   const size_t streamCount = seed ? requestedWorkers : workers;
   if (streamCount == 1) {
-    return sampleImpl(func, *dd, shots, rng, *prepared, shotResults, nullptr,
-                      *plan, options, collectCounts, /*forceDynamic=*/true);
+    if (failed(sampleImpl(func, *dd, shots, rng, *prepared, shotResults,
+                          nullptr, *plan, options, histogram))) {
+      return failure();
+    }
+    return counts;
   }
-  struct Worker {
-    std::unique_ptr<dd::Package> dd;
-    PreparedState prepared;
-  };
-  std::vector<Worker> work;
-  work.reserve(workers);
-  work.push_back({
-      .dd = std::move(dd),
-      .prepared = std::move(*prepared),
-  });
+  SmallVector<std::unique_ptr<dd::Package>, 8> packages;
+  packages.reserve(workers);
+  packages.push_back(std::move(dd));
   for (size_t i = 1; i < workers; ++i) {
-    auto created = dd::Package::create(0);
+    auto created = dd::Package::create(prepared->qubits.numQubits);
     if (!created) {
       return func.emitError(llvm::toString(created.takeError()));
     }
-    auto package = std::move(*created);
-    auto next = prepare(func, *package, argumentBindings, options.maxQubits);
-    if (failed(next)) {
-      return failure();
-    }
-    work.push_back({
-        .dd = std::move(package),
-        .prepared = std::move(*next),
-    });
+    packages.push_back(std::move(*created));
   }
   const auto streams = dd::makeShotStreams(shots, streamCount, baseSeed);
-  SmallVector<std::map<std::string, size_t>, 8> parts(streamCount);
+  SmallVector<std::map<std::string, size_t>, 8> parts(
+      collectCounts ? workers - 1 : 0);
   SmallVector<std::vector<std::string>, 8> samples(
       shotResults != nullptr ? streamCount : 0);
-  const auto run = [&](size_t index) {
-    auto& worker = work[index];
+  const auto run = [&](size_t index, std::map<std::string, size_t>* part) {
     for (size_t i = index; i < streamCount; i += workers) {
       std::mt19937_64 streamRng(streams[i].seed);
       if (shotResults != nullptr) {
         samples[i].reserve(streams[i].shots);
       }
-      auto part = sampleImpl(func, *worker.dd, streams[i].shots, streamRng,
-                             worker.prepared,
-                             shotResults != nullptr ? &samples[i] : nullptr,
-                             nullptr, *plan, options, collectCounts,
-                             /*forceDynamic=*/true);
-      if (failed(part)) {
+      if (failed(sampleImpl(func, *packages[index], streams[i].shots, streamRng,
+                            *prepared,
+                            shotResults != nullptr ? &samples[i] : nullptr,
+                            nullptr, *plan, options, part))) {
         return failure();
       }
-      parts[i] = std::move(*part);
     }
     return success();
   };
   SmallVector<std::future<LogicalResult>, 8> tasks;
   for (size_t i = 1; i < workers; ++i) {
-    tasks.push_back(std::async(std::launch::async, run, i));
+    tasks.push_back(std::async(std::launch::async, run, i,
+                               collectCounts ? &parts[i - 1] : nullptr));
   }
-  bool allSucceeded = succeeded(run(0));
+  bool allSucceeded = succeeded(run(0, histogram));
   for (auto& task : tasks) {
     allSucceeded &= succeeded(task.get());
   }
   if (!allSucceeded) {
     return failure();
   }
-  std::map<std::string, size_t> counts;
-  for (size_t i = 0; i < streamCount; ++i) {
-    for (const auto& [outcome, count] : parts[i]) {
-      counts[outcome] += count;
-    }
-    if (shotResults != nullptr) {
-      shotResults->insert(shotResults->end(),
-                          std::make_move_iterator(samples[i].begin()),
-                          std::make_move_iterator(samples[i].end()));
+  for (auto& sample : samples) {
+    shotResults->insert(shotResults->end(),
+                        std::make_move_iterator(sample.begin()),
+                        std::make_move_iterator(sample.end()));
+  }
+  for (auto& part : parts) {
+    while (!part.empty()) {
+      auto entry = counts.insert(part.extract(part.begin()));
+      if (!entry.inserted) {
+        entry.position->second += entry.node.mapped();
+      }
     }
   }
   return counts;

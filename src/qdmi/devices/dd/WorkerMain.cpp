@@ -118,7 +118,8 @@ struct Execution {
           entryPoint, numShots_, seed_, mlir::qco::DDArgumentBindings{},
           nullptr, &retainedState, {.maxQubits = maxQubits_}, workers,
           [&](size_t desired) {
-            return requestWorkers(std::min(desired, maxWorkers_));
+            const auto limit = std::min(desired, maxWorkers_);
+            return limit == 1 ? limit : requestWorkers(limit);
           });
       if (llvm::failed(counts)) {
         return false;
