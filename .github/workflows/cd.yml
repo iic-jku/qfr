@@ -52,7 +52,7 @@ jobs:
     needs: check-release
     permissions:
       contents: read
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-packaging-cibuildwheel.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-packaging-cibuildwheel.yml@03017ee0ba7a9565984f82b69e80aff2f1fd7900 # main (cibuildwheel 4.4.0)
     with:
       use-sccache-gha: true
 
