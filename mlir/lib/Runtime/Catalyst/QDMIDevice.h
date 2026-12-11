@@ -26,7 +26,6 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 
-#include <array>
 #include <atomic>
 #include <complex>
 #include <cstddef>
@@ -35,15 +34,9 @@
 #include <optional>
 #include <random>
 #include <string>
-#include <variant>
 #include <vector>
 
 namespace mqt::catalyst {
-
-using JobParameter =
-    std::variant<std::string, bool, int, double, std::vector<std::byte>>;
-/// Owned values of the custom job parameters `CUSTOM1` to `CUSTOM5`.
-using JobParameters = std::array<std::optional<JobParameter>, 5>;
 
 /// Retain an execution context under an ID used by Catalyst's device factory.
 ///
@@ -52,11 +45,12 @@ using JobParameters = std::array<std::optional<JobParameter>, 5>;
 class Context : public runtime::Context {
 public:
   static std::shared_ptr<Context>
-  create(const qdmi::Device& device, JobParameters parameters = {},
+  create(const qdmi::Device& device,
+         runtime::CustomJobParameters parameters = {},
          std::optional<QDMI_Program_Format> programFormat = std::nullopt,
          mlir::CompilationOptions options = {},
          std::optional<uint32_t> seed = std::nullopt);
-  ~Context();
+  ~Context() override;
   /// Reserve consecutive program seeds across submissions from this device.
   [[nodiscard]] std::optional<uint32_t> reserveSeeds(size_t count);
   [[nodiscard]] uint64_t id() const noexcept;
@@ -68,11 +62,11 @@ public:
          std::optional<uint32_t> seed) const;
 
 private:
-  explicit Context(const qdmi::Device& device, JobParameters parameters,
+  explicit Context(const qdmi::Device& device,
+                   runtime::CustomJobParameters parameters,
                    std::optional<QDMI_Program_Format> programFormat,
                    mlir::CompilationOptions options,
                    std::optional<uint32_t> seed);
-  JobParameters parameters_;
   size_t qubits_;
   mlir::CompilationOptions options_;
   std::optional<std::atomic<uint32_t>> nextSeed_;

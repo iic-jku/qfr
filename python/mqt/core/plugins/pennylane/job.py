@@ -71,7 +71,6 @@ class PennyLaneJob:
         """Snapshot prepared programs and shot partitions before the first submission."""
         self._device = device
         self._context = device._context  # ruff:ignore[private-member-access] Use the device context that prepared the programs.
-        self._job_parameters = device._job_parameters  # ruff:ignore[private-member-access] The device snapshots provider options at construction.
         self._tapes = tuple(tapes)
         self._wires: list[Wires] = []
         self._single = single
@@ -118,7 +117,6 @@ class PennyLaneJob:
             [self._program(index) for index in indices],
             shots,
             seed=self._batch.seed_for(indices[0]),
-            **self._job_parameters,
         )
 
     def _supports_programs(self, indices: Sequence[int]) -> bool:
@@ -128,7 +126,6 @@ class PennyLaneJob:
             len(indices),
             shots,
             seed=self._batch.seed_for(indices[0]),
-            **self._job_parameters,
         )
 
     def _local_result(self, tape_index: int, shots: int) -> object:

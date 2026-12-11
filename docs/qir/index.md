@@ -271,14 +271,14 @@ read. Registers containing only measurements can use QIR result arrays when
 stores can be combined safely; computed values and runtime-indexed stores use
 Boolean storage.
 
-Enable capture with DDSIM's boolean `custom2` parameter, then request the stream
-from `CustomProperty.CUSTOM1`:
+Enable capture with DDSIM's boolean `CustomJobParameter.CUSTOM2` parameter, then
+request the stream from `CustomProperty.CUSTOM1`:
 
 ```{code-cell} ipython3
-from mqt.core.qdmi import CustomProperty
+from mqt.core.qdmi import CustomJobParameter, CustomProperty
 
 recorded_job = device.submit_job(
-    adaptive_bitcode, ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=2, seed=7, custom2=True
+    adaptive_bitcode, ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=2, seed=7, custom_parameters={CustomJobParameter.CUSTOM2: True}
 )
 assert recorded_job.wait()
 output = recorded_job.get_custom_result(CustomProperty.CUSTOM1, str)

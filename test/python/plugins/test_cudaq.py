@@ -86,7 +86,10 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
         failed = Mock(spec=Job)
         failed.wait.return_value = True
         failed.check.return_value = Job.Status.FAILED
-        monkeypatch.setattr(Context, "try_submit", lambda *_args, **_kwargs: failed)
+        assert set_target("mqt.ddsim.default", job_custom1="provider-option") is not None
+        with pytest.raises(RuntimeError, match=r"Setting custom parameter: Not supported"):
+            cudaq.sample(implicit, angle, shots_count=16)
+        monkeypatch.setattr(Context, "try_submit", Mock(return_value=failed))
         with pytest.raises(RuntimeError, match=r"QDMI job did not complete successfully .*FAILED"):
             cudaq.sample(implicit, angle, shots_count=16)
     finally:

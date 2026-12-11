@@ -110,7 +110,7 @@ namespace nb = nanobind;
 using namespace nb::literals;
 
 using bindings::bindResult;
-using bindings::PythonCustomJobParameter;
+using bindings::JobParameterMap;
 using bindings::toJobParameters;
 using bindings::unwrap;
 
@@ -925,19 +925,14 @@ submitProgram(PythonInputTypes& types, const nb::handle program,
               const nb::handle target, int64_t numShots,
               std::optional<QDMI_Program_Format> programFormat,
               std::optional<uint32_t> seed,
-              const std::optional<PythonCustomJobParameter>& custom1,
-              const std::optional<PythonCustomJobParameter>& custom2,
-              const std::optional<PythonCustomJobParameter>& custom3,
-              const std::optional<PythonCustomJobParameter>& custom4,
-              const std::optional<PythonCustomJobParameter>& custom5,
+              const std::optional<JobParameterMap>& customParameters,
               const std::optional<mlir::CompilationOptions>& options) {
   if (numShots < 0) {
     throw nb::value_error("num_shots must be nonnegative");
   }
   const auto device = resolveDevice(target);
   const auto parameters =
-      toJobParameters(static_cast<size_t>(numShots), seed, custom1, custom2,
-                      custom3, custom4, custom5);
+      toJobParameters(static_cast<size_t>(numShots), seed, customParameters);
   if (nb::isinstance<mlir::CompiledProgram>(program)) {
     if (options) {
       throw nb::value_error(
@@ -3089,16 +3084,14 @@ Raises:
   m.def("submit_program", PythonInputAdapter<&submitProgram>{inputTypes},
         "program"_a, nb::kw_only(), "target"_a, "num_shots"_a = 1024,
         "program_format"_a = nb::none(), "seed"_a = nb::none(),
-        "custom1"_a.noconvert() = nb::none(),
-        "custom2"_a.noconvert() = nb::none(),
-        "custom3"_a.noconvert() = nb::none(),
-        "custom4"_a.noconvert() = nb::none(),
-        "custom5"_a.noconvert() = nb::none(), "options"_a = nb::none(),
+        "custom_parameters"_a.noconvert() = nb::none(),
+        "options"_a = nb::none(),
         R"pb(Compile source or submit a compiled program to a device.
 
 ``target`` accepts a registered device ID or an open device. For source input,
 ``program_format`` selects the exact QDMI execution format, including text or
-binary QIR; omitting it selects a supported native format.
+binary QIR; omitting it selects a supported native format. Pass provider
+settings in ``custom_parameters`` with ``CustomJobParameter`` keys.
 
 A compiled program reuses its serialized data after checking compatibility with
 the destination. Job results use the device's measurement order. When

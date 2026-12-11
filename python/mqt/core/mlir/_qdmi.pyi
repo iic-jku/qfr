@@ -8,7 +8,7 @@
 
 """Shared native QDMI execution support."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Annotated, overload
 
 import numpy as np
@@ -45,9 +45,19 @@ class Context:
     """Retain a QDMI device and target snapshot."""
 
     def __init__(
-        self, device: mqt.core.qdmi.Device, *, program_format: mqt.core.qdmi.ProgramFormat | None = None
+        self,
+        device: mqt.core.qdmi.Device,
+        *,
+        program_format: mqt.core.qdmi.ProgramFormat | None = None,
+        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
     ) -> None:
-        """Create an execution context from an open device."""
+        """Create an execution context from an open device with optional default job parameters."""
+
+    def with_parameters(
+        self,
+        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None,
+    ) -> Context:
+        """Reuse the device and target snapshot with new job parameters."""
 
     @property
     def environment(self) -> mqt.core.mlir.TargetEnvironment[mqt.core.mlir.CompiledProgram]:
@@ -69,11 +79,6 @@ class Context:
         num_shots: int,
         *,
         seed: int | None = None,
-        custom1: str | bool | float | bytes | None = None,
-        custom2: str | bool | float | bytes | None = None,
-        custom3: str | bool | float | bytes | None = None,
-        custom4: str | bool | float | bytes | None = None,
-        custom5: str | bool | float | bytes | None = None,
         destination: mqt.core.mlir.TargetEnvironment | None = None,
     ) -> mqt.core.qdmi.Job | None:
         """Submit a compatible group, returning None if the provider declines it.
@@ -82,11 +87,6 @@ class Context:
             programs: Programs with one payload format.
             num_shots: Nonnegative shot count applied to every program.
             seed: Optional base seed for the program group.
-            custom1: First provider-specific job parameter.
-            custom2: Second provider-specific job parameter.
-            custom3: Third provider-specific job parameter.
-            custom4: Fourth provider-specific job parameter.
-            custom5: Fifth provider-specific job parameter.
             destination: Validated destination from prepare, or this context's snapshot.
         """
 
@@ -97,11 +97,6 @@ class Context:
         num_shots: int,
         *,
         seed: int | None = None,
-        custom1: str | bool | float | bytes | None = None,
-        custom2: str | bool | float | bytes | None = None,
-        custom3: str | bool | float | bytes | None = None,
-        custom4: str | bool | float | bytes | None = None,
-        custom5: str | bool | float | bytes | None = None,
     ) -> bool:
         """Check whether the device accepts a job of this size without submitting it.
 
@@ -110,11 +105,6 @@ class Context:
             count: Positive number of programs in the job.
             num_shots: Nonnegative shot count applied to every program.
             seed: Optional base seed for the program group.
-            custom1: First provider-specific job parameter.
-            custom2: Second provider-specific job parameter.
-            custom3: Third provider-specific job parameter.
-            custom4: Fourth provider-specific job parameter.
-            custom5: Fifth provider-specific job parameter.
 
         Returns:
             False if the device declines this format and count with these parameters.

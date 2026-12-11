@@ -1555,7 +1555,9 @@ Expected<Session> Session::create(const SessionConfig& config) {
     const auto status = session.api().session_set_parameter(
         session.session_->handle.get(), param, value->size() + 1U,
         value->c_str());
-    if (status == QDMI_ERROR_NOTSUPPORTED) {
+    // Authentication fields are optional. Never silently drop a custom slot.
+    if (status == QDMI_ERROR_NOTSUPPORTED &&
+        param < QDMI_SESSION_PARAMETER_MAX) {
       llvm::errs() << llvm::formatv(
           "[mqt-core] [info] Session parameter {0} not supported (skipped)\n",
           qdmi::toString(param));
@@ -1570,13 +1572,19 @@ Expected<Session> Session::create(const SessionConfig& config) {
            std::pair{&config.username, QDMI_SESSION_PARAMETER_USERNAME},
            std::pair{&config.password, QDMI_SESSION_PARAMETER_PASSWORD},
            std::pair{&config.projectId, QDMI_SESSION_PARAMETER_PROJECTID},
-           std::pair{&config.custom1, QDMI_SESSION_PARAMETER_CUSTOM1},
-           std::pair{&config.custom2, QDMI_SESSION_PARAMETER_CUSTOM2},
-           std::pair{&config.custom3, QDMI_SESSION_PARAMETER_CUSTOM3},
-           std::pair{&config.custom4, QDMI_SESSION_PARAMETER_CUSTOM4},
-           std::pair{&config.custom5, QDMI_SESSION_PARAMETER_CUSTOM5},
        }) {
     if (auto error = setParameter(*value, parameter)) {
+      return error;
+    }
+  }
+  static constexpr std::array CUSTOM_PARAMETERS{
+      QDMI_SESSION_PARAMETER_CUSTOM1, QDMI_SESSION_PARAMETER_CUSTOM2,
+      QDMI_SESSION_PARAMETER_CUSTOM3, QDMI_SESSION_PARAMETER_CUSTOM4,
+      QDMI_SESSION_PARAMETER_CUSTOM5,
+  };
+  for (const auto& [value, parameter] :
+       llvm::zip_equal(config.custom, CUSTOM_PARAMETERS)) {
+    if (auto error = setParameter(value, parameter)) {
       return error;
     }
   }

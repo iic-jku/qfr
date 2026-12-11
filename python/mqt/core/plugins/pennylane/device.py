@@ -45,7 +45,7 @@ from pennylane.transforms.core import Transform
 from pennylane.wires import Wires
 from typing_extensions import override
 
-from mqt.core import UntestedVersionWarning, mlir
+from mqt.core import UntestedVersionWarning, ddsim, mlir
 from mqt.core.mlir import CompiledProgram, QCProgram, compile_program
 from mqt.core.mlir._pennylane import Context
 from mqt.core.plugins.pennylane.exceptions import PennyLaneConfigurationError as ConfigurationError
@@ -53,10 +53,10 @@ from mqt.core.plugins.pennylane.exceptions import PennyLaneTranslationError as T
 from mqt.core.plugins.pennylane.exceptions import PennyLaneValidationError as ValidationError
 from mqt.core.plugins.pennylane.job import PennyLaneJob
 from mqt.core.qdmi.builtin_driver import open_device
-from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
+from mqt.core.typing import QDMISessionParameters
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable, Mapping, Sequence
+    from collections.abc import Hashable, Sequence
 
     from pennylane.measurements import Shots
     from pennylane.tape import QuantumScriptOrBatch
@@ -65,20 +65,9 @@ if TYPE_CHECKING:
     from mqt.core.mlir import CompilationOptions
     from mqt.core.qdmi import Device as QDMIDeviceHandle
     from mqt.core.qdmi import ProgramFormat
+    from mqt.core.typing import QDMIJobParameters
 
 __all__ = ["DDSIMDevice", "QDMIDevice"]
-
-
-def _validate_parameter_names(parameters: Mapping[str, object], allowed: frozenset[str], kind: str) -> None:
-    """Reject unknown QDMI configuration fields before opening or submission.
-
-    Raises:
-        PennyLaneConfigurationError: If an unknown parameter name is present.
-    """
-    unknown = sorted(set(parameters) - allowed)
-    if unknown:
-        msg = f"Unknown QDMI {kind} parameter(s): {', '.join(unknown)}."
-        raise ConfigurationError(msg)
 
 
 def _require_finite_shots(shots: Shots) -> None:
@@ -131,7 +120,7 @@ class QDMIDevice(Device):
             qubits are exposed as consecutive integer wires.
         device: An already-open QDMI device.
         session_parameters: Device-session parameters for the MQT Core QDMI driver.
-        job_parameters: Provider-specific QDMI job keyword arguments.
+        job_parameters: Provider-specific QDMI job parameter values.
         seed: Optional unsigned 32-bit base seed. Each program, including each shot-vector copy,
             advances the device stream across eager and compiled calls.
         max_retries: Maximum automatic replacements per failed entry; disabled by default.
@@ -189,9 +178,9 @@ class QDMIDevice(Device):
         self._max_retries = int(max_retries)
         self.last_job: PennyLaneJob | None = None
         session_parameters = session_parameters or {}
-        job_parameters = job_parameters.copy() if job_parameters is not None else {}
-        _validate_parameter_names(session_parameters, QDMISessionParameters.__optional_keys__, "session")
-        _validate_parameter_names(job_parameters, QDMIJobParameters.__optional_keys__, "job")
+        if unknown := session_parameters.keys() - QDMISessionParameters.__optional_keys__:
+            msg = f"Unknown QDMI session parameter(s): {', '.join(sorted(unknown))}."
+            raise ConfigurationError(msg)
 
         if (device_id is None) == (device is None):
             msg = "Specify exactly one of device_id and device."
@@ -208,7 +197,6 @@ class QDMIDevice(Device):
             except (IndexError, RuntimeError, ValueError) as exc:
                 msg = f"Failed to open QDMI device '{device_id}': {exc}"
                 raise ConfigurationError(msg) from exc
-        self._device_id = device_id
         device_name = device_id or self._qdmi_device.name()
 
         num_qubits = self._qdmi_device.qubits_num()
@@ -230,20 +218,19 @@ class QDMIDevice(Device):
                 program_format=program_format,
                 options=compile_options,
                 seed=seed,
-                **job_parameters,
+                custom_parameters=job_parameters,
             )
         except (RuntimeError, TypeError, ValueError) as exc:
             raise ConfigurationError(str(exc)) from exc
         self._compile_options = compile_options
-        self._job_parameters = job_parameters
         self.device_kwargs = {"context": self._context.id}
         self._submitted_jobs = 0
         self._execution_time = 0.0
 
     @property
-    def device_id(self) -> str | None:
-        """Stable QDMI device ID, if the device was opened by ID."""
-        return self._device_id
+    def device_id(self) -> str:
+        """Stable ID of the open QDMI device."""
+        return self._qdmi_device.id
 
     @property
     def qdmi_device(self) -> QDMIDeviceHandle:
@@ -361,8 +348,8 @@ class DDSIMDevice(QDMIDevice):
     Args:
         wires: PennyLane wire labels or number of wires. A positive width also
             sets the simulator session width.
-        session_parameters: Device-session parameters for the MQT Core QDMI driver.
-        job_parameters: DDSIM custom job keyword arguments.
+        num_qubits: Simulator capacity. Defaults to the number of wires, or the configured width if wires are omitted.
+        max_workers: Worker limit. Zero selects automatic concurrency.
         seed: Optional unsigned 32-bit base seed for the device stream.
         max_retries: Maximum automatic replacements per failed entry; disabled by default.
         compile_options: Compiler controls for every program, or the defaults.
@@ -372,22 +359,28 @@ class DDSIMDevice(QDMIDevice):
         self,
         wires: int | Sequence[Hashable] | None = None,
         *,
-        session_parameters: QDMISessionParameters | None = None,
-        job_parameters: QDMIJobParameters | None = None,
+        num_qubits: int | None = None,
+        max_workers: int = 0,
         seed: int | None = None,
         max_retries: int = 0,
         compile_options: CompilationOptions | None = None,
     ) -> None:
-        """Open the built-in DDSIM device by its stable QDMI ID."""
-        if wires is not None:
-            width = wires if isinstance(wires, int) else len(wires)
-            if width > 0:
-                session_parameters = {"custom1": str(int(width)), **(session_parameters or {})}
+        """Open a DDSIM session sized for the requested wires.
+
+        Raises:
+            PennyLaneConfigurationError: If the simulator configuration is invalid.
+        """
+        if num_qubits is None and wires is not None:
+            num_qubits = wires if isinstance(wires, int) else len(wires)
+        try:
+            device = ddsim.open_device(num_qubits)
+            parameters = ddsim.job_parameters(max_workers=max_workers)
+        except (IndexError, RuntimeError, ValueError) as exc:
+            raise ConfigurationError(str(exc)) from exc
         super().__init__(
-            "mqt.ddsim.default",
+            device=device,
             wires=wires,
-            session_parameters=session_parameters,
-            job_parameters=job_parameters,
+            job_parameters=parameters,
             seed=seed,
             max_retries=max_retries,
             compile_options=compile_options,
