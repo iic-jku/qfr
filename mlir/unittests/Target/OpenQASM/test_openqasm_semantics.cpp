@@ -578,6 +578,8 @@ TEST(OpenQASMFrontendTest, RejectsInvalidClassicalArrays) {
 TEST(OpenQASMFrontendTest, LoopExitsPreserveDefiniteInitialization) {
   for (const auto* source : {
            "OPENQASM 3.0; continue;",
+           "OPENQASM 3.0; if (true) { continue; }",
+           "OPENQASM 3.0; if (true) { break; }",
            "OPENQASM 3.0; int x; for int i in [0:1] { "
            "continue; x = 1; } int y = x;",
            "OPENQASM 3.0; bool c = true; int x; while (c) { c "
