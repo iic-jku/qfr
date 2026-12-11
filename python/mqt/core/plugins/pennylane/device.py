@@ -23,9 +23,9 @@ __lazy_modules__ = {
     "operator",
     "packaging.specifiers",
     "packaging.version",
-    "pennylane",
-    "pennylane.tape",
-    "pennylane.wires",
+    "pennylane2",
+    "pennylane2.core.qscript",
+    "pennylane2.wires",
     "warnings",
 }
 
@@ -36,13 +36,13 @@ from numbers import Integral
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pennylane as qp
+import pennylane2 as qp
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
-from pennylane.devices import Device, ExecutionConfig
-from pennylane.tape import QuantumScript
-from pennylane.transforms.core import Transform
-from pennylane.wires import Wires
+from pennylane2.core.qscript import QuantumScript
+from pennylane2.core.transforms import Transform
+from pennylane2.devices import Device, ExecutionConfig
+from pennylane2.wires import Wires
 from typing_extensions import override
 
 from mqt.core import UntestedVersionWarning, mlir
@@ -58,9 +58,9 @@ from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
 if TYPE_CHECKING:
     from collections.abc import Hashable, Mapping, Sequence
 
-    from pennylane.measurements import Shots
-    from pennylane.tape import QuantumScriptOrBatch
-    from pennylane.typing import PostprocessingFn, Result, ResultBatch
+    from pennylane2.core.qscript import QuantumScriptOrBatch
+    from pennylane2.core.shots import Shots
+    from pennylane2.typing import PostprocessingFn, Result, ResultBatch
 
     from mqt.core.mlir import CompilationOptions
     from mqt.core.qdmi import Device as QDMIDeviceHandle
@@ -150,13 +150,13 @@ class QDMIDevice(Device):
             PennyLaneConfigurationError: If Catalyst uses an unsupported device ABI.
         """
         installed = Version(version("pennylane-catalyst"))
-        supported = SpecifierSet(">=0.15,<1")
+        supported = SpecifierSet(">=0.16.0.dev162,<1")
         if not supported.contains(installed, prereleases=True):
             msg = f"Catalyst {installed} has an unsupported device ABI; requires {supported}."
             raise ConfigurationError(msg)
-        if installed.release[:2] > (0, 15) and not QDMIDevice._warned_catalyst_version:
+        if installed.release[:2] > (0, 16) and not QDMIDevice._warned_catalyst_version:
             warnings.warn(
-                f"pennylane-catalyst {installed} is newer than the tested device interface 0.15.0. "
+                f"pennylane-catalyst {installed} is newer than the tested device interface 0.16. "
                 "MQT Core will try it, but an interface change can crash the process. "
                 "Report problems at https://github.com/munich-quantum-toolkit/core/issues.",
                 UntestedVersionWarning,

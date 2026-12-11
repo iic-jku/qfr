@@ -22,9 +22,9 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 try:
-    import_module("pennylane")
+    import_module("pennylane2")
 except ModuleNotFoundError as error:
-    if error.name != "pennylane":
+    if error.name != "pennylane2":
         raise
     HAS_PENNYLANE = False
 else:

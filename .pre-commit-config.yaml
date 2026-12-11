@@ -223,5 +223,10 @@ repos:
     rev: v1.4.0
     hooks:
       - id: ty
-        args: [--no-install-project, --fix]
+        args:
+          - --isolated
+          - --python=3.14
+          - --no-install-project
+          - --extra=pennylane
+          - --fix
         priority: 9

@@ -65,7 +65,7 @@ mlir::QCProgram importCircuit(const nb::object& tape, const nb::object& wires) {
     }
     return result;
   };
-  const auto modifiers = nb::module_::import_("pennylane.ops.op_math");
+  const auto modifiers = nb::module_::import_("pennylane2.ops.op_math");
   const auto adjoint = modifiers.attr("Adjoint");
   const auto controlled = modifiers.attr("Controlled");
   mqt::pennylane::CircuitRecorder recorder(width);
