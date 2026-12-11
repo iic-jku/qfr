@@ -12,12 +12,12 @@
 
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/Parser/Parser.h"
@@ -36,12 +36,9 @@ protected:
   mlir::MLIRContext context;
 
   void SetUp() override {
-    mlir::DialectRegistry registry;
-    registry.insert<mlir::mqt::MQTDialect, mlir::qco::QCODialect,
-                    mlir::arith::ArithDialect, mlir::func::FuncDialect,
-                    mlir::qtensor::QTensorDialect>();
-    context.appendDialectRegistry(registry);
-    context.loadAllAvailableDialects();
+    context.loadDialect<mlir::mqt::MQTDialect, mlir::qco::QCODialect,
+                        mlir::arith::ArithDialect, mlir::func::FuncDialect,
+                        mlir::qtensor::QTensorDialect>();
   }
 
   mlir::OwningOpRef<mlir::ModuleOp> parseModule(const char* source) {
@@ -52,7 +49,10 @@ protected:
                                       std::unique_ptr<mlir::Pass> stage) {
     mlir::PassManager pm(moduleOp.getContext());
     pm.addPass(std::move(stage));
-    return pm.run(moduleOp);
+    if (mlir::failed(pm.run(moduleOp))) {
+      return mlir::failure();
+    }
+    return mlir::qco::verifyLinearity(moduleOp);
   }
 };
 

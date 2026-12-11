@@ -365,7 +365,20 @@ using Angles = SmallVector<std::pair<uint32_t, FloatAttr>>;
 using Context = std::pair<SmallVector<State>, Angles>;
 
 struct Callee {
-  explicit Callee(func::FuncOp fn) : function(fn) {}
+  explicit Callee(func::FuncOp fn) : function(fn) {
+    for (auto arg : fn.getArguments()) {
+      if (isa<QubitType>(arg.getType())) {
+        Argument plan(arg);
+        plan.analyze(speculatable, true);
+        if (!plan.edits.empty()) {
+          arguments.push_back(std::move(plan));
+        }
+      } else if (arg.getType().isF64() && !arg.use_empty()) {
+        angleArguments.push_back(arg.getArgNumber());
+      }
+    }
+  }
+
   func::FuncOp function;
   SmallVector<Argument> arguments;
   SmallVector<uint32_t> angleArguments;
@@ -412,8 +425,6 @@ struct Callee {
     call.setCalleeFromCallable(FlatSymbolRefAttr::get(copy.getSymNameAttr()));
   }
 };
-
-using Callees = DenseMap<StringAttr, Callee>;
 
 } // namespace
 
@@ -488,24 +499,13 @@ static void specialize(func::FuncOp callee, func::FuncOp copy,
   }
 }
 
-static Callees findCallees(ModuleOp moduleOp) {
-  Callees callees;
+static DenseMap<StringAttr, Callee> findCallees(ModuleOp moduleOp) {
+  DenseMap<StringAttr, Callee> callees;
   for (auto fn : moduleOp.getOps<func::FuncOp>()) {
     if (fn.isExternal() || mqt::isEntryPoint(fn)) {
       continue;
     }
     Callee callee(fn);
-    for (auto arg : fn.getArguments()) {
-      if (isa<QubitType>(arg.getType())) {
-        Argument plan(arg);
-        plan.analyze(callee.speculatable, true);
-        if (!plan.edits.empty()) {
-          callee.arguments.push_back(std::move(plan));
-        }
-      } else if (arg.getType().isF64() && !arg.use_empty()) {
-        callee.angleArguments.push_back(arg.getArgNumber());
-      }
-    }
     if (!callee.arguments.empty() || !callee.angleArguments.empty()) {
       callees.try_emplace(fn.getSymNameAttr(), std::move(callee));
     }

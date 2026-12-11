@@ -14,7 +14,6 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
-#include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 
 #include "IPOTestFixture.h"
 
@@ -39,9 +38,7 @@ protected:
       mlir::ModuleOp moduleOp,
       const mlir::qco::ContextSensitiveSpecializationOptions& options = {}) {
     return succeeded(runStage(
-               moduleOp,
-               mlir::qco::createContextSensitiveSpecialization(options))) &&
-           succeeded(mlir::qco::verifyLinearity(moduleOp));
+        moduleOp, mlir::qco::createContextSensitiveSpecialization(options)));
   }
 
   mlir::OwningOpRef<mlir::ModuleOp> parseAndSpecialize(const char* source) {
