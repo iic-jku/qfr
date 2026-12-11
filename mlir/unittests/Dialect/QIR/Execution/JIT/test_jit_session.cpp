@@ -1012,18 +1012,13 @@ attributes #0 = { "entry_point" "qir_profiles"="base_profile" "required_num_qubi
 
 TEST(QIRBatchSampling, SeedReproducesBellSamples) {
   const auto ir = getProgram("BellPairStatic.ll");
-  auto firstOwner =
-      value(qir::JitSession::create(ir, "first", qir::Execution::Sampling, 42));
-  auto& first = *firstOwner;
-  auto secondOwner = value(
-      qir::JitSession::create(ir, "second", qir::Execution::Sampling, 42));
-  auto& second = *secondOwner;
-  first.runtime().disableOutput();
-  second.runtime().disableOutput();
+  auto session = value(qir::JitSession::create(
+      ir, "bell", qir::Execution::Sampling, 42, nullptr));
   std::vector<std::string> a;
   std::vector<std::string> b;
-  ASSERT_EQ(value(first.sample(256, a)), 0);
-  ASSERT_EQ(value(second.sample(256, b)), 0);
+  ASSERT_EQ(value(session->sample(256, a)), 0);
+  session->runtime().seed(42);
+  ASSERT_EQ(value(session->sample(256, b)), 0);
   EXPECT_EQ(a, b);
   EXPECT_THAT(a, testing::Each(testing::AnyOf("00", "11")));
   EXPECT_THAT(a, testing::Contains("00"));
