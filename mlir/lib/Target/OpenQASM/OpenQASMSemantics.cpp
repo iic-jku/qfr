@@ -1063,15 +1063,19 @@ private:
 
   [[nodiscard]] FailureOr<StatementId> addStatement(SMLoc location,
                                                     StatementData data) {
+    return addStatement(
+        {.data = std::move(data), .location = getSourceLocation(location)});
+  }
+
+  [[nodiscard]] FailureOr<StatementId> addStatement(Statement statement) {
     if (program.statements.size() >= TYPED_STATEMENT_LIMIT) {
-      return fail(location,
+      return fail(std::move(statement.location),
                   Twine("typed OpenQASM program exceeds the "
                         "statement limit of ") +
                       Twine(static_cast<unsigned>(TYPED_STATEMENT_LIMIT)));
     }
     const auto id = static_cast<StatementId>(program.statements.size());
-    program.statements.push_back(
-        {.data = std::move(data), .location = getSourceLocation(location)});
+    program.statements.push_back(std::move(statement));
     return id;
   }
 
@@ -5800,14 +5804,15 @@ private:
       emittedOperandCount = addedControls + activeBaseOperands;
     }
 
-    std::vector<std::vector<QubitReference>> selections;
+    SmallVector<std::vector<QubitReference>, 3> selections;
     std::optional<size_t> registerWidth;
     for (const auto& operand : call.operands) {
       MQT_OQ3_TRY_ASSIGN(selection, resolveQubitOperand(operand));
-      const auto* symbol = lookup(operand.identifier);
-      const bool registerOperand = !operand.index && symbol != nullptr &&
-                                   symbol->kind == SymbolKind::Register &&
-                                   !program.registers[symbol->id].isScalar;
+      // Registers and slices are nonempty, even when they have only one lane.
+      const auto& first = selection.front();
+      const bool registerOperand = !operand.index &&
+                                   first.kind == QubitReferenceKind::Register &&
+                                   !program.registers[first.symbol].isScalar;
       if (registerOperand) {
         if (registerWidth && *registerWidth != selection.size()) {
           return fail(call.location,
@@ -5819,31 +5824,40 @@ private:
     }
 
     const auto broadcastWidth = registerWidth.value_or(1);
-    const GateCallee resolved =
-        standard != nullptr ? GateCallee{standard} : GateCallee{custom->second};
+    Statement statement{
+        .data =
+            GateApplication{
+                .callee = standard != nullptr ? GateCallee{standard}
+                                              : GateCallee{custom->second},
+                .parameters = std::move(parameters),
+                .qubits = {},
+                .modifiers = std::move(modifiers),
+            },
+        .location = getSourceLocation(call.location),
+    };
+    auto& qubits = std::get<GateApplication>(statement.data).qubits;
+    qubits.reserve(emittedOperandCount);
     size_t affineComparisons = 0;
     for (size_t index = 0; index < broadcastWidth; ++index) {
-      GateApplication application{
-          .callee = resolved,
-          .parameters = parameters,
-          .qubits = {},
-          .modifiers = modifiers,
-      };
-      application.qubits.reserve(emittedOperandCount);
+      qubits.clear();
       for (const auto& selection :
            ArrayRef(selections).take_front(emittedOperandCount)) {
-        application.qubits.push_back(
-            selection[selection.size() == 1 ? 0 : index]);
+        qubits.push_back(selection[selection.size() == 1 ? 0 : index]);
       }
-      if (!gateOperandsAreDistinct(application.qubits, affineComparisons)) {
+      if (!gateOperandsAreDistinct(qubits, affineComparisons)) {
         return fail(
             call.location,
             "cannot prove that gate operands reference distinct qubits");
       }
-      MQT_OQ3_TRY_ASSIGN(id,
-                         addStatement(call.location, std::move(application)));
+      // Only intermediate lanes need a copy. Move the final lane below.
+      if (index + 1 == broadcastWidth) {
+        break;
+      }
+      MQT_OQ3_TRY_ASSIGN(id, addStatement(statement));
       destination.push_back(id);
     }
+    MQT_OQ3_TRY_ASSIGN(last, addStatement(std::move(statement)));
+    destination.push_back(last);
     return success();
   }
 
