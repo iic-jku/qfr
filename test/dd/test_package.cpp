@@ -623,6 +623,29 @@ TEST(DDPackageTest, PartialTraceComplexity) {
   }
 }
 
+TEST(DDPackageTest, TransferOwnsCopiesOfSharedAndTerminalChildren) {
+  auto target = value(Package::create(2));
+  auto source = value(Package::create(2));
+  const std::complex<fp> phase{0.6, 0.8};
+  auto gate = value(source->makeGateDD(GateMatrix{1., 0., 0., phase}, 0));
+  const auto matrix = target->transfer(gate);
+  const CVec amplitudes{{0.3, 0.4}, 0., {0.4, -0.3}, 0.};
+  auto state = value(makeStateFromVector(amplitudes, *source));
+  const auto copy = target->transfer(state);
+  ASSERT_NE(matrix.p, gate.p);
+  ASSERT_NE(copy.p, state.p);
+  target->incRef(matrix);
+  target->incRef(copy);
+  source.reset();
+  target->garbageCollect(true);
+  EXPECT_EQ(value(getMatrix(matrix, 1)), (CMat{{1., 0.}, {0., phase}}));
+  const auto actual = value(getVector(copy));
+  ASSERT_EQ(actual.size(), amplitudes.size());
+  for (size_t i = 0; i < actual.size(); ++i) {
+    EXPECT_NEAR(std::abs(actual[i] - amplitudes[i]), 0., 1e-12);
+  }
+}
+
 TEST(DDPackageTest, VectorSerializationTest) {
   auto dd = value(Package::create(2));
 
