@@ -1047,7 +1047,6 @@ h q;
           .writeBitcode(bitcodePath.parent_path() / "missing" / "output.bc")));
 }
 
-// Test: QCO program APIs configure and execute their associated passes.
 TEST_F(CompilerPipelineTest, QuantumIPOPreservesCallsAndHoistsScratch) {
   auto program = QCOProgram::fromMLIRString(R"mlir(module {
     func.func private @helper(%a: !qco.qubit, %t: tensor<2x!qco.qubit>, %i: index)
@@ -1094,15 +1093,18 @@ TEST_F(CompilerPipelineTest, QuantumIPOPreservesCallsAndHoistsScratch) {
   EXPECT_EQ(counts["qco.tdg"], 0U);
   EXPECT_EQ(counts["qco.x"], 1U);
   EXPECT_EQ(counts["qco.z"], 0U);
+  // The scratch qubit supplies |1>. The promoted slot must return to |+>.
+  constexpr size_t shots = 128;
   auto samples =
-      qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
+      qco::sample(mlir::mqt::getEntryPoint(program->module()), shots, 42);
   ASSERT_TRUE(succeeded(samples));
-  EXPECT_EQ(samples->count("01"), 1U);
+  EXPECT_EQ((*samples)["01"], shots);
   EXPECT_TRUE(succeeded(
       mlir::mqt::verifyEntryBlockQuantumAllocations(program->module())));
   EXPECT_TRUE(succeeded(std::move(*program).intoQC()));
 }
 
+// Test: QCO program APIs configure and execute their associated passes.
 TEST_F(CompilerPipelineTest, QCOProgramOptimizationAPIs) {
   const std::string qasm = R"(OPENQASM 3.0;
 include "stdgates.inc";
