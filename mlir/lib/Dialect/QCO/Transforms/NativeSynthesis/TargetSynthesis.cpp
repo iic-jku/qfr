@@ -1105,7 +1105,8 @@ static LogicalResult synthesizeTargetOperation(
     IRRewriter& rewriter, UnitaryOpInterface op, const CompilerTarget& target,
     std::optional<CompilerTarget::SynthesisBasis> basis,
     std::optional<ArrayRef<SiteId>> sites, NativeCostAnalysis& analysis,
-    bool canEmitRuntimeBranches, decomposition::SynthesisPhases& phases) {
+    bool canEmitRuntimeBranches, decomposition::SynthesisPhases& phases,
+    bool& needsOrientation) {
   Operation* const operation = op.getOperation();
   if (const auto reverse = analysis.nativeOrientation(op, target, sites)) {
     if (*reverse) {
@@ -1152,6 +1153,7 @@ static LogicalResult synthesizeTargetOperation(
     return success();
   }
 
+  needsOrientation = true;
   if (!basis->entangler) {
     return unsupported("the target has no usable two-qubit entangler");
   }
@@ -1620,8 +1622,9 @@ protected:
     auto* emissionListener = cleanup_ ? nullptr : &listener;
     rewriter.setListener(emissionListener);
     // Rewrite users before producers so each unvisited operation retains its
-    // original operands and their collected sites. Orientation rebuilds
-    // placement after emission, including new block arguments.
+    // original operands and their collected sites. Native gates are already
+    // ordered here. Only two-qubit lowering can introduce gates to orient.
+    bool needsOrientation = false;
     const auto result = moduleOp->walk<WalkOrder::PreOrder, ReverseIterator>(
         [&, inputSites =
                 std::exchange(*sites, SiteMap{})](UnitaryOpInterface unitary) {
@@ -1635,7 +1638,7 @@ protected:
           const auto synthesized = synthesizeTargetOperation(
               rewriter, unitary, target, emissionBasis,
               knownSites(operationSites), analysis, canEmitRuntimeBranches,
-              phases);
+              phases, needsOrientation);
           return failed(synthesized) ? WalkResult::interrupt()
                                      : WalkResult::skip();
         });
@@ -1643,7 +1646,8 @@ protected:
       signalPassFailure();
       return;
     }
-    if (llvm::any_of(target.operations(), [](const auto& operation) {
+    if (needsOrientation &&
+        llvm::any_of(target.operations(), [](const auto& operation) {
           return llvm::any_of(operation.siteTuples(), [](const auto& tuple) {
             return tuple.sites().size() == 2;
           });
