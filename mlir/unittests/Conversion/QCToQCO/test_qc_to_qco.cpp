@@ -1790,8 +1790,10 @@ TEST_F(QCToQCORegressionTest, RejectsRegisterAliasingExposedByNormalization) {
   for (const auto* indices : {
            "%lhs = arith.addi %one, %one : index\n"
            "%rhs = arith.constant 2 : index",
-           "%lhs = arith.addi %i, %one : index\n"
-           "%rhs = arith.addi %i, %one : index",
+           "%a = arith.addi %i, %one : index\n"
+           "%b = arith.addi %i, %one : index\n"
+           "%lhs = arith.addi %a, %a : index\n"
+           "%rhs = arith.addi %b, %b : index",
        }) {
     SCOPED_TRACE(indices);
     const auto source = std::string(R"mlir(

@@ -51,6 +51,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 #include <cassert>
@@ -718,18 +719,35 @@ static bool isOwnedBufferElement(Value qubit) {
   if (lhs == rhs) {
     return true;
   }
-  auto* lhsOp = lhs.getDefiningOp();
-  auto* rhsOp = rhs.getDefiningOp();
-  return lhsOp != nullptr && rhsOp != nullptr &&
-         cast<OpResult>(lhs).getResultNumber() ==
-             cast<OpResult>(rhs).getResultNumber() &&
-         isMemoryEffectFree(lhsOp) && isMemoryEffectFree(rhsOp) &&
-         OperationEquivalence::isEquivalentTo(
-             lhsOp, rhsOp,
-             [](Value a, Value b) {
-               return success(sameIndexComputation(a, b));
-             },
-             nullptr, OperationEquivalence::IgnoreLocations);
+  if (isa<BlockArgument>(lhs) || isa<BlockArgument>(rhs)) {
+    return false;
+  }
+  // Compare each pair of SSA producers once, even when both operands of an
+  // expression reuse the same subexpression.
+  llvm::SmallSetVector<std::pair<Value, Value>, 8> pending;
+  pending.insert({lhs, rhs});
+  for (size_t i = 0; i < pending.size(); ++i) {
+    auto [a, b] = pending[i];
+    if (a == b) {
+      continue;
+    }
+    auto* aOp = a.getDefiningOp();
+    auto* bOp = b.getDefiningOp();
+    if (aOp == nullptr || bOp == nullptr ||
+        cast<OpResult>(a).getResultNumber() !=
+            cast<OpResult>(b).getResultNumber() ||
+        !isMemoryEffectFree(aOp) || !isMemoryEffectFree(bOp) ||
+        !OperationEquivalence::isEquivalentTo(
+            aOp, bOp,
+            [&](Value x, Value y) {
+              pending.insert({x, y});
+              return success();
+            },
+            nullptr, OperationEquivalence::IgnoreLocations)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /// Validates a static reference buffer and records its slots.
