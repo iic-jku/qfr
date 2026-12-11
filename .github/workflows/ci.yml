@@ -150,7 +150,7 @@ jobs:
     name: 🐍 Packaging
     needs: change-detection
     if: fromJSON(needs.change-detection.outputs.run-cd)
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-packaging-cibuildwheel.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-packaging-cibuildwheel.yml@410616e94b2ad65d04b6354973ed38e63bc9a060 # workflows PR 566
     with:
       runners: '["ubuntu-26.04", "ubuntu-26.04-arm", "windows-2025", "windows-11-arm"]'
       use-sccache-gha: true

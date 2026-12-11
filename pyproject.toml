@@ -303,10 +303,11 @@ mqt-core = { workspace = true }
 build = "cp3*"
 skip = [ "*-musllinux_*", "cp314t-*" ]
 archs = "auto64"
-build-frontend = "uv"
+build-frontend = { name = "uv", args = [ "--no-build-isolation-package", "mqt-core" ] }
 config-settings = { "cmake.define.ENABLE_IPO" = "ON" }
 environment = { DEPLOY = "ON" }
 before-all = 'cmake -E rm -rf "{package}/build/cibuildwheel-stamps"'
+before-build = 'uv pip install --project "{package}" --group build'
 test-command = "pytest test/python --maxprocesses=4"
 test-groups = [ "test" ]
 test-sources = [
@@ -324,7 +325,6 @@ repair-wheel-command = "delvewheel repair -w {dest_dir} {wheel} --namespace-pkg 
 
 [[tool.cibuildwheel.overrides]]
 select = "*-manylinux_*"
-build-frontend = { name = "uv", args = [ "--no-build-isolation-package", "mqt-core" ] }
 config-settings = { "cmake.define.MQT_CORE_USE_SDK_MOLD" = "ON" }
 environment = { CC = "clang", CXX = "clang++", PATH = "/opt/clang/bin:$PATH:/root/.local/bin" }
 before-all = [
@@ -332,7 +332,6 @@ before-all = [
   "uv tool install ninja",
   "uv tool install 'sccache>=0.10.0'",
 ]
-before-build = 'uv pip install --project "{package}" --group build'
 before-test = "uvx sccache --show-stats"
 # QIR-Runner's Linux wheels require a newer glibc than the manylinux_2_28
 # containers used to build and test MQT Core's broadly compatible wheels.
