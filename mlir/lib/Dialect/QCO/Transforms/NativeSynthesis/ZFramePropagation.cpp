@@ -337,7 +337,10 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
             }
             continue;
           }
-          if (operation.getNumRegions() != 0) {
+          // Frames are local to this block. A successor can use a wire
+          // directly without passing it as a branch operand.
+          if (operation.getNumRegions() != 0 ||
+              operation.getNumSuccessors() != 0) {
             SmallVector<std::pair<size_t, Value>> pending;
             for (const auto& [wire, frame] : frames) {
               pending.emplace_back(frame.order, wire);
