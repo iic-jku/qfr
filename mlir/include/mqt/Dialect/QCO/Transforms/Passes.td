@@ -402,8 +402,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     full interaction graph. When discarding the least frequent edges retains
     at least 80% of interactions, it can try that subgraph. Both searches
     share up to 100,000 attempted assignments. The remaining gates still route.
-    A complete embedding skips trials when scoring SWAPs. With native scoring,
-    each adjacent candidate needs one forward traversal. On a uniform CZ or CX
+    A complete embedding skips trials when scoring SWAPs or when only one
+    distinct layout remains. When comparing layouts by native cost, the mapper
+    scores a complete embedding in one forward traversal. On a uniform CZ or CX
     target, a forest of single-use controlled Pauli gates already attains one
     entangler per edge, so a complete embedding can skip trials there too.
     Otherwise the greedy layout places frequently interacting qubits near each
