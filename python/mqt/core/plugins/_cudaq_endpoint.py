@@ -10,8 +10,18 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"cudaq", "functools", "io", "mqt.core", "mqt.core.mlir._qdmi", "mqt.core.qdmi", "weakref"}
+__lazy_modules__ = {
+    "contextlib",
+    "cudaq",
+    "functools",
+    "io",
+    "mqt.core",
+    "mqt.core.mlir._qdmi",
+    "mqt.core.qdmi",
+    "weakref",
+}
 
+from contextlib import suppress
 from functools import lru_cache
 from io import BytesIO
 from typing import TYPE_CHECKING
@@ -72,7 +82,15 @@ class _Endpoint:
         if job is None:
             msg = "The QDMI device declined the compiled program."
             raise RuntimeError(msg)
-        if not job.wait():
+        finished = False
+        try:
+            finished = job.wait()
+        finally:
+            # Synchronous sampling gives the caller no handle for unfinished work.
+            if not finished:
+                with suppress(Exception):
+                    job.cancel()
+        if not finished:
             msg = "QDMI job did not finish."
             raise RuntimeError(msg)
         status = job.check()

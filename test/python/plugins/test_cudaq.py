@@ -92,6 +92,13 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
         monkeypatch.setattr(Context, "try_submit", Mock(return_value=failed))
         with pytest.raises(RuntimeError, match=r"QDMI job did not complete successfully .*FAILED"):
             cudaq.sample(implicit, angle, shots_count=16)
+        failed.cancel.assert_not_called()
+
+        failed.wait.side_effect = RuntimeError("poll failed")
+        failed.cancel.side_effect = RuntimeError("cancel failed")
+        with pytest.raises(RuntimeError, match="poll failed"):
+            cudaq.sample(implicit, angle, shots_count=1)
+        failed.cancel.assert_called_once_with()
     finally:
         cudaq.reset_target()
 
