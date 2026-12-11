@@ -93,6 +93,36 @@ Value advancePhaseCorrection(qc::QCProgramBuilder& builder, Value correction,
   return arith::AddFOp::create(builder, scaled, contribution);
 }
 
+void measurePhaseRounds(qc::QCProgramBuilder& builder, Value query,
+                        Value result, int64_t prefix, int64_t precision,
+                        double firstAngle, function_ref<void(Value)> prepare) {
+  auto half = builder.floatConstant(0.5);
+  auto angle = builder.floatConstant(firstAngle);
+  auto correction = builder.floatConstant(0.);
+  const auto rounds = [&](int64_t begin, int64_t end,
+                          function_ref<void(Value)> init) {
+    if (begin == end) {
+      return;
+    }
+    auto loop = scf::ForOp::create(
+        builder, builder.indexConstant(begin), builder.indexConstant(end),
+        builder.indexConstant(1), ValueRange{correction},
+        [&](OpBuilder& b, Location loc, Value round, ValueRange args) {
+          init(round);
+          builder.p(args.front(), query);
+          builder.h(query);
+          auto bit = builder.measure(query, result, round);
+          builder.reset(query);
+          auto next =
+              advancePhaseCorrection(builder, args.front(), bit, half, angle);
+          scf::YieldOp::create(b, loc, ValueRange{next});
+        });
+    correction = loop.getResult(0);
+  };
+  rounds(0, prefix, [&](Value) { builder.h(query); });
+  rounds(prefix, precision, prepare);
+}
+
 void qft(qc::QCProgramBuilder& builder, Value qubitRegister, int64_t qubits,
          bool inverse) {
   auto zero = builder.indexConstant(0);
