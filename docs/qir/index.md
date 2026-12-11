@@ -269,19 +269,25 @@ Adaptive compilation records computed Boolean results directly. For classical
 registers, it preserves both result order and the values at the time they were
 read. Registers containing only measurements can use QIR result arrays when
 stores can be combined safely; computed values and runtime-indexed stores use
-Boolean storage.
+Boolean storage by default. If the target supports QIR 2.1 arrays and writable
+Results, the compiler can also use a Result array for a register that contains
+computed bits.
 
-Enable capture with DDSIM's boolean `CustomJobParameter.CUSTOM2` parameter, then
-request the stream from `CustomProperty.CUSTOM1`:
+Enable capture with `capture_qir_output=True` and retrieve the stream with
+`ddsim.QIR_OUTPUT`.
 
 ```{code-cell} ipython3
-from mqt.core.qdmi import CustomJobParameter, CustomProperty
+from mqt.core import ddsim
 
 recorded_job = device.submit_job(
-    adaptive_bitcode, ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=2, seed=7, custom_parameters={CustomJobParameter.CUSTOM2: True}
+    adaptive_bitcode,
+    ProgramFormat.QIR_ADAPTIVE_MODULE,
+    num_shots=2,
+    seed=7,
+    custom_parameters=ddsim.job_parameters(capture_qir_output=True),
 )
 assert recorded_job.wait()
-output = recorded_job.get_custom_result(CustomProperty.CUSTOM1, str)
+output = recorded_job.get_custom_result(ddsim.QIR_OUTPUT, str)
 assert isinstance(output, str)
 assert output.count("START\n") == 2 and output.count("END\t0\n") == 2
 print(output, end="")
@@ -418,10 +424,10 @@ terminate; see [runtime failures](#runtime-failures). Textual output uses a
 borrowed `llvm::raw_ostream` that must outlive the session; passing null
 disables it.
 
-Every DDSIM QIR job owns its JIT session, runtime, simulator state,
-random-number generator, and output settings. QIR jobs can therefore execute
-concurrently without sharing measurements or output records. DDSIM records
-result bits directly and formats textual records only when capture is enabled.
+Each QIR program in a DDSIM job runs independently. Parallel workers can share
+compiled code. Each worker has its own runtime, simulator state, and
+random-number generator. With capture enabled, each worker records its own
+textual output.
 
 ### Sampling and state extraction
 
