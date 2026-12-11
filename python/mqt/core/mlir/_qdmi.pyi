@@ -54,8 +54,7 @@ class Context:
         """Create an execution context from an open device with optional default job parameters."""
 
     def with_parameters(
-        self,
-        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None,
+        self, custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None
     ) -> Context:
         """Reuse the device and target snapshot with new job parameters."""
 
@@ -91,12 +90,7 @@ class Context:
         """
 
     def supports(
-        self,
-        program_format: mqt.core.qdmi.ProgramFormat,
-        count: int,
-        num_shots: int,
-        *,
-        seed: int | None = None,
+        self, program_format: mqt.core.qdmi.ProgramFormat, count: int, num_shots: int, *, seed: int | None = None
     ) -> bool:
         """Check whether the device accepts a job of this size without submitting it.
 
