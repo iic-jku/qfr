@@ -2404,6 +2404,7 @@ TEST_F(QCToQCORegressionTest,
       qc.x %loaded : !qc.qubit
       memref.store %loaded, %reg[%zero] : memref<1x!qc.qubit>
       %value = qc.measure %loaded : !qc.qubit -> i1
+      qc.dealloc %loaded : !qc.qubit
       %bits = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
       cbit.store %value, %bits[%zero] : !cbit.reg<1>
       return %bits : !cbit.reg<1>
@@ -2478,7 +2479,7 @@ TEST_F(QCToQCORegressionTest,
       cbit.store %v1, %bits[%one] : !cbit.reg<3>
       cbit.store %v2, %bits[%two] : !cbit.reg<3>
       memref.dealloc %a : memref<2x!qc.qubit>
-      memref.dealloc %b : memref<1x!qc.qubit>
+      // The second register lives until the program returns.
       return %bits : !cbit.reg<3>
     }
   })mlir",
