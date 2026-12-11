@@ -2215,9 +2215,11 @@ def test_control_flow_and_controlled_unitary_preserve_instruction_order() -> Non
 @pytest.mark.parametrize("num_clbits", [3, 64])
 def test_root_register_expression_and_nested_condition_preserve_captures(num_clbits: int) -> None:
     """Keep root-register metadata in nested block conditions."""
-    circuit = QuantumCircuit(1, num_clbits)
-    condition = expr.logic_and(expr.equal(circuit.cregs[0], 5), circuit.clbits[0])
-    with circuit.if_test(condition), circuit.if_test((circuit.cregs[0], 2)):
+    circuit = QuantumCircuit(
+        QuantumRegister(1, "q"), ClassicalRegister(1, "flag"), ClassicalRegister(num_clbits, "bits")
+    )
+    condition = expr.logic_and(expr.equal(circuit.cregs[1], 5), circuit.clbits[0])
+    with circuit.if_test(condition), circuit.if_test((circuit.cregs[1], 2)):
         circuit.x(0)
 
     restored = QCProgram.from_qiskit(circuit).to_qiskit()
@@ -2225,12 +2227,12 @@ def test_root_register_expression_and_nested_condition_preserve_captures(num_clb
     outer = restored.data[0].operation
     assert isinstance(outer.condition, expr.Expr)
     outer_variables = {variable.var for variable in expr.iter_vars(outer.condition)}
-    assert outer_variables == {restored.cregs[0], restored.clbits[0]}
+    assert outer_variables == {restored.cregs[1], restored.clbits[0]}
     body = outer.blocks[0]
     assert body.cregs == restored.cregs
     inner = body.data[0].operation
     assert isinstance(inner.condition, expr.Expr)
-    assert {variable.var for variable in expr.iter_vars(inner.condition)} == {body.cregs[0]}
+    assert {variable.var for variable in expr.iter_vars(inner.condition)} == {body.cregs[1]}
 
 
 @pytest.mark.parametrize(("phase", "expected_phases"), [(0.0, 0), (0.25, 4), (Parameter("theta"), 4)])

@@ -1463,12 +1463,9 @@ private:
 
 using ClassicalBitResolver = llvm::function_ref<uint32_t(nb::handle)>;
 
-[[nodiscard]] static Register
+[[nodiscard]] static RegisterReference
 pythonRegister(const nb::handle reg, const ClassicalBitResolver& resolveBit) {
-  Register result{
-      .name = pythonStringAttribute(reg, "name",
-                                    "Qiskit classical register has no name"),
-  };
+  RegisterReference result;
   result.bits.reserve(nb::len(reg));
   for (const nb::handle bit : nb::iter(reg)) {
     result.bits.push_back(resolveBit(bit));
@@ -2128,16 +2125,9 @@ public:
       : circuit_(nb::borrow<nb::object>(circuit)), variables_(variables),
         clbits_(pythonAttribute(circuit, "clbits",
                                 "Qiskit circuit has no classical bits")),
-        expressionModule_(python.expr), typesModule_(python.classicalTypes) {
-    const auto registers = pythonAttribute(
-        circuit, "cregs", "Qiskit circuit has no classical registers");
-    for (const nb::handle reg : nb::iter(registers)) {
-      cregs_.try_emplace(
-          pythonStringAttribute(reg, "name",
-                                "Qiskit classical register has no name"),
-          nb::borrow<nb::object>(reg));
-    }
-  }
+        cregs_(pythonAttribute(circuit, "cregs",
+                               "Qiskit circuit has no classical registers")),
+        expressionModule_(python.expr), typesModule_(python.classicalTypes) {}
 
   [[nodiscard]] nb::object expression(const Expression& value) const {
     return expression(value, 0U);
@@ -2149,9 +2139,8 @@ public:
       return expressionModule_.attr("lift")(classicalBit(target.bit));
     case ClassicalTargetKind::ClassicalRegister:
       return expressionModule_.attr("lift")(
-          registeredClassicalRegister(target.reg),
-          classicalType(ClassicalType::Uint,
-                        static_cast<uint32_t>(target.reg.bits.size())));
+          cregs_[target.reg.index],
+          classicalType(ClassicalType::Uint, target.width));
     case ClassicalTargetKind::Expression:
       if (!target.expression) {
         throw std::runtime_error("Qiskit Store has no lvalue expression");
@@ -2174,27 +2163,10 @@ public:
   }
 
   [[nodiscard]] nb::object switchTarget(const ClassicalTarget& target) const {
-    switch (target.kind) {
-    case ClassicalTargetKind::ClassicalBit:
-      return classicalBit(target.bit);
-    case ClassicalTargetKind::ClassicalRegister:
-      if (target.reg.bits.empty() || target.reg.bits.size() > 64U) {
-        throw std::runtime_error(
-            "Qiskit switch registers must contain between 1 and 64 bits");
-      }
-      return registeredClassicalRegister(target.reg);
-    case ClassicalTargetKind::Expression:
-      if (!target.expression) {
-        throw std::runtime_error("Qiskit switch target has no expression");
-      }
-      if (target.expression->type == ClassicalType::Float) {
-        throw std::runtime_error(
-            "Qiskit switch target expression cannot be floating-point");
-      }
-      return expression(*target.expression);
+    if (!target.expression) {
+      throw std::runtime_error("Qiskit switch target has no expression");
     }
-    throw std::runtime_error(
-        "Qiskit control flow has an unknown switch target");
+    return expression(*target.expression);
   }
 
   [[nodiscard]] nb::object classicalType(const ClassicalType type,
@@ -2227,15 +2199,6 @@ private:
           "Qiskit classical expression references an invalid bit");
     }
     return nb::borrow<nb::object>(clbits_[bit]);
-  }
-
-  [[nodiscard]] nb::object
-  registeredClassicalRegister(const Register& reg) const {
-    if (const auto found = cregs_.find(reg.name); found != cregs_.end()) {
-      return found->second;
-    }
-    throw std::runtime_error(
-        "Qiskit classical expression references a missing register");
   }
 
   [[nodiscard]] static const char* binaryFunction(const BinaryOperation op) {
@@ -2349,13 +2312,12 @@ private:
       }
       return expressionModule_.attr("lift")(classicalBit(value.bit));
     case ExpressionKind::ClassicalRegister:
-      if (value.type != ClassicalType::Uint || value.width == 0U ||
-          value.width < value.reg.bits.size()) {
+      if (value.type != ClassicalType::Uint || value.width == 0U) {
         throw std::runtime_error(
             "Qiskit classical-register expression has an invalid type");
       }
       return expressionModule_.attr("lift")(
-          registeredClassicalRegister(value.reg),
+          cregs_[value.reg.index],
           classicalType(ClassicalType::Uint, value.width));
     case ExpressionKind::Unary:
       return expressionModule_.attr(unaryFunction(value.unaryOperation))(
@@ -2379,7 +2341,7 @@ private:
   nb::object circuit_;
   const PythonVariables& variables_;
   nb::object clbits_;
-  llvm::StringMap<nb::object> cregs_;
+  nb::object cregs_;
   nb::object expressionModule_;
   nb::object typesModule_;
 };

@@ -55,6 +55,13 @@ struct Register {
   std::vector<uint32_t> bits;
 };
 
+struct RegisterReference {
+  // Import resolves individual bits, including reordered block operands.
+  std::vector<uint32_t> bits;
+  // Export creates registers in circuit order, also in nested blocks.
+  size_t index = 0;
+};
+
 void validateRegisterName(llvm::StringRef name, llvm::StringSet<>& names,
                           std::string_view kind);
 
@@ -303,7 +310,7 @@ struct Expression {
   llvm::APInt uintValue;
   double floatValue = 0.0;
   uint32_t bit = 0;
-  Register reg;
+  RegisterReference reg;
   std::string variable;
   std::unique_ptr<Expression> left;
   std::unique_ptr<Expression> right;
@@ -331,7 +338,7 @@ enum class ClassicalTargetKind : uint8_t {
 struct ClassicalTarget {
   ClassicalTargetKind kind = ClassicalTargetKind::ClassicalBit;
   uint32_t bit = 0;
-  Register reg;
+  RegisterReference reg;
   uint32_t width = 1;
   std::unique_ptr<Expression> expression;
 };
