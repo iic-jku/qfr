@@ -97,7 +97,7 @@ resolveRegisterMeasurement(LoweringState& state, MeasureOp op,
     return failure();
   }
   const auto& results =
-      state.cregs[state.cregIndices.at(store.getReg().getDefiningOp())].results;
+      state.lookupRegister(store.getReg().getDefiningOp()).results;
   if (*indexValue < 0 || static_cast<size_t>(*indexValue) >= results.size()) {
     op->emitError("classical-register measurement index is out of bounds");
     return failure();
@@ -121,12 +121,12 @@ struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
   matchAndRewrite(cbit::AllocOp op, OpAdaptor /*adaptor*/,
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = getState();
-    const auto it = state.cregIndices.find(op.getOperation());
-    if (it == state.cregIndices.end()) {
+    auto* const it = state.cregs.find(op.getOperation());
+    if (it == state.cregs.end()) {
       return op.emitError(
           "QIR conversion requires CBit allocations in the entry function");
     }
-    auto& reg = state.cregs[it->second];
+    auto& reg = it->second;
     const auto* size = std::get_if<int64_t>(&reg.size);
     if (size == nullptr) {
       op.emitError(
@@ -446,8 +446,8 @@ constexpr uint32_t MIXED_CBIT_REGISTER =
 static LogicalResult prepareCBitRegisterAccesses(Operation* moduleOp,
                                                  LoweringState& state) {
   // Output recording and fused stores need no register-access analysis.
-  if (llvm::none_of(state.cregIndices, [&](const auto& entry) {
-        const auto& reg = state.cregs[entry.second];
+  if (llvm::none_of(state.cregs, [&](const auto& entry) {
+        const auto& reg = entry.second;
         return reg.record && !reg.booleanStorage &&
                llvm::any_of(entry.first->getUsers(), [&](Operation* user) {
                  return !user->hasAttr(QIR_FUSED_STORE_ATTR);
@@ -473,9 +473,8 @@ static LogicalResult prepareCBitRegisterAccesses(Operation* moduleOp,
 
   DenseMap<Value, uint32_t> representations;
   SmallVector<Value> worklist;
-  for (const auto& [allocation, index] : state.cregIndices) {
+  for (const auto& [allocation, reg] : state.cregs) {
     auto value = allocation->getResult(0);
-    const auto& reg = state.cregs[index];
     representations[value] = reg.record && !reg.booleanStorage
                                  ? RETURNED_CBIT_REGISTER
                                  : LOCAL_CBIT_REGISTER;
@@ -535,7 +534,7 @@ static Value resolveRegisterMeasurement(LoweringState& state, MeasureOp op,
     return nullptr;
   }
   auto store = stores.front();
-  auto& reg = state.cregs[state.cregIndices.at(store.getReg().getDefiningOp())];
+  auto& reg = state.lookupRegister(store.getReg().getDefiningOp());
   assert(reg.array && "result array must be allocated");
   auto index = rewriter.getRemappedValue(store.getIndex());
   for (auto fused : stores) {
@@ -587,12 +586,12 @@ struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
   matchAndRewrite(cbit::AllocOp op, OpAdaptor /*adaptor*/,
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = getState();
-    const auto it = state.cregIndices.find(op.getOperation());
-    if (it == state.cregIndices.end()) {
+    auto* const it = state.cregs.find(op.getOperation());
+    if (it == state.cregs.end()) {
       return op.emitError(
           "QIR conversion requires CBit allocations in the entry function");
     }
-    auto& reg = state.cregs[it->second];
+    auto& reg = it->second;
 
     auto loc = op.getLoc();
     auto* ctx = op.getContext();
@@ -1102,7 +1101,7 @@ static void ensureBlocks(LLVM::LLVMFuncOp main, LoweringState& state) {
 /// Reserve static result IDs for returned result registers.
 static LogicalResult reserveRegisterResults(ModuleOp moduleOp,
                                             LoweringState& state) {
-  for (auto& reg : state.cregs) {
+  for (auto& reg : state.cregs.values()) {
     if (!reg.record || reg.booleanStorage) {
       continue;
     }

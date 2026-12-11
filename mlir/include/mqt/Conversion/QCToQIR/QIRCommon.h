@@ -26,11 +26,13 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -83,11 +85,15 @@ struct LoweringState {
   /// Cache qubit register sizes for reuse
   DenseMap<Value, Value> qregSizes;
 
-  /// Classical registers owned by the lowering state.
-  SmallVector<qir::ClassicalRegister> cregs;
+  /// Classical registers in allocation order for deterministic result IDs.
+  llvm::SmallMapVector<Operation*, qir::ClassicalRegister, 2> cregs;
 
-  /// Map from `cbit::AllocOp` to its index in `cregs`.
-  DenseMap<Operation*, size_t> cregIndices;
+  /// Look up a direct allocation collected before conversion.
+  qir::ClassicalRegister& lookupRegister(Operation* allocation) {
+    auto* const it = cregs.find(allocation);
+    assert(it != cregs.end() && "expected a registered CBit allocation");
+    return it->second;
+  }
 
   /// Resource definitions or scalar return indices in output order.
   SmallVector<std::variant<Operation*, int64_t>> returnedOutputs;
