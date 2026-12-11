@@ -17,6 +17,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
@@ -98,6 +99,13 @@ SmallVector<Value>
 magicStateDistillation(qc::QCProgramBuilder& builder,
                        const MagicStateDistillation& benchmark) {
   const auto levels = benchmark.options().levels;
+  // The workspace is materialized as one SSA value per qubit.
+  if (levels > SmallVector<Value>().max_size() / 5) {
+    emitError(
+        builder.getLoc(),
+        "distillation workspace exceeds the maximum number of qubit values");
+    return {};
+  }
   auto data =
       builder.allocQubitRegister(static_cast<int64_t>(5 * levels), "magic");
   auto result = builder.allocClassicalBitRegister(2, benchmark.output().name);
