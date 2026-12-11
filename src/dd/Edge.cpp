@@ -74,13 +74,17 @@ void traverseMatrixImpl(const mEdge& edge, const std::complex<fp>& amp,
                         const fp threshold) {
   const auto c = amp * static_cast<std::complex<fp>>(edge.w);
 
-  if (threshold > 0. && std::abs(c) < threshold) {
+  if (c == 0. || (threshold > 0. && std::abs(c) < threshold)) {
     return;
   }
 
-  if (level == 0) {
-    assert(edge.isTerminal());
-    f(i, j, c);
+  // A terminal represents a scaled identity on all remaining levels.
+  // At the index-width limit, split once before computing the dimension.
+  if (edge.isTerminal() && level < std::numeric_limits<size_t>::digits) {
+    const auto dim = size_t{1} << level;
+    for (size_t k = 0; k < dim; ++k) {
+      f(i | k, j | k, c);
+    }
     return;
   }
 
