@@ -70,13 +70,13 @@ def UnitaryOpInterface : OpInterface<"UnitaryOpInterface", [WireOpInterface]> {
 
   defvar unitaryMatrixMethodBody = [{
       using OutputT = std::remove_cvref_t<decltype(out)>;
-      auto assign = [&out](const auto& matrix) {
+      auto assign = [&out](auto&& matrix) {
         using InputT = std::remove_cvref_t<decltype(matrix)>;
-        if constexpr (std::is_same_v<OutputT, DynamicMatrix>) {
-          out.assignFrom(matrix);
+        if constexpr (std::is_same_v<OutputT, InputT>) {
+          out = std::forward<decltype(matrix)>(matrix);
           return true;
-        } else if constexpr (std::is_same_v<OutputT, InputT>) {
-          out = matrix;
+        } else if constexpr (std::is_same_v<OutputT, DynamicMatrix>) {
+          out.assignFrom(matrix);
           return true;
         } else if constexpr (std::is_same_v<InputT, DynamicMatrix>) {
           return out.assignFrom(matrix);
@@ -86,7 +86,7 @@ def UnitaryOpInterface : OpInterface<"UnitaryOpInterface", [WireOpInterface]> {
       };
       if constexpr (requires { $_op.getUnitaryMatrix().has_value(); }) {
         if (auto matrix = $_op.getUnitaryMatrix()) {
-          return assign(*matrix);
+          return assign(std::move(*matrix));
         }
         return false;
       } else if constexpr (requires { $_op.getUnitaryMatrix(); }) {
