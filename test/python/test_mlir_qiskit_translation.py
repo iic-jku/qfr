@@ -1897,15 +1897,18 @@ def test_distinct_custom_gate_specializations_round_trip() -> None:
     definition = QuantumCircuit(1, name="custom")
     definition.rx(theta, 0)
     circuit = QuantumCircuit(1)
-    for actual in (0.1, 0.2, x + 0.25, y * 2):
+    for actual in (0.1, 0.2, x + 0.25):
         circuit.append(definition.to_gate(parameter_map={theta: actual}), [0])
+    shared = definition.to_gate(parameter_map={theta: y * 2})
+    for _ in range(2):
+        circuit.append(shared, [0], copy=False)
 
     program = QCProgram.from_qiskit(circuit)
     assert program.ir.count("mqt.unitary") == 4
     assert 'mqt.source_name = "custom"' in program.ir
     restored = program.to_qiskit()
 
-    assert [item.operation.name for item in restored.data] == ["custom"] * 4
+    assert [item.operation.name for item in restored.data] == ["custom"] * 5
     values = {x: 0.3, y: -0.2}
     assert np.allclose(
         Operator(restored.assign_parameters(values)).data,
