@@ -116,13 +116,8 @@ struct Access {
   qtensor::InsertOp insert;
 };
 
-struct Slot {
-  SmallVector<Access, 1> accesses;
-  Value callerIndex;
-};
-
 struct Promotion {
-  llvm::SmallMapVector<int64_t, Slot, 2> slots;
+  llvm::SmallMapVector<int64_t, SmallVector<Access, 1>, 2> slots;
   uint32_t argumentIndex;
   uint32_t resultIndex;
 };
@@ -144,7 +139,7 @@ analyzeArgument(BlockArgument argument, const DenseMap<Value, Value>& origins,
       if (!index) {
         return {};
       }
-      slots[*index].accesses.push_back({extract, {}});
+      slots[*index].push_back({extract, {}});
       ++open;
       tensor = extract.getOutTensor();
     } else if (auto insert = dyn_cast<qtensor::InsertOp>(use.getOwner())) {
@@ -153,7 +148,7 @@ analyzeArgument(BlockArgument argument, const DenseMap<Value, Value>& origins,
       if (slot == slots.end()) {
         return {};
       }
-      auto& access = slot->second.accesses.back();
+      auto& access = slot->second.back();
       auto scalar = insert.getScalar();
       auto source = origins.lookup(scalar);
       if (access.insert ||
@@ -180,7 +175,7 @@ analyzeArgument(BlockArgument argument, const DenseMap<Value, Value>& origins,
 // insertion into an MLIR block shifts and renumbers the remaining arguments.
 static void promoteArguments(func::FuncOp function,
                              ArrayRef<func::CallOp> calls,
-                             MutableArrayRef<Promotion> promotions) {
+                             ArrayRef<Promotion> promotions) {
   Block& entry = function.getBody().front();
   auto returnOp = cast<func::ReturnOp>(entry.getTerminator());
   IRRewriter rewriter(function.getContext());
@@ -189,9 +184,9 @@ static void promoteArguments(func::FuncOp function,
   SmallVector<DictionaryAttr> resultAttrs;
   SmallVector<Value> returned;
   SmallVector<Value> replacements(entry.getNumArguments());
-  SmallVector<Promotion*> byArgument(function.getNumArguments());
-  SmallVector<Promotion*> byResult(function.getNumResults());
-  for (auto& promotion : promotions) {
+  SmallVector<const Promotion*> byArgument(function.getNumArguments());
+  SmallVector<const Promotion*> byResult(function.getNumResults());
+  for (const auto& promotion : promotions) {
     byArgument[promotion.argumentIndex] = &promotion;
     byResult[promotion.resultIndex] = &promotion;
   }
@@ -207,9 +202,9 @@ static void promoteArguments(func::FuncOp function,
     }
 
     auto qubitType = QubitType::get(function.getContext());
-    for (auto& [index, slot] : promotion->slots) {
+    for (const auto& [index, accesses] : promotion->slots) {
       Value scalar = newEntry->addArgument(qubitType, argument.getLoc());
-      for (auto [extract, insert] : slot.accesses) {
+      for (auto [extract, insert] : accesses) {
         extract.getResult().replaceAllUsesWith(scalar);
         scalar = insert.getScalar();
       }
@@ -218,11 +213,12 @@ static void promoteArguments(func::FuncOp function,
   }
 
   for (auto [index, result] : llvm::enumerate(returnOp.getOperands())) {
-    if (auto* promotion = byResult[index]; promotion != nullptr) {
-      for (auto& [index, slot] : promotion->slots) {
-        returned.push_back(slot.accesses.back().insert.getScalar());
+    if (const auto* promotion = byResult[index]) {
+      for (const auto& [index, accesses] : promotion->slots) {
+        auto last = accesses.back().insert;
+        returned.push_back(last.getScalar());
         resultAttrs.emplace_back();
-        for (auto [extract, insert] : slot.accesses) {
+        for (auto [extract, insert] : accesses) {
           extract.getOutTensor().replaceAllUsesWith(extract.getTensor());
           insert.getResult().replaceAllUsesWith(insert.getDest());
           insert.erase();
@@ -249,6 +245,7 @@ static void promoteArguments(func::FuncOp function,
     SmallVector<Value> operands;
     operands.reserve(function.getNumArguments());
     SmallVector<Value> residuals(byResult.size());
+    llvm::SmallDenseMap<int64_t, Value, 4> indices;
     for (auto [input, promotion] :
          llvm::zip_equal(call.getOperands(), byArgument)) {
       if (promotion == nullptr) {
@@ -256,11 +253,14 @@ static void promoteArguments(func::FuncOp function,
         continue;
       }
       auto tensor = input;
-      for (auto& [index, slot] : promotion->slots) {
-        slot.callerIndex =
-            arith::ConstantIndexOp::create(rewriter, call.getLoc(), index);
-        auto extract = qtensor::ExtractOp::create(rewriter, call.getLoc(),
-                                                  tensor, slot.callerIndex);
+      for (const auto& [index, accesses] : promotion->slots) {
+        auto& offset = indices[index];
+        if (!offset) {
+          offset =
+              arith::ConstantIndexOp::create(rewriter, call.getLoc(), index);
+        }
+        auto extract =
+            qtensor::ExtractOp::create(rewriter, call.getLoc(), tensor, offset);
         tensor = extract.getOutTensor();
         operands.push_back(extract.getResult());
       }
@@ -278,10 +278,10 @@ static void promoteArguments(func::FuncOp function,
         continue;
       }
       auto tensor = residuals[index];
-      for (auto& [slotIndex, slot] : promotion->slots) {
+      for (const auto& [slotIndex, accesses] : promotion->slots) {
         tensor = qtensor::InsertOp::create(rewriter, call.getLoc(),
                                            replacement.getResult(resultIndex++),
-                                           tensor, slot.callerIndex);
+                                           tensor, indices.lookup(slotIndex));
       }
       results.push_back(tensor);
     }

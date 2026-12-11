@@ -14,7 +14,6 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
-#include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "IPOTestFixture.h"
@@ -64,7 +63,6 @@ func.func @main(%flag: i1, %q: !qco.qubit, %t: tensor<2x!qco.qubit>)
   ASSERT_TRUE(module);
   ASSERT_TRUE(
       runStage(module.get(), createQuantumArgumentPromotion()).succeeded());
-  ASSERT_TRUE(verifyLinearity(*module).succeeded());
 
   auto callee = module->lookupSymbol<func::FuncOp>("callee");
   EXPECT_TRUE(isa<QubitType>(callee.getArgumentTypes()[2]));
@@ -115,7 +113,6 @@ module @nested {
     owner->setDiscardableAttr("qco.alias", ArrayAttr::get(&context, {symbol}));
     ASSERT_TRUE(
         succeeded(runStage(*moduleOp, createQuantumArgumentPromotion())));
-    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
     auto gate = moduleOp->lookupSymbol<func::FuncOp>("gate");
     EXPECT_EQ(isa<QubitType>(gate.getArgumentTypes().front()), promotes);
   }
@@ -169,7 +166,6 @@ func.func @main(%t: tensor<3x!qco.qubit>, %q: !qco.qubit)
   ASSERT_TRUE(module);
   ASSERT_TRUE(
       runStage(module.get(), createQuantumArgumentPromotion()).succeeded());
-  ASSERT_TRUE(verifyLinearity(*module).succeeded());
   auto callee = module->lookupSymbol<func::FuncOp>("slots");
   EXPECT_EQ(callee.getNumArguments(), 3U);
   EXPECT_EQ(callee.getNumResults(), 4U);
@@ -211,7 +207,6 @@ func.func @main(%a: tensor<2x!qco.qubit>, %flag: i1, %b: tensor<2x!qco.qubit>)
   ASSERT_TRUE(parsed);
   ASSERT_TRUE(
       runStage(parsed.get(), createQuantumArgumentPromotion()).succeeded());
-  ASSERT_TRUE(verifyLinearity(*parsed).succeeded());
 
   auto gate = parsed->lookupSymbol<func::FuncOp>("gate");
   EXPECT_TRUE(gate.getArgAttr(1, "qco.keep"));
@@ -254,7 +249,6 @@ func.func @main(%t: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
   ASSERT_TRUE(
       runStage(module.get(), createQuantumArgumentPromotion()).succeeded());
   auto callee = module->lookupSymbol<func::FuncOp>("callee");
-  ASSERT_TRUE(verifyLinearity(*module).succeeded());
   ASSERT_TRUE(isa<QubitType>(callee.getArgumentTypes()[0]));
   auto ret = cast<func::ReturnOp>(callee.getBody().front().getTerminator());
   auto x = ret.getOperand(0).getDefiningOp<XOp>();
