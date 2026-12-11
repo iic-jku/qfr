@@ -1606,13 +1606,6 @@ public:
   template <class Node, class Edge = Edge<Node>>
   [[nodiscard]] llvm::Expected<Edge>
   deserializeFile(llvm::StringRef inputFilename, bool readBinary);
-
-private:
-  template <class Node, size_t N = std::tuple_size_v<decltype(Node::e)>>
-  llvm::Expected<CachedEdge<Node>>
-  deserializeNode(int64_t index, Qubit v, const std::array<int64_t, N>& edgeIdx,
-                  const std::array<ComplexValue, N>& edgeWeight,
-                  std::unordered_map<int64_t, Node*>& nodes);
 };
 
 } // namespace dd
