@@ -704,40 +704,39 @@ void Package::clearComputeTables() {
   matrixKronecker.clear();
   matrixTrace.clear();
 }
-Expected<std::string> Package::measureAll(vEdge& rootEdge, const bool collapse,
-                                          std::mt19937_64& mt,
-                                          const fp epsilon) {
-  if (auto error = checkMeasurementNormalization(rootEdge, epsilon)) {
+Error Package::sampleBasis(const vEdge& state, std::string& result,
+                           std::mt19937_64& mt, fp epsilon) {
+  if (auto error = checkMeasurementNormalization(state, epsilon)) {
     return error;
   }
-
-  if (rootEdge.isTerminal()) {
-    return std::string{};
-  }
-
-  vEdge cur = rootEdge;
-  const auto numberOfQubits = static_cast<std::size_t>(rootEdge.p->v) + 1U;
-
-  std::string result(numberOfQubits, '0');
-
+  const auto width = state.minWidth();
+  result.assign(width, '0');
+  auto* node = state.p;
   std::uniform_real_distribution<fp> dist(0.0, 1.0);
-
-  for (auto i = numberOfQubits; i > 0; --i) {
-    auto p0 = measurementProbabilityZero(*cur.p, epsilon);
+  for (size_t i = 0; i < width; ++i) {
+    auto p0 = measurementProbabilityZero(*node, epsilon);
     if (!p0) {
       return p0.takeError();
     }
-
-    const fp threshold = dist(mt);
-    if (threshold < *p0) {
-      cur = cur.p->e.at(0);
+    if (dist(mt) < *p0) {
+      node = node->e[0].p;
     } else {
-      result[numberOfQubits - 1U - cur.p->v] = '1';
-      cur = cur.p->e.at(1);
+      result[i] = '1';
+      node = node->e[1].p;
     }
   }
+  return Error::success();
+}
 
-  if (collapse) {
+Expected<std::string> Package::measureAll(vEdge& rootEdge, const bool collapse,
+                                          std::mt19937_64& mt,
+                                          const fp epsilon) {
+  std::string result;
+  if (auto error = sampleBasis(rootEdge, result, mt, epsilon)) {
+    return error;
+  }
+  if (collapse && !result.empty()) {
+    const auto numberOfQubits = result.size();
     vEdge e = vEdge::one();
     std::array<vEdge, 2> edges{};
     for (std::size_t p = 0U; p < numberOfQubits; ++p) {

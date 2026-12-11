@@ -159,8 +159,7 @@ private:
                                        std::optional<size_t> results);
   llvm::Error
   sampleMeasurements(std::span<const uintptr_t> qubits, size_t shots,
-                     llvm::function_ref<void(std::string&&)> emitOwned,
-                     llvm::function_ref<void(std::string_view)> emitBorrowed);
+                     llvm::function_ref<void(std::string_view)> emit);
   static llvm::Expected<dd::Qubit> staticQubitId(const Qubit* qubit) {
     const auto id = reinterpret_cast<uintptr_t>(qubit);
     if (id >= dd::Package::MAX_POSSIBLE_QUBITS) {
