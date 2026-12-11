@@ -162,8 +162,9 @@ public:
 
   /// Whether sampling may share the compiled entry point.
   ///
-  /// Eligible modules have only constant globals and calls to the QIR runtime
-  /// or LLVM intrinsics.
+  /// Eligible modules have no global constructors or destructors, use only
+  /// constant globals, and call only the QIR runtime or LLVM intrinsics
+  /// outside the module.
   [[nodiscard]] bool canShareCompiledCode() const;
 
   /// Number of direct quantum instruction calls in the loaded module.
