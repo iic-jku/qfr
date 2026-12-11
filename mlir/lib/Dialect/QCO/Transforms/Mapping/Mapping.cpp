@@ -790,19 +790,21 @@ private:
   /// A deduplicated priority queue for A* search nodes.
   class SearchFrontier {
   public:
-    /// Check without retaining the candidate or its address.
-    [[nodiscard]] bool improves(Node* node) const {
-      const auto* incumbent = best.lookup(node);
-      return incumbent == nullptr || node->cost < incumbent->cost;
-    }
+    explicit SearchFrontier(Node* root) { best.try_emplace(root, root); }
 
-    /// Push a node onto the frontier.
-    void push(Node* node) {
+    /// Retain a candidate only if it improves the cost of its layout.
+    [[nodiscard]] bool push(Node* node, size_t standalone,
+                            ArrayRef<QubitIndexPair> window,
+                            const DistanceMatrix& distances,
+                            const Parameters& params) {
       auto*& incumbent = best[node];
-      if (incumbent == nullptr || node->cost < incumbent->cost) {
-        incumbent = node;
-        queue.push(node);
+      if (incumbent != nullptr && node->cost >= incumbent->cost) {
+        return false;
       }
+      incumbent = node;
+      node->updatePriority(standalone, window, distances, params);
+      queue.push(node);
+      return true;
     }
 
     /// Pop a node from the frontier.
@@ -1771,16 +1773,10 @@ private:
     }
 
     const DistanceMatrix distances(env.target);
-    SearchFrontier frontier;
-    frontier.push(root);
-
-    Node* curr = frontier.pop();
-    for (; curr != nullptr; curr = frontier.pop()) {
-
-      // If the currently visited node is a goal node, reconstruct the
-      // sequence of SWAPs from this node to the root.
-
-      if (curr->isGoal(window.front(), env.target)) {
+    SearchFrontier frontier(root);
+    const auto standalone = env.nativeSwapCost.value_or(1L);
+    for (Node* curr = root; curr != nullptr; curr = frontier.pop()) {
+      if (!curr->isRoot() && curr->isGoal(window.front(), env.target)) {
         return curr->swaps();
       }
       if (arena.full()) {
@@ -1797,7 +1793,6 @@ private:
           }
 
           const QubitIndexPair indices(std::minmax(hw0, hw1));
-          const auto standalone = env.nativeSwapCost.value_or(1L);
           const auto prefix =
               curr->isRoot() && state.costs && env.nativeSwapCost.has_value()
                   ? state.costs->swapCostAdjustment(indices.first,
@@ -1809,12 +1804,9 @@ private:
               .prefix = prefix,
           };
           child->initializeChild(curr, candidate);
-          if (!frontier.improves(child)) {
+          if (!frontier.push(child, standalone, window, distances, params)) {
             arena.discardLast();
-            return;
           }
-          child->updatePriority(standalone, window, distances, params);
-          frontier.push(child);
         });
       }
     }
