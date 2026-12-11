@@ -21,9 +21,11 @@ endif()
 option(MQT_CORE_MLIR_ASSERTIONS "Use assertions in the downloaded LLVM/MLIR SDK"
        ${_mqt_mlir_assertions_default})
 
-# Prefer explicit SDK paths to the local .env and CMake's package search.
+# Imported targets take precedence over SDK paths supplied by the caller.
 foreach(package IN ITEMS MLIR LLVM)
-  if(NOT ${package}_DIR AND NOT "$ENV{${package}_DIR}" STREQUAL "")
+  if(TARGET ${package}Support AND ${package}_CONFIG)
+    cmake_path(GET ${package}_CONFIG PARENT_PATH ${package}_DIR)
+  elseif(NOT ${package}_DIR AND NOT "$ENV{${package}_DIR}" STREQUAL "")
     set(${package}_DIR "$ENV{${package}_DIR}")
   endif()
 endforeach()
@@ -42,6 +44,10 @@ endif()
 # LLVM and MLIR in a portable SDK must come from the same prefix.
 if(MLIR_DIR AND NOT LLVM_DIR AND EXISTS "${MLIR_DIR}/../llvm/LLVMConfig.cmake")
   set(LLVM_DIR "${MLIR_DIR}/../llvm")
+elseif(LLVM_DIR
+       AND NOT TARGET MLIRSupport
+       AND (NOT MLIR_DIR OR TARGET LLVMSupport) AND EXISTS "${LLVM_DIR}/../mlir/MLIRConfig.cmake")
+  set(MLIR_DIR "${LLVM_DIR}/../mlir")
 endif()
 
 # Imported targets cannot be replaced by another SDK during configuration.
@@ -55,11 +61,7 @@ elseif(DEPLOY)
   # Deployment builds use the pinned SDK unless the caller supplies one explicitly.
   set(MQT_CORE_MLIR_ASSERTIONS OFF)
   if(MLIR_DIR OR LLVM_DIR)
-    find_package(
-      MLIR ${MQT_MLIR_MIN_VERSION}
-      CONFIG
-      REQUIRED
-      HINTS "${LLVM_DIR}/../mlir" NO_DEFAULT_PATH)
+    find_package(MLIR ${MQT_MLIR_MIN_VERSION} CONFIG REQUIRED NO_DEFAULT_PATH)
   endif()
 else()
   find_package(MLIR ${MQT_MLIR_MIN_VERSION} CONFIG QUIET)

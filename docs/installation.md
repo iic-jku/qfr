@@ -618,19 +618,17 @@ installation or a custom LLVM/MLIR build, follow the [`setup-mlir`] or
 
 ### Making MLIR Available to the Build
 
-To select an installed SDK, point the build system to it by setting the CMake
-variable {code}`MLIR_DIR` to the **CMake configuration directory** of the
-installation:
+Set `MLIR_DIR` to the directory that contains `MLIRConfig.cmake`. For a portable
+SDK, you can also set `LLVM_DIR` to the adjacent `llvm` directory. MQT Core uses
+the SDK already loaded by an embedding CMake project.
 
 ```console
 cmake -S . -B build -DMLIR_DIR=/path/to/installation/lib/cmake/mlir
 ```
 
-Replace `/path/to/installation` with the actual path to the MLIR installation.
-
-Alternatively, you can set the {code}`MLIR_DIR` environment variable to the same
-path before running CMake. A repository-local `.env` file can supply `MLIR_DIR`
-when neither CMake nor the environment selects an SDK.
+You can also set `MLIR_DIR` in the environment before running CMake. A
+repository-local `.env` file can supply `MLIR_DIR` when neither CMake nor the
+environment selects an SDK.
 
 ::::{tab-set}
 
