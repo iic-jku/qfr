@@ -27,6 +27,8 @@
 #include "dd/UniqueTable.hpp"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -55,7 +57,6 @@
 #include <system_error>
 #include <tuple>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -1344,9 +1345,43 @@ Expected<ComplexValue> Package::trace(const mEdge& a,
 bool Package::isCloseToIdentity(const mEdge& m, const fp tol,
                                 const std::vector<bool>& garbage,
                                 const bool checkCloseToOne) {
-  std::unordered_set<decltype(m.p)> visited{};
-  return isCloseToIdentityRecursive(m, visited, tol, garbage, checkCloseToOne);
+  llvm::SmallPtrSet<const mNode*, 32> visited;
+  llvm::SmallVector<const mNode*> pending{m.p};
+  while (!pending.empty()) {
+    const auto* node = pending.pop_back_val();
+    if (node == nullptr || !visited.insert(node).second) {
+      continue;
+    }
+    if (node->v < garbage.size() && garbage[node->v]) {
+      for (const auto& edge : node->e) {
+        pending.push_back(edge.p);
+      }
+      continue;
+    }
+    const auto mag1 = dd::ComplexNumbers::mag(node->e[1U].w);
+    const auto mag2 = dd::ComplexNumbers::mag(node->e[2U].w);
+    if (mag1 > tol || mag2 > tol) {
+      return false;
+    }
+
+    if (checkCloseToOne) {
+      const auto weight0 = static_cast<ComplexValue>(node->e[0U].w);
+      if (std::hypot(weight0.r - 1.0, weight0.i) > tol) {
+        return false;
+      }
+
+      // Ancillary qubits also permit a zero lower diagonal weight.
+      const auto weight3 = static_cast<ComplexValue>(node->e[3U].w);
+      if (weight3.mag() > tol && std::hypot(weight3.r - 1.0, weight3.i) > tol) {
+        return false;
+      }
+    }
+    pending.push_back(node->e[3].p);
+    pending.push_back(node->e[0].p);
+  }
+  return true;
 }
+
 mCachedEdge Package::trace(const mEdge& a,
                            const std::span<const size_t> eliminatedBelow) {
   const auto aWeight = static_cast<ComplexValue>(a.w);
@@ -1392,66 +1427,6 @@ mCachedEdge Package::trace(const mEdge& a,
   auto r = makeDDNode(static_cast<Qubit>(v - below), edge);
   r.w = r.w * aWeight;
   return r;
-}
-bool Package::isCloseToIdentityRecursive(
-    const mEdge& m, std::unordered_set<decltype(m.p)>& visited, const fp tol,
-    const std::vector<bool>& garbage, const bool checkCloseToOne) {
-  // immediately return if this node is identical to the identity or zero
-  if (m.isTerminal()) {
-    return true;
-  }
-
-  if (visited.contains(m.p)) {
-    return true;
-  }
-
-  const auto n = m.p->v;
-
-  if (garbage.size() > n && garbage[n]) {
-    return isCloseToIdentityRecursive(m.p->e[0U], visited, tol, garbage,
-                                      checkCloseToOne) &&
-           isCloseToIdentityRecursive(m.p->e[1U], visited, tol, garbage,
-                                      checkCloseToOne) &&
-           isCloseToIdentityRecursive(m.p->e[2U], visited, tol, garbage,
-                                      checkCloseToOne) &&
-           isCloseToIdentityRecursive(m.p->e[3U], visited, tol, garbage,
-                                      checkCloseToOne);
-  }
-
-  // check whether any of the middle successors is non-zero, i.e., m = [ x 0 0
-  // y ]
-  const auto mag1 = dd::ComplexNumbers::mag(m.p->e[1U].w);
-  const auto mag2 = dd::ComplexNumbers::mag(m.p->e[2U].w);
-  if (mag1 > tol || mag2 > tol) {
-    return false;
-  }
-
-  if (checkCloseToOne) {
-    // check whether  m = [ ~1 0 0 y ]
-    const auto weight0 = static_cast<ComplexValue>(m.p->e[0U].w);
-    if (std::hypot(weight0.r - 1.0, weight0.i) > tol) {
-      return false;
-    }
-
-    // Ancillary qubits also permit a zero lower diagonal weight.
-    const auto weight3 = static_cast<ComplexValue>(m.p->e[3U].w);
-    if (weight3.mag() > tol && std::hypot(weight3.r - 1.0, weight3.i) > tol) {
-      return false;
-    }
-  }
-  // m either has the form [ ~1 0 0 ~1 ] or [ ~1 0 0 ~0 ]
-  const auto ident0 = isCloseToIdentityRecursive(m.p->e[0U], visited, tol,
-                                                 garbage, checkCloseToOne);
-
-  if (!ident0) {
-    return false;
-  }
-  // m either has the form [ I 0 0 ~1 ] or [ I 0 0 ~0 ]
-  const auto ident3 = isCloseToIdentityRecursive(m.p->e[3U], visited, tol,
-                                                 garbage, checkCloseToOne);
-
-  visited.insert(m.p);
-  return ident3;
 }
 mEdge Package::makeIdent() { return mEdge::one(); }
 mEdge Package::createInitialMatrix(const std::vector<bool>& ancillary) {

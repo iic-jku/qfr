@@ -53,7 +53,6 @@
 #include <system_error>
 #include <type_traits>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -1423,22 +1422,6 @@ private:
   /// each level marked for elimination, thereby ensuring that the result is
   /// mapped to the interval [0,1] (as opposed to the interval [0,2^N]).
   mCachedEdge trace(const mEdge& a, std::span<const size_t> eliminatedBelow);
-
-  /// Recursively checks if a given matrix is close to the identity
-  /// matrix.
-  ///
-  /// @param m The matrix edge to check.
-  /// @param visited A set of visited nodes to avoid redundant checks.
-  /// @param tol The tolerance for comparing edge weights.
-  /// @param garbage A vector of boolean values indicating which qubits are
-  /// considered garbage.
-  /// @param checkCloseToOne A flag to indicate whether to check if diagonal
-  /// elements are close to one.
-  /// @return True if the matrix is close to the identity matrix, false
-  /// otherwise.
-  static bool isCloseToIdentityRecursive(
-      const mEdge& m, std::unordered_set<decltype(m.p)>& visited, fp tol,
-      const std::vector<bool>& garbage, bool checkCloseToOne);
 
 public:
   //

@@ -18,6 +18,8 @@
 #include "dd/RealNumber.hpp"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/raw_ostream.h"
@@ -34,7 +36,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_set>
 #include <utility>
 
 using llvm::createStringError;
@@ -167,27 +168,20 @@ template <class Node> std::size_t Edge<Node>::size() const {
   if (isTerminal()) {
     return 1U;
   }
-  static constexpr std::size_t NODECOUNT_BUCKETS = 200000U;
-  static thread_local std::unordered_set<const Node*> visited{
-      NODECOUNT_BUCKETS,
-  };
-  visited.max_load_factor(10);
-  visited.clear();
-  return size(visited);
-}
-
-template <class Node>
-std::size_t Edge<Node>::size(std::unordered_set<const Node*>& visited) const {
-  visited.emplace(p);
-  std::size_t sum = 1U;
-  if (!isTerminal()) {
-    for (const auto& e : p->e) {
-      if (!visited.contains(e.p)) {
-        sum += e.size(visited);
+  llvm::SmallPtrSet<const Node*, 32> visited;
+  llvm::SmallVector<const Node*> pending{p};
+  while (!pending.empty()) {
+    const auto* node = pending.pop_back_val();
+    if (!visited.insert(node).second) {
+      continue;
+    }
+    for (const auto& edge : node->e) {
+      if (!edge.isTerminal()) {
+        pending.push_back(edge.p);
       }
     }
   }
-  return sum;
+  return visited.size() + 1; // Include the shared terminal.
 }
 
 template <class Node> void Edge<Node>::mark() const noexcept {
