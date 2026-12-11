@@ -35,6 +35,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/IR/TypeRange.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/IR/Visitors.h"
@@ -329,23 +330,7 @@ collectFunctionQubitArguments(ModuleOp moduleOp, LoweringState& state,
       }
     }
   }
-  auto calls = moduleOp.walk([&](func::CallOp call) {
-    auto attrs = call.getResAttrsAttr();
-    if (!attrs) {
-      return WalkResult::advance();
-    }
-    const auto count =
-        qco::getQuantumArgumentIndices(call.getOperandTypes()).size();
-    if (llvm::any_of(attrs.getValue().take_back(count), [](Attribute attr) {
-          return !cast<DictionaryAttr>(attr).empty();
-        })) {
-      call.emitOpError(
-          "cannot preserve attributes on pass-through qubit results in QC");
-      return WalkResult::interrupt();
-    }
-    return WalkResult::advance();
-  });
-  return success(!calls.wasInterrupted());
+  return success();
 }
 
 [[nodiscard]] static LogicalResult verifyConversionInput(ModuleOp moduleOp,
@@ -357,6 +342,20 @@ collectFunctionQubitArguments(ModuleOp moduleOp, LoweringState& state,
     return failure();
   }
   auto result = moduleOp.walk([&](Operation* op) {
+    if (auto call = dyn_cast<func::CallOp>(op)) {
+      if (auto attrs = call.getResAttrsAttr()) {
+        const auto count =
+            qco::getQuantumArgumentIndices(call.getOperandTypes()).size();
+        if (llvm::any_of(attrs.getValue().take_back(count), [](Attribute attr) {
+              return !cast<DictionaryAttr>(attr).empty();
+            })) {
+          call.emitOpError(
+              "cannot preserve attributes on pass-through qubit results in QC");
+          return WalkResult::interrupt();
+        }
+      }
+      return WalkResult::advance();
+    }
     if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
       return failed(verifyTensorSlot(insert, origins)) ? WalkResult::interrupt()
                                                        : WalkResult::advance();
@@ -396,17 +395,12 @@ struct ConvertFuncOp final : StatefulOpConversionPattern<func::FuncOp> {
                                                         signature))) {
       return failure();
     }
-    SmallVector<Type> inputs;
-    if (failed(
-            getTypeConverter()->convertTypes(op.getArgumentTypes(), inputs))) {
-      return failure();
-    }
-
     const auto& qubitArguments = getState().qubitArguments[op];
     const auto firstQubitResult = op.getNumResults() - qubitArguments.size();
     SmallVector<Type> results;
     if (failed(getTypeConverter()->convertTypes(
-            op.getResultTypes().take_front(firstQubitResult), results))) {
+            TypeRange(op.getResultTypes()).take_front(firstQubitResult),
+            results))) {
       return failure();
     }
     SmallVector<DictionaryAttr> resultAttrs;
@@ -415,7 +409,8 @@ struct ConvertFuncOp final : StatefulOpConversionPattern<func::FuncOp> {
     }
 
     rewriter.modifyOpInPlace(op, [&] {
-      op.setType(rewriter.getFunctionType(inputs, results));
+      op.setType(
+          rewriter.getFunctionType(signature.getConvertedTypes(), results));
       function_interface_impl::setAllResultAttrDicts(op, resultAttrs);
     });
     if (!op.isExternal() &&
@@ -455,11 +450,10 @@ struct ConvertFuncCallOp final : StatefulOpConversionPattern<func::CallOp> {
     const auto& qubitArguments = getState().qubitArguments[callee];
     const auto firstQubitResult = op.getNumResults() - qubitArguments.size();
     auto resultAttrs = op.getResAttrsAttr();
-    SmallVector<Type> keptResultTypes(op.getResultTypes());
-    keptResultTypes.resize(firstQubitResult);
     SmallVector<Type> resultTypes;
-    if (failed(
-            getTypeConverter()->convertTypes(keptResultTypes, resultTypes))) {
+    if (failed(getTypeConverter()->convertTypes(
+            TypeRange(op.getResultTypes()).take_front(firstQubitResult),
+            resultTypes))) {
       return failure();
     }
     auto call = func::CallOp::create(rewriter, op.getLoc(), op.getCallee(),
@@ -471,6 +465,7 @@ struct ConvertFuncCallOp final : StatefulOpConversionPattern<func::CallOp> {
     }
 
     SmallVector<Value> replacements;
+    replacements.reserve(op.getNumResults());
     llvm::append_range(replacements, call.getResults());
     for (const auto argument : qubitArguments) {
       auto value = adaptor.getOperands()[argument];
