@@ -1085,16 +1085,11 @@ MatrixDD Package::applyOperation(const MatrixDD& operation, const MatrixDD& e,
   return tmp;
 }
 ComplexValue Package::innerProduct(const vEdge& x, const vEdge& y) {
-  if (x.isTerminal() || y.isTerminal() || x.w.approximatelyZero() ||
-      y.w.approximatelyZero()) { // the 0 case
-    return 0;
+  if (x.isTerminal() != y.isTerminal()) {
+    return 0.;
   }
-
-  const auto w = std::max(x.p->v, y.p->v);
-  // Overall normalization factor needs to be conjugated
-  // before input into recursive private function
-  auto const xCopy = vEdge{.p = x.p, .w = ComplexNumbers::conj(x.w)};
-  return innerProduct(xCopy, y, w + 1U);
+  return innerProduct({.p = x.p, .w = ComplexNumbers::conj(x.w)}, y,
+                      std::max(x.minWidth(), y.minWidth()));
 }
 fp Package::fidelity(const vEdge& x, const vEdge& y) {
   return innerProduct(x, y).mag2();
@@ -1125,7 +1120,7 @@ Package::fidelityOfMeasurementOutcomes(const vEdge& e, const SparsePVec& probs,
 }
 
 ComplexValue Package::innerProduct(const vEdge& x, const vEdge& y,
-                                   const Qubit var) {
+                                   const size_t var) {
   const auto xWeight = static_cast<ComplexValue>(x.w);
   if (xWeight.approximatelyZero()) {
     return 0;
@@ -1207,13 +1202,11 @@ fp Package::fidelityOfMeasurementOutcomesRecursive(
   return top * (leftContribution + rightContribution);
 }
 Expected<fp> Package::expectationValue(const mEdge& x, const vEdge& y) {
-  assert(!x.isZeroTerminal() && !y.isTerminal());
-  if (!x.isTerminal() && x.p->v > y.p->v) {
+  if (x.minWidth() > y.minWidth()) {
     return createStringError(
         std::make_error_code(std::errc::invalid_argument),
         "Observable must not act on more qubits than the state to "
-        "compute the"
-        "expectation value.");
+        "compute the expectation value.");
   }
 
   const auto yPrime = multiply(x, y);

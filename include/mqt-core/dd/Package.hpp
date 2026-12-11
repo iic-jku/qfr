@@ -1184,7 +1184,7 @@ private:
   /// @param y A vector DD representing a quantum state.
   /// @param var The number of levels contained in each vector DD.
   /// @return A complex number representing the scalar product of the DDs.
-  ComplexValue innerProduct(const vEdge& x, const vEdge& y, Qubit var);
+  ComplexValue innerProduct(const vEdge& x, const vEdge& y, size_t var);
 
   /// Recursively calculates the fidelity of measurement outcomes.
   ///
