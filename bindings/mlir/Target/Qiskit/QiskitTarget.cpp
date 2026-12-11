@@ -11,6 +11,7 @@
 #include "mqt/Compiler/NativeGates.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/MQT/Transforms/LegalizePayloadControlFlow.h"
 
 #include "Qiskit.h"
 
@@ -76,6 +77,13 @@ struct TargetInstruction {
   nb::dict properties;
 };
 } // namespace
+
+bool allowsClassicalAssignment(const mlir::PayloadSpecification& payload) {
+  return llvm::any_of(payload.capabilities(), [](const auto& capability) {
+    return capability.id == mlir::ProgramCapability::CLASSICAL_ASSIGNMENT &&
+           capability.value == 0;
+  });
+}
 
 nb::object backendTarget(const mlir::TargetEnvironment& environment,
                          const std::string& description) {
@@ -334,32 +342,30 @@ nb::object backendTarget(const mlir::TargetEnvironment& environment,
     }
   }
 
-  llvm::StringSet<> capabilities;
-  for (const auto& capability :
-       environment.payloadSpecification().capabilities()) {
-    capabilities.insert(capability.id);
+  const auto& payload = environment.payloadSpecification();
+  const auto support = mlir::mqt::PayloadControlSupport::forPayload(payload);
+  using Feature = mlir::mqt::PayloadControlFeature;
+  const auto addInstructionClass = [&](const char* name, const char* type) {
+    result.attr("add_instruction")(circuit.attr(type), nb::arg("name") = name);
+  };
+  if (support.coversDepth(Feature::ForwardBranching, 1U)) {
+    addInstructionClass("if_else", "IfElseOp");
   }
-  using Capability = mlir::ProgramCapability;
-  for (const auto& [capability, name, type] : {
-           std::tuple{Capability::FORWARD_BRANCHING, "if_else", "IfElseOp"},
-           std::tuple{Capability::COUNTED_ITERATION, "for_loop", "ForLoopOp"},
-           std::tuple{Capability::CONDITIONAL_LOOP, "while_loop",
-                      "WhileLoopOp"},
-           std::tuple{Capability::CONDITIONAL_LOOP, "break_loop",
-                      "BreakLoopOp"},
-           std::tuple{Capability::CONDITIONAL_LOOP, "continue_loop",
-                      "ContinueLoopOp"},
-           std::tuple{Capability::MULTIWAY_BRANCHING, "switch_case",
-                      "SwitchCaseOp"},
-           std::tuple{Capability::CLASSICAL_ASSIGNMENT, "store", "Store"},
-       }) {
-    if (capabilities.contains(capability)) {
-      result.attr("add_instruction")(circuit.attr(type),
-                                     nb::arg("name") = name);
-    }
+  if (support.coversDepth(Feature::CountedIteration, 1U)) {
+    addInstructionClass("for_loop", "ForLoopOp");
   }
-  result.attr("add_instruction")(circuit.attr("Barrier"),
-                                 nb::arg("name") = "barrier");
+  if (support.coversDepth(Feature::ConditionalLoop, 1U)) {
+    addInstructionClass("while_loop", "WhileLoopOp");
+    addInstructionClass("break_loop", "BreakLoopOp");
+    addInstructionClass("continue_loop", "ContinueLoopOp");
+  }
+  if (support.coversDepth(Feature::MultiwayBranching, 1U)) {
+    addInstructionClass("switch_case", "SwitchCaseOp");
+  }
+  if (allowsClassicalAssignment(payload)) {
+    addInstructionClass("store", "Store");
+  }
+  addInstructionClass("barrier", "Barrier");
   return result;
 }
 
