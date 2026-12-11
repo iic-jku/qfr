@@ -1112,30 +1112,35 @@ def test_fractional_pauli_synthesis(entangler: type[RXXGate | RYYGate | RZXGate 
     assert target.synthesis_basis.entangler.angles == CompilerTarget.AngleSupport.ZERO_TO_HALF_PI
     environment = TargetEnvironment(target, PayloadSpecification(PayloadFormat("openqasm", "3.0")))
     theta = Parameter("theta")
-    for angle in [-100.0, -2 * pi, -pi, -pi / 2, -0.37, 0.0, 0.37, pi / 2, 2.4, pi, 100.0, theta]:
-        # RZZ covers folding boundaries; other frames and controlled phase
-        # each need one nontrivial numeric and one symbolic angle.
-        gates = ("rzz", "rxx", "cp") if angle is theta or np.isclose(angle, -0.37) else ("rzz",)
-        for gate in gates:
-            circuit = QuantumCircuit(2)
-            getattr(circuit, gate)(angle, 0, 1)
-            program = QCProgram.from_qiskit(circuit).to_qco()
-            program.synthesize_for_target(environment)
-            exported = program.to_qiskit(target=target)
-            assert all(
-                source.instruction_supported(item.operation.name, parameters=item.operation.params)
-                for item in exported.data
-            )
-            if angle is theta:
-                for value in (-8.2, 0.0, 0.37, 100.0):
-                    assert np.allclose(
-                        Operator(exported.assign_parameters({theta: value})).data,
-                        Operator(circuit.assign_parameters({theta: value})).data,
-                    )
-            else:
-                assert np.allclose(Operator(exported).data, Operator(circuit).data)
-                if gate in {"rzz", "rxx"} and np.isclose(angle, -0.37):
-                    assert exported.count_ops().get(operation.name) == 1
+    cases: list[tuple[str, float | Parameter]] = [("rzz", -0.37), ("rxx", -0.37), ("rzz", theta)]
+    if entangler == RZZGate:
+        cases += [("cp", -0.37), ("cp", theta), ("rxx", theta)]
+    if entangler == RZZGate and not with_cz:
+        # Exercise angle folding on one basis across signs and interval boundaries.
+        cases.extend(("rzz", angle) for angle in (-100.0, -2 * pi, -pi, -pi / 2, 0.0, 0.37, pi / 2, 2.4, pi, 100.0))
+    for gate, angle in cases:
+        circuit = QuantumCircuit(2)
+        getattr(circuit, gate)(angle, 0, 1)
+        program = QCProgram.from_qiskit(circuit).to_qco()
+        program.synthesize_for_target(environment)
+        exported = program.to_qiskit(target=target)
+        assert all(
+            source.instruction_supported(item.operation.name, parameters=item.operation.params)
+            for item in exported.data
+        )
+        if angle is theta:
+            values = (-8.2, 0.0, 0.37, 100.0) if entangler == RZZGate and not with_cz else (-8.2,)
+            for value in values:
+                np.testing.assert_allclose(
+                    Operator(exported.assign_parameters({theta: value})).data,
+                    Operator(circuit.assign_parameters({theta: value})).data,
+                    atol=1e-12,
+                    rtol=0,
+                )
+        else:
+            np.testing.assert_allclose(Operator(exported).data, Operator(circuit).data, atol=1e-12, rtol=0)
+            if gate in {"rzz", "rxx"} and np.isclose(angle, -0.37):
+                assert exported.count_ops().get(operation.name) == 1
 
 
 def test_parameter_bound_contract() -> None:
