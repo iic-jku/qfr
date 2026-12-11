@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from collections import Counter
 from copy import copy
-from numbers import Integral
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -198,9 +197,6 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
             encoded = [hex(int(bits, 2)) for bits in decoded_shots]
             return {"memory": encoded, "counts": dict(Counter(encoded))}
         counts = job.get_counts(program_index)
-        if any(not isinstance(count, Integral) or count < 0 for count in counts.values()):
-            msg = "Invalid QDMI histogram: counts must be nonnegative integers."
-            raise job_module.ResultDecodingError(msg)
         try:
             decoded_counts = decode_counts(counts, width, shots, layout)
         except (ValueError, RuntimeError) as exc:
