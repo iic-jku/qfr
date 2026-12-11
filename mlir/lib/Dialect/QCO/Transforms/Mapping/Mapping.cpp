@@ -911,21 +911,24 @@ private:
   /// Describes the graph F of arXiv:1602.05150v3.
   struct TokenSwapGraph {
     explicit TokenSwapGraph(const CompilerTarget& target)
-        : f_(llvm::to_vector(llvm::seq(target.numSites()))),
-          target_(&target) {};
+        : f_(llvm::to_vector(llvm::seq(target.numSites()))), target_(target),
+          distances_(target) {}
 
-    /// Build F-graph: Add edges to F for each edge in the coupling graph.
-    ///
-    /// Note that this assumes that the coupling graph is directed, but
-    /// symmetric (essentially: undirected).
+    /// Rebuild F with moves that bring a token closer to its destination.
     void construct(const Layout<QubitIndex>& from,
                    const Layout<QubitIndex>& to) {
-      for (size_t u = 0; u < target_->numSites(); ++u) {
-        target_->forEachNeighbour(u, [&](const auto v) {
-          if (shouldAddEdge(u, v, from, to)) {
+      f_.clearEdges();
+      for (size_t u = 0; u < target_.numSites(); ++u) {
+        const auto dest = to.getHardwareIndex(from.getProgramIndex(u));
+        if (u == dest) {
+          continue;
+        }
+        const auto distance = distances_(u, dest);
+        for (const auto v : target_.explicitNeighbours(u)) {
+          if (distances_(v, dest) < distance) {
             f_.addEdge(u, v);
           }
-        });
+        }
       }
     }
 
@@ -967,22 +970,10 @@ private:
       return std::nullopt;
     }
 
-    /// Reset the F graph for rebuilding.
-    void reset() { f_.clearEdges(); }
-
   private:
-    /// Return true, if moving the program qubit on hardware qubit u to hardware
-    /// qubit v brings it closer to its destination hardware qubit.
-    [[nodiscard]] bool shouldAddEdge(const QubitIndex u, const QubitIndex v,
-                                     const Layout<QubitIndex>& from,
-                                     const Layout<QubitIndex>& to) const {
-      const auto dest = to.getHardwareIndex(from.getProgramIndex(u));
-      return target_->distanceBetween(v, dest) <
-             target_->distanceBetween(u, dest);
-    }
-
     Graph f_;
-    const CompilerTarget* target_;
+    const CompilerTarget& target_;
+    DistanceMatrix distances_;
   };
 
   /// A stateful iterator over routing boundaries in a block.
@@ -1849,7 +1840,6 @@ private:
     SmallVector<QubitIndexPair> swaps;
 
     while (true) {
-      f.reset();
       f.construct(curr, to);
 
       if (const auto happy = f.findHappySWAPChain()) {
@@ -1904,7 +1894,6 @@ private:
       for (; i < 2; ++i) {
         TokenSwapGraph& f = graphs[i];
 
-        f.reset();
         f.construct(layouts[i], layouts[(i + 1) % 2]);
 
         if (const auto happy = f.findHappySWAPChain()) {
@@ -1941,37 +1930,28 @@ private:
     return {layouts[0], std::move(swaps[0]), std::move(swaps[1])};
   }
 
-  /// Compute a routing-friendly layout compromise between a range of layouts.
-  ///
-  /// Using the first layout of the range as an anchor, the function repeatedly
-  /// nudges the current layout towards the next one using happy SWAP chains.
-  /// Inspired by SABRE and to reduce ordering bias, the function performs an
-  /// additional backward pass.
-  template <typename Range>
-  Layout<QubitIndex> driveby(Range layouts, const Environment& env,
-                             const size_t niterations = 1) {
-    assert(!layouts.empty() && "expected at least one layout");
+  /// Reconcile switch branches with one forward and one backward sweep of
+  /// happy SWAP chains, starting from the first branch's layout.
+  static Layout<QubitIndex> driveby(ArrayRef<RoutingState> children,
+                                    const Environment& env) {
+    Layout curr(children.front().layout);
+    if (llvm::all_of(children.drop_front(), [&](const RoutingState& child) {
+          return child.layout == curr;
+        })) {
+      return curr;
+    }
 
     TokenSwapGraph f(env.target);
-    Layout curr(*layouts.begin());
-
-    // Nudge curr towards target by applying a happy SWAP chain.
-    const auto merge = [&](const Layout<QubitIndex>& target) {
-      f.reset();
-      f.construct(curr, target);
+    const auto merge = [&](const RoutingState& child) {
+      f.construct(curr, child.layout);
       if (const auto happy = f.findHappySWAPChain()) {
         for (const auto& swap : *happy) {
           curr.swap(swap.first, swap.second);
         }
       }
     };
-
-    // Perform multiple rounds of forward and backward drive-by's.
-    for (size_t i = 0; i < niterations; ++i) {
-      for_each(drop_begin(layouts), merge);
-      for_each(drop_begin(reverse(layouts)), merge);
-    }
-
+    llvm::for_each(children.drop_front(), merge);
+    llvm::for_each(llvm::reverse(children.drop_back()), merge);
     return curr;
   }
 
@@ -2390,12 +2370,7 @@ private:
               return layout;
             })
             .Case([&](IndexSwitchOp) {
-              auto layout = driveby(map_range(children,
-                                              [](const RoutingState& child)
-                                                  -> const Layout<QubitIndex>& {
-                                                return child.layout;
-                                              }),
-                                    env);
+              auto layout = driveby(children, env);
               for (auto& child : children) {
                 insertSWAPs<Mode>(restore(child.layout, layout, env), child,
                                   totalStats, rewriter);
