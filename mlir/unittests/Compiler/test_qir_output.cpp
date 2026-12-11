@@ -129,24 +129,17 @@ TEST_F(CompilerPipelineTest, QCLowersFractionalAndSymbolicPowersToQIR) {
   for (const auto& [source, profile, expected] : {
            std::tuple{R"qasm(OPENQASM 3.1;
 include "stdgates.inc";
-qubit q;
-pow(0.5) @ h q;
-pow(0.5) @ h q;
-h q;
-output bit result;
+qubit[2] q;
+pow(0.5) @ h q[0];
+pow(0.5) @ h q[0];
+h q[0];
+// rx(5π) = rx(π), whose principal square root is rx(π/2).
+pow(0.5) @ rx(5 * pi) q[1];
+pow(0.5) @ rx(5 * pi) q[1];
+output bit[2] result;
 result = measure q;
 )qasm",
-                      QIRProfile::Base, "0"},
-           // rx(5π) = rx(π), whose principal square root is rx(π/2).
-           std::tuple{R"qasm(OPENQASM 3.1;
-include "stdgates.inc";
-qubit q;
-pow(0.5) @ rx(5 * pi) q;
-pow(0.5) @ rx(5 * pi) q;
-output bit result;
-result = measure q;
-)qasm",
-                      QIRProfile::Base, "1"},
+                      QIRProfile::Base, "01"},
            // The loop keeps the exponent symbolic: X^(1/2 + 1 + 3/2) = X.
            std::tuple{R"qasm(OPENQASM 3.1;
 include "stdgates.inc";
