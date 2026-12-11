@@ -22,6 +22,7 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
@@ -66,7 +67,6 @@ nb::object nativeGate(const std::string_view name, nb::handle standardGates,
 namespace {
 /// One Qiskit instruction signature and its merged placement properties.
 struct TargetInstruction {
-  std::string name;
   nb::object operation;
   bool isClass;
   size_t numQubits;
@@ -123,9 +123,11 @@ nb::object backendTarget(const mlir::TargetEnvironment& environment,
     }
   }
 
-  std::vector<TargetInstruction> instructions;
+  llvm::MapVector<std::string, std::vector<TargetInstruction>,
+                  llvm::StringMap<unsigned>>
+      instructions;
   const auto add = [&](const Target::OperationCapability& capability,
-                       std::string name, nb::object operation,
+                       const std::string& name, nb::object operation,
                        const nb::dict& placements) {
     const bool isClass = operation.is_type();
     const auto numQubits =
@@ -139,14 +141,14 @@ nb::object backendTarget(const mlir::TargetEnvironment& environment,
         std::min(offset, capability.fixedParameters().size()));
     const auto bounds = capability.parameterBounds().drop_front(
         std::min(offset, capability.parameterBounds().size()));
-    const auto existing = llvm::find_if(instructions, [&](const auto& other) {
-      return other.name == name && other.isClass == isClass &&
-             other.numQubits == numQubits &&
+    auto& variants = instructions[name];
+    const auto existing = llvm::find_if(variants, [&](const auto& other) {
+      return other.isClass == isClass && other.numQubits == numQubits &&
              other.numParameters == capability.numParameters() &&
              llvm::equal(other.fixed, fixed) &&
              llvm::equal(other.bounds, bounds);
     });
-    if (existing != instructions.end()) {
+    if (existing != variants.end()) {
       for (const auto [locus, value] : placements) {
         existing->properties.attr("setdefault")(locus, value);
       }
@@ -162,10 +164,14 @@ nb::object backendTarget(const mlir::TargetEnvironment& environment,
       }
       operation.attr("params") = values;
     }
-    nb::dict properties;
-    properties.update(placements);
-    instructions.push_back({
-        .name = std::move(name),
+    // Variadic capabilities also seed controlled gates. Merging a later
+    // placement into one signature must not change its siblings.
+    auto properties = placements;
+    if (capability.arity().kind() ==
+        Target::OperationCapability::Arity::Kind::Variadic) {
+      properties = nb::cast<nb::dict>(placements.attr("copy")());
+    }
+    variants.push_back({
         .operation = std::move(operation),
         .isClass = isClass,
         .numQubits = numQubits,
@@ -293,27 +299,18 @@ nb::object backendTarget(const mlir::TargetEnvironment& environment,
       nb::arg("qubit_properties") = coherence);
 
   // Signature variants of one name get suffixes; the unrestricted one first.
-  llvm::StringSet<> baseNames;
-  for (const auto& instruction : instructions) {
-    baseNames.insert(instruction.name);
-  }
-  llvm::StringSet<> emitted;
-  for (const auto& first : instructions) {
-    if (!emitted.insert(first.name).second) {
-      continue;
-    }
+  for (const auto& [baseName, variants] : instructions) {
     size_t suffix = 0;
     for (const bool restricted : {false, true}) {
-      for (const auto& instruction : instructions) {
-        if (instruction.name != first.name ||
-            restricted !=
+      for (const auto& instruction : variants) {
+        if (restricted !=
                 (!instruction.fixed.empty() || !instruction.bounds.empty()) ||
             nb::len(instruction.properties) == 0) {
           continue;
         }
-        auto name = instruction.name;
+        auto name = baseName;
         if (suffix != 0) {
-          while (baseNames.contains(name + "_" + std::to_string(suffix))) {
+          while (instructions.contains(name + "_" + std::to_string(suffix))) {
             ++suffix;
           }
           name += "_" + std::to_string(suffix);
