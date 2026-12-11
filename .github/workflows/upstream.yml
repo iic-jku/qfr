@@ -7,9 +7,6 @@ on:
     paths:
       - ".github/workflows/upstream.yml"
       - "noxfile.py"
-      - "python/mqt/core/plugins/cudaq.py"
-      - "test/python/plugins/test_cudaq.py"
-      - "vendor/cudaq/**"
       - "scripts/catalyst_abi_check.py"
       - "test/python/test_catalyst_abi_check.py"
       - "vendor/catalyst/**"
@@ -36,20 +33,10 @@ jobs:
       - run: uv run scripts/catalyst_abi_check.py
 
   cudaq-upstream-tests:
-    name: CUDA-Q development
-    runs-on: ubuntu-26.04
-    container:
-      image: nvcr.io/nvidia/nightly/cuda-quantum:cu12-latest
-      options: --user 0
+    if: github.event_name != 'pull_request'
+    uses: $/.github/workflows/upstream-cudaq.yml
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The image installs its nightly CUDA-Q extension in the system Python.
-      - run: apt-get update -qq && apt-get install -y --no-install-recommends g++ python3-dev xz-utils
-      - run: uvx nox -s cudaq-dev
 
   catalyst-upstream-tests:
     name: 🐍⚛️ Catalyst development
@@ -88,7 +75,7 @@ jobs:
   report-cudaq-failure:
     name: Report CUDA-Q failure
     needs: cudaq-upstream-tests
-    if: ${{ always() }}
+    if: failure()
     uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
     with:
       tests-result: ${{ needs.cudaq-upstream-tests.result }}
