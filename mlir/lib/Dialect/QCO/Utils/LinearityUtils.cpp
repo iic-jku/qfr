@@ -31,6 +31,7 @@
 #include "mlir/IR/Visitors.h"
 #include "mlir/Support/WalkResult.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -452,9 +453,8 @@ LogicalResult mlir::qco::verifyLinearity(Operation* root) {
 LogicalResult mlir::qco::verifyLinearity(Operation* root,
                                          DenseMap<Value, Value>& origins) {
   origins.clear();
-  auto moduleOp = dyn_cast<ModuleOp>(root);
-  Block* entryBlock = nullptr;
-  DenseSet<uint64_t> staticIndices;
+  const bool verifyPlacement = isa<ModuleOp>(root);
+  llvm::SmallDenseMap<Block*, DenseSet<uint64_t>, 1> staticIndices;
   bool needsWireChecks = false;
   const auto walkResult = root->walk([&](Operation* op) {
     if (!needsWireChecks) {
@@ -468,18 +468,17 @@ LogicalResult mlir::qco::verifyLinearity(Operation* root,
       }
     }
     if (auto staticOp = dyn_cast<StaticOp>(op)) {
-      if (moduleOp && staticIndices.empty()) {
-        auto entryPoint = mqt::getEntryPoint(moduleOp);
-        if (entryPoint && !entryPoint.isExternal()) {
-          entryBlock = &entryPoint.getBody().front();
-        }
-      }
-      if (moduleOp && staticOp->getBlock() != entryBlock) {
+      // Each nested program has its own entry block and physical sites.
+      auto* block = verifyPlacement ? staticOp->getBlock() : nullptr;
+      auto& indices = staticIndices[block];
+      if (block && indices.empty() &&
+          (!block->isEntryBlock() ||
+           !mqt::isEntryPoint(block->getParentOp()))) {
         staticOp.emitOpError("expected static qubits in the entry block of the "
                              "'mqt.entry_point' function");
         return WalkResult::interrupt();
       }
-      if (!staticIndices.insert(staticOp.getIndex()).second) {
+      if (!indices.insert(staticOp.getIndex()).second) {
         staticOp.emitError()
             << "expected each static qubit index to identify one linear "
                "value, but found duplicate index "

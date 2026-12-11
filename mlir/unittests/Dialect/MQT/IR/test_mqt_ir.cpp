@@ -732,9 +732,13 @@ TEST_F(MQTIRTest, EntryBlockCheckRejectsScopedAllocations) {
 }
 
 TEST_F(MQTIRTest, KeepsNestedProgramAllocationScopesSeparate) {
-  EXPECT_TRUE(parse(R"mlir(
+  auto moduleOp = parse(R"mlir(
     module {
-      func.func @main() attributes {mqt.entry_point} { return }
+      func.func @main() attributes {mqt.entry_point} {
+        %q = qco.static 0 : !qco.qubit
+        qco.sink %q : !qco.qubit
+        return
+      }
       module @nested {
         func.func @main() attributes {mqt.entry_point} {
           %q = qco.alloc : !qco.qubit
@@ -742,8 +746,17 @@ TEST_F(MQTIRTest, KeepsNestedProgramAllocationScopesSeparate) {
           return
         }
       }
+      module @mapped {
+        func.func @main() attributes {mqt.entry_point} {
+          %q = qco.static 0 : !qco.qubit
+          qco.sink %q : !qco.qubit
+          return
+        }
+      }
     }
-  )mlir"));
+  )mlir");
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 }
 
 TEST_F(MQTIRTest, DoesNotRestrictClassicalAllocationsOrStaticReferences) {
