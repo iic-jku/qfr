@@ -6,12 +6,15 @@ on:
   pull_request:
     paths:
       - ".github/workflows/upstream.yml"
+      - "bindings/mlir/Target/PennyLane/**"
+      - "mlir/lib/Runtime/Catalyst/**"
       - "noxfile.py"
+      - "pyproject.toml"
+      - "python/mqt/core/plugins/pennylane/**"
+      - "test/python/plugins/qdmi_pennylane/**"
       - "python/mqt/core/plugins/cudaq.py"
       - "test/python/plugins/test_cudaq.py"
       - "vendor/cudaq/**"
-      - "scripts/catalyst_abi_check.py"
-      - "test/python/test_catalyst_abi_check.py"
       - "vendor/catalyst/**"
   workflow_dispatch: # Allow manual triggering
 
@@ -31,9 +34,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: uv run --no-project --with 'pytest>=9.0.1' pytest -o addopts= -q -m catalyst_abi test/python/test_catalyst_abi_check.py
-      - run: uv run scripts/catalyst_abi_check.py
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: PennyLaneAI/catalyst
+          path: upstream-catalyst
+          sparse-checkout: runtime/include
+          persist-credentials: false
+      - name: Compare device headers
+        run: |
+          for header in vendor/catalyst/*/include/*; do
+            diff -u "$header" "upstream-catalyst/runtime/include/${header##*/}"
+          done
 
   cudaq-upstream-tests:
     name: CUDA-Q development
@@ -52,17 +63,18 @@ jobs:
       - run: uvx nox -s cudaq-dev
 
   catalyst-upstream-tests:
-    name: 🐍⚛️ Catalyst development
+    name: 🐍⚛️ PennyLane development
     uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-tests.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
     with:
       runs-on: ubuntu-26.04
-      sessions: '["catalyst-dev"]'
-      draft-sessions: '["catalyst-dev"]'
+      sessions: '["pennylane(nightly)"]'
+      draft-sessions: '["pennylane(nightly)"]'
     permissions:
       contents: read
 
   qiskit-upstream-tests:
     name: 🐍⚛️
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:

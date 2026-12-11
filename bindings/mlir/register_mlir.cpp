@@ -2177,10 +2177,11 @@ Args:
       .def_static(
           "from_pennylane", &bindings::pennylane::importCircuit, "tape"_a,
           nb::kw_only(), "wires"_a = nb::none(),
-          nb::sig("def from_pennylane(tape: pennylane.tape.QuantumScript, *, "
+          nb::sig("def from_pennylane(tape: "
+                  "pennylane2.core.qscript.QuantumScript, *, "
                   "wires: collections.abc.Sequence[collections.abc.Hashable] | "
                   "None = None) -> QCProgram"),
-          R"pb(Translate a preprocessed PennyLane {py:class}`~pennylane.tape.QuantumScript` to QC MLIR.
+          R"pb(Translate a preprocessed PennyLane {py:class}`~pennylane2.core.qscript.QuantumScript` to QC MLIR.
 
 The tape must contain supported native gates after decomposition, measurement
 basis rotations, and mid-circuit measurement deferral. Touched wires are measured;

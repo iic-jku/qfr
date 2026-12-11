@@ -1,0 +1,17 @@
+{
+  "component": "Catalyst runtime device ABI headers",
+  "embedded_version": "0.16.0.dev162",
+  "license": "Apache-2.0",
+  "source": {
+    "repository": "https://github.com/PennyLaneAI/catalyst",
+    "commit": "e51af391fcdef22bebb99327cd7d073b5fb997d2",
+    "directory": "runtime/include"
+  },
+  "files": {
+    "LICENSE": "eef541f4265e6783dc0bbb290e3033df07ae325dc7cf2ff8951822a03b3b53e7",
+    "include/DataView.hpp": "88fde1b48442c287bfd0d5b4d0c81825dfa660282941c3a5a2d5c8b41a284f07",
+    "include/Exception.hpp": "802ac6a097a52ae5271254f499c6e0997be2fcdfde93ed9d8854cdbf59172160",
+    "include/QuantumDevice.hpp": "b2736d6a39772845c73ccc056004af86db6a9fe609ac9580d78e1686e427a26c",
+    "include/Types.h": "8522b2ef83492157efe1644904bfc48ac3a2022dee3124f0f4f1ad057341d73f"
+  }
+}

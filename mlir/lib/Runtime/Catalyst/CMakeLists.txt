@@ -14,7 +14,7 @@ target_include_directories(
 target_include_directories(
   MQTCompilerCatalystAdapter
   SYSTEM
-  PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/vendor/catalyst/0.15.0/include>")
+  PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/vendor/catalyst/0.16.0.dev162/include>")
 target_link_libraries(
   MQTCompilerCatalystAdapter
   PUBLIC MQTPennyLaneRecorder MQTCompilerQDMIAdapter MQTQDMIRuntime MQTQDMIExecution
@@ -22,7 +22,7 @@ target_link_libraries(
 
 if(MQT_CORE_INSTALL)
   install(
-    FILES "${PROJECT_SOURCE_DIR}/vendor/catalyst/0.15.0/LICENSE"
+    FILES "${PROJECT_SOURCE_DIR}/vendor/catalyst/0.16.0.dev162/LICENSE"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/mqt-core/catalyst"
     COMPONENT ${MQT_CORE_TARGET_NAME}_Runtime)
 endif()

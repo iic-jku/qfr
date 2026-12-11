@@ -17,8 +17,8 @@ __lazy_modules__ = {
     "mqt.core.plugins.qdmi_batch",
     "mqt.core.qdmi",
     "numpy",
-    "pennylane",
-    "pennylane.measurements",
+    "pennylane2",
+    "pennylane2.measurements",
 }
 
 from contextlib import contextmanager
@@ -26,8 +26,8 @@ from time import monotonic
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
-from pennylane import math
-from pennylane.measurements import CountsMP, ExpectationMP, ProbabilityMP, VarianceMP
+from pennylane2 import math
+from pennylane2.measurements import CountsMP, ExpectationMP, ProbabilityMP, VarianceMP
 
 from mqt.core.mlir._pennylane import samples
 from mqt.core.mlir._qdmi import Readout
@@ -38,10 +38,10 @@ from mqt.core.qdmi import Job
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable, Sequence
 
-    from pennylane.measurements import SampleMeasurement
-    from pennylane.tape import QuantumScript
-    from pennylane.typing import Result, ResultBatch
-    from pennylane.wires import Wires
+    from pennylane2.core.measurements import SampleMeasurement
+    from pennylane2.core.qscript import QuantumScript
+    from pennylane2.typing import Result, ResultBatch
+    from pennylane2.wires import Wires
 
     from mqt.core.mlir import CompiledProgram
     from mqt.core.plugins.pennylane.device import QDMIDevice

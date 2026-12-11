@@ -98,13 +98,6 @@ name = "Marcel Walter"
 email = "marcel@mq.sc"
 
 [project.optional-dependencies]
-catalyst = [
-  # Catalyst and its pinned JAX wheels support these platforms on CPython 3.11-3.14.
-  """\
-  pennylane-catalyst>=0.15,<1; python_version<'3.15' and ((sys_platform=='linux' and (platform_machine=='x86_64' or \
-  platform_machine=='aarch64')) or (sys_platform=='darwin' and platform_machine=='arm64'))\
-  """,
-]
 cudaq = [
   """\
   cudaq>=0.17,<1; python_version<'3.15' and ((sys_platform=='linux' and (platform_machine=='x86_64' or \
@@ -117,7 +110,9 @@ pennylane = [
   "numpy>=2.3.2; python_version>='3.14'",
   "numpy>=2.5.2; python_version>='3.15'",
   "packaging>=23.2",
-  "pennylane>=0.45.1,<1",
+  "pennylane-catalyst>=0.16.0.dev162,<1; python_version>='3.12'",
+  "pennylane-lightning>=0.46.0.dev61; python_version>='3.12'",
+  "pennylane2>=2.0.0.dev8,<3; python_version>='3.12'",
 ]
 qiskit = [
   "numpy>=2",
@@ -138,7 +133,7 @@ PyPI = "https://pypi.org/project/mqt-core/"
 [project.scripts]
 mqt-core = "mqt.core.__main__:main"
 
-[project.entry-points."pennylane.plugins"]
+[project.entry-points."pennylane2.plugins"]
 "mqt.ddsim.default" = "mqt.core.plugins.pennylane:DDSIMDevice"
 
 
@@ -159,7 +154,6 @@ docs = [
   "myst-nb>=1.4",
   "ninja>=1.13",
   "openqasm-pygments>=0.2",
-  "pennylane>=0.45.1,<1",
   "pygraphviz>=2",
   "qiskit[visualization]>=2.5,<3",
   "sphinx>=9",
@@ -175,7 +169,6 @@ build = [
   "nanobind~=3.1.0",
   "scikit-build-core>=1.2",
 ]
-catalyst = [ "mqt-core[catalyst]" ]
 cpp-lint = [
   "cpp-linter==1.16.1",
   "nanobind~=3.1.0",
@@ -187,7 +180,6 @@ test-base = [
   "numpy>=2.3.2; python_version>='3.14'",
   "numpy>=2.5.2; python_version>='3.15'",
   "packaging>=23.2",
-  "pennylane>=0.45.1,<1",
   "pygraphviz>=2.0.2",
   "pytest>=9.0.1",
   "pytest-console-scripts>=1.4.1",
@@ -297,6 +289,14 @@ cache-keys = [
 
 [tool.uv.sources]
 mqt-core = { workspace = true }
+pennylane-catalyst = { index = "pennylane-nightly" }
+pennylane-lightning = { index = "pennylane-nightly" }
+pennylane2 = { index = "pennylane-nightly" }
+
+[[tool.uv.index]]
+name = "pennylane-nightly"
+url = "https://test.pypi.org/simple"
+explicit = true
 
 
 [tool.cibuildwheel]
@@ -472,10 +472,10 @@ strict-generic-narrowing = true
 [tool.pytest]
 addopts = [
   "-ra",
-  "--numprocesses=auto",                             # Automatically use all available CPU cores for parallel testing
-  "--dist=worksteal",                                # Let idle workers take queued tests so slow neighboring tests do not form a serial tail
+  "--numprocesses=auto",             # Automatically use all available CPU cores for parallel testing
+  "--dist=worksteal",                # Let idle workers take queued tests so slow neighboring tests do not form a serial tail
   "-m",
-  "not (linkcheck or qiskit_c_api or catalyst_abi)",
+  "not (linkcheck or qiskit_c_api)",
 ]
 filterwarnings = [
   "error",
@@ -487,7 +487,6 @@ log_level = "INFO"
 markers = [
   "linkcheck: documentation link-checker tests (requires a source checkout)",
   "qiskit_c_api: Qiskit C API adoption-script tests (requires a source checkout)",
-  "catalyst_abi: Catalyst ABI maintenance-script tests (requires a source checkout)",
 ]
 minversion = "9.0"
 strict = true
