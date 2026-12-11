@@ -421,7 +421,7 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
     func.func @main() -> !cbit.reg<4> attributes {mqt.entry_point} {
       %q = qc.alloc : !qc.qubit
-      %r = cbit.alloc(#cbit.init<zero>) : !cbit.reg<4>
+      %r = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<4>
       %zero = arith.constant 0 : index
       %one = arith.constant 1 : index
       %four = arith.constant 4 : index
@@ -511,7 +511,7 @@ TEST_F(QCToQIRAdaptiveNativeTest,
       func.func private @index() -> index
       func.func @main() -> !cbit.reg<2> attributes {mqt.entry_point} {
         %q = qc.alloc : !qc.qubit
-        %r = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
+        %r = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<2>
         %scratch = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
         %zero = arith.constant 0 : index
         %zero_i32 = arith.constant 0 : i32
@@ -551,7 +551,8 @@ TEST_F(QCToQIRAdaptiveNativeTest, AssignsStaticResultIdsToArrays) {
   builder.initialize();
   SmallVector<Value> registers;
   for (int64_t width : {1, 2}) {
-    registers.push_back(builder.allocClassicalBitRegister(width));
+    registers.push_back(builder.allocClassicalBitRegister(
+        width, {}, cbit::Initialization::Undefined));
   }
 
   auto moduleOp = builder.finalize(registers);
@@ -826,7 +827,7 @@ TEST_F(QCToQIRAdaptiveNativeTest,
           attributes {mqt.entry_point} {
         %true = arith.constant true
         %c0 = arith.constant 0 : index
-        %returned = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+        %returned = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
         %local = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
     )mlir" + std::string(forwarding) +
                                R"mlir(
@@ -870,8 +871,8 @@ TEST_F(QCToQIRAdaptiveNativeTest, LowersReturnedRegisterMerge) {
           attributes {mqt.entry_point} {
         %true = arith.constant true
         %c0 = arith.constant 0 : index
-        %first = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-        %second = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+        %first = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
+        %second = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
         %selected = scf.if %true -> (!cbit.reg<1>) {
           scf.yield %first : !cbit.reg<1>
         } else {
@@ -910,8 +911,8 @@ TEST_F(QCToQIRAdaptiveNativeTest,
       func.func @main() -> (!cbit.reg<1>, !cbit.reg<1>)
           attributes {mqt.entry_point} {
         %true = arith.constant true
-        %first = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-        %second = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+        %first = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
+        %second = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
         %selected = scf.if %true -> (!cbit.reg<1>) {
           scf.yield %first : !cbit.reg<1>
         } else {
@@ -1377,12 +1378,6 @@ constexpr auto ADAPTIVE_ONLY_CASES = std::to_array<QIRConversionCase>({
     ::mqt::test::qirCase("RepeatedMeasurementToDifferentBits",
                          qc::repeatedMeasurementToDifferentBits,
                          qir::repeatedMeasurementToDifferentBits),
-    ::mqt::test::qirCase("PartialMeasurementToRegister",
-                         qc::partialMeasurementToRegister,
-                         qir::partialMeasurementToRegister),
-    ::mqt::test::qirCase("DynamicallyIndexedMeasurement",
-                         qc::dynamicallyIndexedMeasurement,
-                         qir::dynamicallyIndexedMeasurement),
     ::mqt::test::qirCase("MeasurementWithoutRegisters",
                          qc::measurementWithoutRegisters,
                          qir::measurementWithoutRegisters),
@@ -1404,8 +1399,6 @@ constexpr auto ADAPTIVE_ONLY_CASES = std::to_array<QIRConversionCase>({
     ::mqt::test::qirCase("SimpleIfOp", qc::simpleIf, qir::simpleIf),
     ::mqt::test::qirCase("IfTwoQubits", qc::ifTwoQubits, qir::ifTwoQubits),
     ::mqt::test::qirCase("IfElse", qc::ifElse, qir::ifElse),
-    ::mqt::test::qirCase("IfWithMeasurement", qc::ifWithMeasurement,
-                         qir::ifWithMeasurement),
     ::mqt::test::qirCase("IfWithCreg", qc::ifWithCreg, qir::ifWithCreg),
     ::mqt::test::qirCase("NestedIfOpForLoop", qc::nestedIfOpForLoop,
                          qir::nestedIfOpForLoop<true>),

@@ -17,9 +17,10 @@ auto fromFile = mlir::QCProgram::fromOpenQASMFile("program.qasm");
 ```
 
 The lower-level `mlir::qc::translateOpenQASMToQC` importer accepts
-`OpenQASMImportOptions`. Its `gatePolicy` field selects the gate policy, and
-`maxOperations` limits the number of inserted QC operations (1,000,000,000 by
-default). Exceeding the limit emits a diagnostic and returns no program.
+`OpenQASMImportOptions`. Its `gatePolicy` field selects strict or MQT
+compatibility mode, and `maxOperations` limits the number of inserted QC
+operations (1,000,000,000 by default). Exceeding the limit emits a diagnostic
+and returns no program.
 
 Python provides the corresponding constructors:
 
@@ -302,11 +303,12 @@ source before writing, so overlapping copies are safe. Constant selections use
 scalar bit operations; selecting a whole register in order uses a register read
 or write. Compound assignments to indexed bits or slices are not supported.
 
-OpenQASM 3 requires each bit or array element to be initialized before it is
-read. A read through a nonconstant index requires the whole source register or
-array to be initialized. Such writes do not prove whole-register or whole-array
-initialization, including measurement writes. Constant selections track
-initialization per element.
+In the default MQT compatibility mode, unwritten OpenQASM 3 bits read as zero,
+including in output registers. Strict mode requires each bit to be initialized
+before it is read or returned. Both modes require array elements to be
+initialized before use. For these checks, a nonconstant index can read any
+element. A write through such an index does not establish which element was
+initialized.
 
 For convenience, import also accepts three-part slices with an omitted final
 bound and measurement between a scalar and a one-element register. Export

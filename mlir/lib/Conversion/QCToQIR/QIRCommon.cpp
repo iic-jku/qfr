@@ -74,6 +74,7 @@
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
@@ -940,17 +941,9 @@ SmallVector<cbit::StoreOp> getFusedStores(qc::MeasureOp measure) {
 /// Static QIR result IDs have no specified initial value.
 static void initializeWritableRegister(cbit::AllocOp alloc,
                                        OpBuilder& builder) {
-  DenseSet<int64_t> assigned;
-  for (auto* user : alloc->getUsers()) {
-    auto store = dyn_cast<cbit::StoreOp>(user);
-    if (!store || store->getBlock() != alloc->getBlock()) {
-      // A read or forwarded handle may observe the register before a store.
-      assigned.clear();
-      break;
-    }
-    if (auto index = getConstantIntValue(store.getIndex())) {
-      assigned.insert(*index);
-    }
+  llvm::SmallDenseSet<int64_t> assigned;
+  if (!cbit::mayObserveInitialZero(alloc, &assigned)) {
+    return;
   }
   builder.setInsertionPointAfter(alloc);
   Value zero;
@@ -961,6 +954,38 @@ static void initializeWritableRegister(cbit::AllocOp alloc,
       }
       auto index = arith::ConstantIndexOp::create(builder, alloc.getLoc(), i);
       cbit::StoreOp::create(builder, alloc.getLoc(), zero, alloc, index);
+    }
+  }
+}
+
+void visitForwardedCBitRegisters(Operation* op,
+                                 function_ref<void(Value, Value)> visit) {
+  if (auto select = dyn_cast<arith::SelectOp>(op)) {
+    if (isa<cbit::RegisterType>(select.getType())) {
+      visit(select.getTrueValue(), select.getResult());
+      visit(select.getFalseValue(), select.getResult());
+    }
+  } else if (auto branch = dyn_cast<BranchOpInterface>(op)) {
+    for (auto [i, successor] : llvm::enumerate(op->getSuccessors())) {
+      auto operands = branch.getSuccessorOperands(i);
+      auto args = successor->getArguments().drop_front(
+          operands.getProducedOperandCount());
+      for (auto [source, dest] :
+           llvm::zip_equal(operands.getForwardedOperands(), args)) {
+        if (isa<cbit::RegisterType>(dest.getType())) {
+          visit(source, dest);
+        }
+      }
+    }
+  } else if (auto regions = dyn_cast<RegionBranchOpInterface>(op)) {
+    RegionBranchSuccessorMapping mapping;
+    regions.getSuccessorOperandInputMapping(mapping);
+    for (const auto& [operand, inputs] : mapping) {
+      if (isa<cbit::RegisterType>(operand->get().getType())) {
+        for (Value input : inputs) {
+          visit(operand->get(), input);
+        }
+      }
     }
   }
 }
@@ -1109,28 +1134,63 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     }
   }
 
-  if (allowComputedOutputs && !state.useWritableResults) {
-    funcOp.walk([&](cbit::StoreOp storeOp) {
-      auto allocOp = storeOp.getReg().getDefiningOp<cbit::AllocOp>();
-      if (allocOp && !storeOp.getValue().getDefiningOp<MeasureOp>()) {
-        auto& reg = state.cregs[state.cregIndices.at(allocOp.getOperation())];
-        reg.booleanStorage = reg.record;
+  std::optional<llvm::EquivalenceClasses<Value>> aliases;
+  const auto useBooleanStorage = [&](Value reg) {
+    auto& output = state.cregs[state.cregIndices.at(reg.getDefiningOp())];
+    if (output.booleanStorage) {
+      return;
+    }
+    output.booleanStorage = true;
+    if (llvm::all_of(reg.getUsers(), [](Operation* user) {
+          return isa<cbit::StoreOp, cbit::LoadOp, func::ReturnOp>(user);
+        })) {
+      return;
+    }
+    if (!aliases) {
+      aliases.emplace();
+      funcOp.walk([&](Operation* op) {
+        visitForwardedCBitRegisters(op, [&](Value source, Value dest) {
+          aliases->unionSets(source, dest);
+        });
+      });
+    }
+    for (Value alias : aliases->members(reg)) {
+      if (auto it = state.cregIndices.find(alias.getDefiningOp());
+          it != state.cregIndices.end() && state.cregs[it->second].record) {
+        state.cregs[it->second].booleanStorage = true;
       }
-    });
+    }
+  };
+
+  if (allowComputedOutputs && !state.useWritableResults) {
+    for (const auto& [alloc, index] : state.cregIndices) {
+      if (!state.cregs[index].record || state.cregs[index].booleanStorage) {
+        continue;
+      }
+      const bool hasComputedStore =
+          llvm::any_of(alloc->getUsers(), [](Operation* user) {
+            auto store = dyn_cast<cbit::StoreOp>(user);
+            return store && !store.getValue().getDefiningOp<MeasureOp>();
+          });
+      if (hasComputedStore ||
+          cbit::mayObserveInitialZero(cast<cbit::AllocOp>(alloc))) {
+        useBooleanStorage(alloc->getResult(0));
+      }
+    }
   }
 
-  const auto preserveStore = [&](size_t registerIndex) {
+  const auto preserveStore = [&](Value reg) {
     if (!allowComputedOutputs) {
       return false;
     }
     if (!state.useWritableResults) {
-      state.cregs[registerIndex].booleanStorage = true;
+      useBooleanStorage(reg);
     }
     return true;
   };
 
   // Destination register and index of each fused measurement.
-  DenseMap<Operation*, std::pair<size_t, Value>> destinations;
+  DenseMap<Operation*, std::pair<Value, Value>> destinations;
   DenseMap<Block*, DenseSet<Operation*>> fusionCandidates;
   funcOp.walk([&](cbit::StoreOp storeOp) {
     auto allocOp = storeOp.getReg().getDefiningOp<cbit::AllocOp>();
@@ -1178,7 +1238,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
                                                measureOp, dominance));
     }
     if (!canFuse) {
-      if (preserveStore(registerIndex)) {
+      if (preserveStore(storeOp.getReg())) {
         return;
       }
       storeOp.emitError("QIR output cannot fuse this measurement/store pair: "
@@ -1189,11 +1249,11 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       return;
     }
     const auto destination =
-        std::pair<size_t, Value>{registerIndex, storeOp.getIndex()};
+        std::pair<Value, Value>{storeOp.getReg(), storeOp.getIndex()};
     const auto [it, inserted] =
         destinations.try_emplace(measureOp.getOperation(), destination);
     if (!inserted && it->second != destination) {
-      if (preserveStore(registerIndex)) {
+      if (preserveStore(storeOp.getReg())) {
         return;
       }
       storeOp.emitError("a measurement result cannot be stored in multiple "
@@ -1205,17 +1265,17 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   if (hasInvalidMemory) {
     return failure();
   }
-  DenseSet<size_t> sharedRegisters;
+  DenseSet<Value> sharedRegisters;
   for (auto* measurement : llvm::make_first_range(state.measuredResults)) {
     if (auto it = destinations.find(measurement); it != destinations.end()) {
       sharedRegisters.insert(it->second.first);
     }
   }
   if (!sharedRegisters.empty()) {
-    DenseMap<std::pair<size_t, int64_t>, Operation*> storedMeasurements;
-    DenseSet<size_t> dynamicStores;
+    DenseMap<std::pair<Value, int64_t>, Operation*> storedMeasurements;
+    DenseSet<Value> dynamicStores;
     for (auto store : consumedStores) {
-      const auto reg = state.cregIndices.at(store.getReg().getDefiningOp());
+      auto reg = store.getReg();
       if (!sharedRegisters.contains(reg)) {
         continue;
       }

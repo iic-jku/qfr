@@ -149,10 +149,8 @@ clients may also pass a nonnegative native `int` to `custom3`.
 DDSIM translates OpenQASM through QC to QCO and uses the same decision-diagram
 simulation as {py:class}`~mqt.core.mlir.QCOProgram`.
 
-OpenQASM 3 output bits are undefined until written, so direct QDMI jobs with a
-partially initialized output register fail during import. The Qiskit backend
-preserves Qiskit's zero-initialized classical-bit semantics by writing every
-classical bit before submitting its generated OpenQASM 3 program.
+DDSIM imports OpenQASM 3 in MQT compatibility mode. Unwritten bits read as zero
+in register comparisons and in the returned samples.
 
 Sampling returns individual bitstrings through `QDMI_JOB_RESULT_SHOTS` and their
 histogram through `QDMI_JOB_RESULT_HIST_KEYS` and `QDMI_JOB_RESULT_HIST_VALUES`.

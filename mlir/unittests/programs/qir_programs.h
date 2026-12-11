@@ -100,12 +100,6 @@ Value repeatedMeasurementToDifferentBits(QIRProgramBuilder& b);
 /// Measures multiple qubits into multiple classical bits.
 Value multipleClassicalRegistersAndMeasurements(QIRProgramBuilder& b);
 
-/// Measures one bit of a two-bit register.
-Value partialMeasurementToRegister(QIRProgramBuilder& b);
-
-/// Measures qubits into a classical register at a dynamic bit index.
-Value dynamicallyIndexedMeasurement(QIRProgramBuilder& b);
-
 /// Measures a single qubit into a single classical bit, without explicitly
 /// allocating a quantum or classical register.
 Value measurementWithoutRegisters(QIRProgramBuilder& b);
@@ -546,9 +540,6 @@ Value ifElse(QIRProgramBuilder& b);
 
 /// Creates a circuit with an if operation with two qubits.
 Value ifTwoQubits(QIRProgramBuilder& b);
-
-/// Creates a circuit that measures a qubit inside an if operation.
-Value ifWithMeasurement(QIRProgramBuilder& b);
 
 /// Creates a circuit with an if operation conditioned on a bit loaded from a
 /// classical bit register.
