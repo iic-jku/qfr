@@ -31,6 +31,9 @@ class Context {
 public:
   Context(qdmi::Device device, mlir::TargetEnvironment environment,
           CustomJobParameters defaults = {});
+  /// Reuse an open session and target snapshot with a new set of job
+  /// parameters.
+  Context(const Context& source, CustomJobParameters parameters);
   virtual ~Context() = default;
   Context(const Context&) = delete;
   Context& operator=(const Context&) = delete;

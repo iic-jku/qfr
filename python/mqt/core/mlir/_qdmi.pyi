@@ -53,6 +53,12 @@ class Context:
     ) -> None:
         """Create an execution context from an open device with optional default job parameters."""
 
+    def with_parameters(
+        self,
+        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None,
+    ) -> Context:
+        """Reuse the device and target snapshot with new job parameters."""
+
     @property
     def environment(self) -> mqt.core.mlir.TargetEnvironment[mqt.core.mlir.CompiledProgram]:
         """Target environment used to compile programs for this context."""
@@ -73,7 +79,6 @@ class Context:
         num_shots: int,
         *,
         seed: int | None = None,
-        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
         destination: mqt.core.mlir.TargetEnvironment | None = None,
     ) -> mqt.core.qdmi.Job | None:
         """Submit a compatible group, returning None if the provider declines it.
@@ -82,8 +87,6 @@ class Context:
             programs: Programs with one payload format.
             num_shots: Nonnegative shot count applied to every program.
             seed: Optional base seed for the program group.
-            custom_parameters: Provider-specific parameters keyed by slot. Omit to use
-                the context defaults.
             destination: Validated destination from prepare, or this context's snapshot.
         """
 
@@ -94,7 +97,6 @@ class Context:
         num_shots: int,
         *,
         seed: int | None = None,
-        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
     ) -> bool:
         """Check whether the device accepts a job of this size without submitting it.
 
@@ -103,8 +105,6 @@ class Context:
             count: Positive number of programs in the job.
             num_shots: Nonnegative shot count applied to every program.
             seed: Optional base seed for the program group.
-            custom_parameters: Provider-specific parameters keyed by slot. Omit to use
-                the context defaults.
 
         Returns:
             False if the device declines this format and count with these parameters.

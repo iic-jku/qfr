@@ -28,11 +28,12 @@ from qiskit.circuit import (
 )
 from qiskit.circuit.library import CU3Gate, CUGate
 from qiskit.quantum_info import Operator, SparsePauliOp
-from typing_extensions import override
 
+from mqt.core import ddsim
 from mqt.core.mlir import CompiledProgram, serialize_program
 from mqt.core.plugins.qiskit import (
     CircuitValidationError,
+    DDSIMBackend,
     QDMIBackend,
     TranslationError,
     UnsupportedOperationError,
@@ -45,10 +46,6 @@ pytestmark = pytest.mark.usefixtures("mock_device_snapshot")
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
-
-    from qiskit.providers import Options
-
-    from mqt.core.typing import QDMIJobParameters
 
 
 class MockQDMIDevice:
@@ -267,6 +264,7 @@ class MockQDMIDevice:
             operations: List of operation names. Defaults to common gates.
             coupling_map: Coupling map as list of (control, target) pairs. None means all-to-all.
         """
+        self.id = "mock.device"
         self._name = name
         self._version = version
         self._num_qubits = num_qubits
@@ -632,64 +630,20 @@ def test_backend_validation_uses_inverse_mapping() -> None:
     assert backend.run(circuit, shots=100).result().success
 
 
-class ExecutionOptionsBackend(QDMIBackend):
-    """Test device-specific option encoding without vendor dependencies."""
-
-    @classmethod
-    @override
-    def _default_options(cls) -> Options:
-        options = super()._default_options()
-        options.update_options(execution_mode="default")
-        return options
-
-    @override
-    def _job_parameters(self, *, execution_mode: str = "default") -> QDMIJobParameters:
-        if execution_mode not in {"default", "selected"}:
-            msg = "Invalid execution_mode"
-            raise CircuitValidationError(msg)
-        return {CustomJobParameter.CUSTOM1: execution_mode}
-
-
-def test_execution_options_defaults_overrides_and_validation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Encode resolved options for each circuit without mutating defaults."""
-    device = MockQDMIDevice(num_qubits=1)
-    backend = ExecutionOptionsBackend(device)  # ty: ignore[invalid-argument-type]
-    submit = Mock(return_value=device.MockJob(num_clbits=1, shots=3))
-    monkeypatch.setattr(device, "submit_job", submit)
-    circuit = QuantumCircuit(1, 1)
-    circuit.measure(0, 0)
-    backend.set_options(execution_mode="selected")
-    backend.run([circuit, circuit], shots=3)
-    assert submit.call_count == 2
-    assert all(
-        call.kwargs["custom_parameters"][CustomJobParameter.CUSTOM1] == "selected" for call in submit.call_args_list
-    )
-    backend.run(circuit, execution_mode="default")
-    assert submit.call_args.kwargs["custom_parameters"][CustomJobParameter.CUSTOM1] == "default"
-    assert backend.options.execution_mode == "selected"
-    submit.reset_mock()
-    with pytest.raises(CircuitValidationError, match="Invalid execution_mode"):
-        backend.run([circuit, circuit], execution_mode="invalid")
-    with pytest.raises(CircuitValidationError, match="Unsupported execution options: typo"):
-        backend.run(circuit, typo=True)
-    submit.assert_not_called()
-
-
 def test_execution_options_survive_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     """A replacement keeps submitted options despite backend or caller mutations."""
     device = MockQDMIDevice(num_qubits=1)
-    backend = ExecutionOptionsBackend(device)  # ty: ignore[invalid-argument-type]
+    backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type]
     failed = device.MockJob(num_clbits=1, shots=3)
     failed._status = QDMIJobHandle.Status.FAILED  # ruff:ignore[private-member-access] Simulate a failed job.
     submit = Mock(side_effect=[failed, device.MockJob(num_clbits=1, shots=3)])
     monkeypatch.setattr(device, "submit_job", submit)
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
-    backend.set_options(execution_mode="selected")
     parameters = {CustomJobParameter.CUSTOM1: b"\x00\xff"}
-    monkeypatch.setattr(backend, "_job_parameters", lambda **_options: parameters)
+    backend.set_options(custom_parameters=parameters)
     job = backend.run(circuit, shots=3, max_retries=1)
-    backend.set_options(execution_mode="default")
+    backend.set_options(custom_parameters=None)
     parameters[CustomJobParameter.CUSTOM1] = b"changed"
     job.result()
     assert [call.kwargs["custom_parameters"][CustomJobParameter.CUSTOM1] for call in submit.call_args_list] == [
@@ -702,8 +656,8 @@ def test_execution_options_survive_retry(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_primitives_forward_backend_execution_options(monkeypatch: pytest.MonkeyPatch, primitive: str) -> None:
     """Native primitives preserve backend defaults; sampler accepts run overrides."""
     device = MockQDMIDevice(num_qubits=1)
-    backend = ExecutionOptionsBackend(device)  # ty: ignore[invalid-argument-type]
-    backend.set_options(execution_mode="selected")
+    monkeypatch.setattr(ddsim, "open_device", lambda _width: device)
+    backend = DDSIMBackend(max_workers=2)
     job = device.MockJob(num_clbits=1, shots=4)
     monkeypatch.setattr(job, "get_shots", lambda _program_index=0: ["0"] * 4)
     submit = Mock(return_value=job)
@@ -712,14 +666,14 @@ def test_primitives_forward_backend_execution_options(monkeypatch: pytest.Monkey
     if primitive == "sampler":
         circuit.measure_all()
         backend.sampler().run([circuit], shots=4).result()
-        assert submit.call_args.kwargs["custom_parameters"][CustomJobParameter.CUSTOM1] == "selected"
-        sampler = backend.sampler(run_options={"execution_mode": "default"})
+        assert submit.call_args.kwargs["custom_parameters"][CustomJobParameter.CUSTOM3] == 2
+        sampler = backend.sampler(run_options={"max_workers": 1})
         sampler.run([circuit], shots=4).result()
-        expected = "default"
+        expected = 1
     else:
         backend.estimator().run([(circuit, SparsePauliOp("Z"))], precision=0.5).result()
-        expected = "selected"
-    assert submit.call_args.kwargs["custom_parameters"][CustomJobParameter.CUSTOM1] == expected
+        expected = 2
+    assert submit.call_args.kwargs["custom_parameters"][CustomJobParameter.CUSTOM3] == expected
 
 
 def test_declared_options_without_encoding_are_rejected() -> None:

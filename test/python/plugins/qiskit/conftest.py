@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from copy import copy
 from numbers import Integral
 from typing import TYPE_CHECKING, Any, cast
 
@@ -122,6 +123,12 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
         def __init__(self, device: Device) -> None:
             self.device = device
             self.environment = TargetEnvironment.from_device(device)
+            self.parameters: QDMIJobParameters | None = None
+
+        def with_parameters(self, custom_parameters: QDMIJobParameters) -> FakeContext:
+            context = copy(self)
+            context.parameters = dict(custom_parameters)
+            return context
 
         def prepare(self, programs: tuple[CompiledProgram, ...]) -> dict[ProgramFormat, TargetEnvironment]:
             destinations: dict[ProgramFormat, TargetEnvironment] = {}
@@ -151,11 +158,10 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
             *,
             destination: TargetEnvironment | None = None,
             seed: int | None = None,
-            custom_parameters: QDMIJobParameters | None = None,
         ) -> Job | None:
             assert seed is None
             return submit_programs(
-                self.device, programs, num_shots, destination=destination, custom_parameters=custom_parameters
+                self.device, programs, num_shots, destination=destination, custom_parameters=self.parameters
             )
 
         @staticmethod

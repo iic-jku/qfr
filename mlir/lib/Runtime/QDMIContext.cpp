@@ -39,6 +39,9 @@ Context::Context(qdmi::Device device, mlir::TargetEnvironment environment,
   }
 }
 
+Context::Context(const Context& source, CustomJobParameters parameters)
+    : Context(source.device_, source.environment_, std::move(parameters)) {}
+
 qdmi::JobParameters Context::jobParameters(size_t shots,
                                            std::optional<uint32_t> seed) const {
   return {.shots = shots, .seed = seed, .custom = defaults_};

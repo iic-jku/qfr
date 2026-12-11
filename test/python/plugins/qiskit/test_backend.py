@@ -29,6 +29,7 @@ from qiskit.circuit.library import UnitaryGate
 from qiskit.providers import JobStatus
 from test_mock_backend import MockQDMIDevice
 
+from mqt.core import ddsim
 from mqt.core.mlir import (
     CompiledProgram,
     CompilerTarget,
@@ -818,7 +819,7 @@ def test_explicit_none_clears_backend_seed() -> None:
     """Omitting the run option inherits the backend seed, including zero."""
     backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
     assert "seed_simulator" in backend.options
-    backend.set_options(seed_simulator=0)
+    backend.set_options(seed_simulator=0, custom_parameters=ddsim.job_parameters(max_workers=1))
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
     inherited = backend.run(circuit, shots=1).entries[0].attempts[0].handle
@@ -853,8 +854,10 @@ def test_ddsim_validates_declared_options_before_submission() -> None:
     circuit = QuantumCircuit(1)
     with pytest.raises(CircuitValidationError, match="max_workers"):
         backend.run(circuit, max_workers=-1)
-    backend.options.update_options(unmapped=True)
-    with pytest.raises(CircuitValidationError, match="unmapped"):
+    with pytest.raises(CircuitValidationError, match="Unsupported execution options: typo"):
+        backend.run(circuit, typo=True)
+    backend.options.update_options(capture_qir_output=True)
+    with pytest.raises(CircuitValidationError, match="capture_qir_output"):
         backend.run(circuit)
     assert backend.last_job is None
 

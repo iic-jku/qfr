@@ -92,6 +92,8 @@ class QDMIJob(JobV1):
         self._backend: QDMIBackend = backend
         self._programs = tuple(programs)
         self._context = backend._context  # ruff:ignore[private-member-access] Shared native execution context.
+        if job_parameters is not None:
+            self._context = self._context.with_parameters(job_parameters)
         for program in self._programs:
             if getattr(program, "_qiskit_header", {}) is None:
                 msg = "Classical registers must partition circuit.clbits in register order for Qiskit results."
@@ -114,7 +116,6 @@ class QDMIJob(JobV1):
         ]
         self._shots = shots
         self._memory = memory
-        self._job_parameters = dict(job_parameters or {})
         self._result: Result | None = None
         self._result_layouts = tuple(program.result_layout for program in self._programs)
         for header, layout in zip(self._headers, self._result_layouts, strict=True):
@@ -147,7 +148,6 @@ class QDMIJob(JobV1):
             self._shots,
             destination=self._destinations[programs[0].program_format],
             seed=self._batch.seed_for(indices[0]),
-            custom_parameters=self._job_parameters,
         )
 
     def _supports_programs(self, indices: Sequence[int]) -> bool:
@@ -157,7 +157,6 @@ class QDMIJob(JobV1):
             len(indices),
             self._shots,
             seed=self._batch.seed_for(indices[0]),
-            custom_parameters=self._job_parameters,
         )
 
     def collect(self) -> tuple[BatchEntry[ExperimentResult], ...]:

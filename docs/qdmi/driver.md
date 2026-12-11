@@ -249,7 +249,10 @@ for device_id in device_ids():
 All session keywords map to standard QDMI parameters. They are `token`,
 `auth_file`, `auth_url`, `username`, `password`, `project_id`, and
 `custom_parameters` keyed by `CustomSessionParameter`. The selected driver
-defines validation, precedence, and the meaning of these values.
+defines validation, precedence, and the meaning of these values. Unsupported
+custom slots raise an error. To configure an individual device on the built-in
+driver, use `builtin_driver.open_device` or a provider helper such as
+`ddsim.open_device(num_qubits=2)` instead of setting driver session slots.
 
 Use `Device.is_fully_connected()` to check whether every ordered pair of
 distinct sites is coupled. Use `Operation.is_applicable_everywhere()` to check

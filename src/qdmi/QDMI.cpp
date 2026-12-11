@@ -1555,7 +1555,9 @@ Expected<Session> Session::create(const SessionConfig& config) {
     const auto status = session.api().session_set_parameter(
         session.session_->handle.get(), param, value->size() + 1U,
         value->c_str());
-    if (status == QDMI_ERROR_NOTSUPPORTED) {
+    // Authentication fields are optional. Never silently drop a custom slot.
+    if (status == QDMI_ERROR_NOTSUPPORTED &&
+        param < QDMI_SESSION_PARAMETER_MAX) {
       llvm::errs() << llvm::formatv(
           "[mqt-core] [info] Session parameter {0} not supported (skipped)\n",
           qdmi::toString(param));

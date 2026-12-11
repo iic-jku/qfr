@@ -51,12 +51,12 @@ def test_device_ids() -> None:
     assert device_ids() == Session().device_ids
 
 
-def test_custom_session_parameters(capfd: pytest.CaptureFixture[str]) -> None:
-    """Apply typed session slots through each session entry point."""
+def test_custom_session_parameters() -> None:
+    """Only the configured opener can set device slots on the built-in driver."""
     device_id = "mqt.ddsim.default"
     parameters = MappingProxyType({CustomSessionParameter.CUSTOM1: "2"})
-    Session(custom_parameters=parameters)
-    assert "Session parameter CUSTOM1" in capfd.readouterr().err
+    with pytest.raises(RuntimeError, match="CUSTOM1"):
+        open_device(device_id, custom_parameters=parameters)
     assert builtin_driver.open_device(device_id, custom_parameters=parameters).qubits_num() == 2
 
 

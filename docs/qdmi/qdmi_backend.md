@@ -241,7 +241,12 @@ job ID alone cannot recover frontend outputs.
 
 ### Device-specific execution options
 
-Backend subclasses declare options in `_default_options`. The backend passes
+For a generic `QDMIBackend`, including one returned by discovery, pass a slot
+mapping with `backend.run(circuit, custom_parameters=parameters)`. The job keeps
+a copy for retries. Provider backends expose named options instead, for example
+`DDSIMBackend(max_workers=1)` or `backend.run(circuit, max_workers=1)`.
+
+Backend subclasses declare named defaults in `_job_options`. The backend passes
 their effective values as keyword arguments to `_job_parameters` once per run. A
 provider can use its direct submission helper here, as DDSIM does with
 `_job_parameters = staticmethod(ddsim.job_parameters)`. The helper returns a

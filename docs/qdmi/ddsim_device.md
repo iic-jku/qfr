@@ -17,8 +17,9 @@ Compile a Bell circuit and sample its measurements. The same job returns the
 statevector that produced those samples.
 
 ```{code-cell} ipython3
+from mqt.core import ddsim
 from mqt.core.mlir import submit_program
-from mqt.core.qdmi import ProgramFormat, open_ddsim_device
+from mqt.core.qdmi import ProgramFormat
 
 bell_qasm = """OPENQASM 3.1;
 include "stdgates.inc";
@@ -29,7 +30,7 @@ cx q[0], q[1];
 result = measure q;
 """
 
-device = open_ddsim_device(2)
+device = ddsim.open_device(2)
 job = submit_program(bell_qasm, target=device, program_format=ProgramFormat.QASM3)
 job.wait()
 print(job.get_counts())
@@ -48,8 +49,8 @@ retrieved result when it is needed more than once.
 ## Session width
 
 Set the session width to the maximum number of qubits your program needs.
-{py:func}`~mqt.core.qdmi.open_ddsim_device` accepts an integer from 1 to 65,535.
-Omit it to use the configured width, which defaults to 65,535.
+`ddsim.open_device` accepts an integer from 1 to 65,535. Omit it to use the
+configured width, which defaults to 65,535.
 
 ```python
 from mqt.core import ddsim

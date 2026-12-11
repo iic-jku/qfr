@@ -197,7 +197,6 @@ class QDMIDevice(Device):
             except (IndexError, RuntimeError, ValueError) as exc:
                 msg = f"Failed to open QDMI device '{device_id}': {exc}"
                 raise ConfigurationError(msg) from exc
-        self._device_id = device_id
         device_name = device_id or self._qdmi_device.name()
 
         num_qubits = self._qdmi_device.qubits_num()
@@ -229,9 +228,9 @@ class QDMIDevice(Device):
         self._execution_time = 0.0
 
     @property
-    def device_id(self) -> str | None:
-        """Stable QDMI device ID, if the device was opened by ID."""
-        return self._device_id
+    def device_id(self) -> str:
+        """Stable ID of the open QDMI device."""
+        return self._qdmi_device.id
 
     @property
     def qdmi_device(self) -> QDMIDeviceHandle:
@@ -386,4 +385,3 @@ class DDSIMDevice(QDMIDevice):
             max_retries=max_retries,
             compile_options=compile_options,
         )
-        self._device_id = device.id
