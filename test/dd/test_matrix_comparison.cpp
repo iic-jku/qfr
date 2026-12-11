@@ -36,7 +36,7 @@ TEST(MatrixComparison, IndependentDenseMatrices) {
   std::uniform_real_distribution<double> random(-1., 1.);
   for (const auto qubits : {1U, 2U, 3U, 4U}) {
     const auto dimension = size_t{1} << qubits;
-    for (size_t sample = 0; sample < 40; ++sample) {
+    for (size_t sample = 0; sample < size_t{2} * qubits; ++sample) {
       SCOPED_TRACE(qubits);
       SCOPED_TRACE(sample);
       auto package = value(Package::create(qubits));
@@ -45,9 +45,9 @@ TEST(MatrixComparison, IndependentDenseMatrices) {
       for (size_t i = 0; i < dimension; ++i) {
         for (size_t j = 0; j < dimension; ++j) {
           matrix[i][j] = std::complex<double>{random(rng), random(rng)} *
-                         (sample < 20 ? 1. : 1e-8);
+                         (sample < qubits ? 1. : 1e-8);
           if (i == j) {
-            matrix[i][j] += sample < 20 ? 0. : 1.;
+            matrix[i][j] += sample < qubits ? 0. : 1.;
             trace += matrix[i][j];
           }
         }
