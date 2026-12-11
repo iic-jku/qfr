@@ -180,21 +180,26 @@ private:
     return success();
   }
 
-  FailureOr<ArrayRef<size_t>> sites(Operation& op, ValueRange values,
-                                    Indices& combined) {
-    for (auto value : values) {
-      auto it = references_.find(value);
-      if (it == references_.end() ||
-          (hasDeallocated_ && llvm::any_of(it->second, [&](size_t i) {
-             return sites_[i].released;
-           }))) {
-        return op.emitOpError(
-            "requires live, statically known qubit references");
+  FailureOr<ArrayRef<size_t>> liveSites(Operation& op, Value value) {
+    auto refs = references_.lookup(value);
+    if (refs.empty() || (hasDeallocated_ && llvm::any_of(refs, [&](size_t i) {
+                           return sites_[i].released;
+                         }))) {
+      return op.emitOpError("requires live, statically known qubit references");
+    }
+    return refs;
+  }
+
+  FailureOr<ArrayRef<size_t>> sites(Operation& op, Indices& combined) {
+    for (auto value : op.getOperands()) {
+      auto refs = liveSites(op, value);
+      if (failed(refs)) {
+        return failure();
       }
-      if (values.size() == 1) {
-        return it->second;
+      if (op.getNumOperands() == 1) {
+        return *refs;
       }
-      llvm::append_range(combined, it->second);
+      llvm::append_range(combined, *refs);
     }
     return ArrayRef<size_t>(combined);
   }
@@ -240,16 +245,16 @@ private:
     } else if ((name == "quake.relax_size" || name == "quake.concat") &&
                op.getNumResults() == 1) {
       Indices combined;
-      auto refs = sites(op, op.getOperands(), combined);
+      auto refs = sites(op, combined);
       if (failed(refs)) {
         return failure();
       }
-      auto resultWidth = width(op.getResult(0).getType());
-      if (!refs->empty() &&
-          ((name == "quake.relax_size" && op.getNumOperands() == 1 &&
-            quakeType(op.getResult(0).getType()) == "veq<?>") ||
-           (name == "quake.concat" && resultWidth &&
-            *resultWidth == refs->size()))) {
+      auto type = op.getResult(0).getType();
+      const bool unsized = quakeType(type) == "veq<?>";
+      if (!refs->empty() && ((name == "quake.relax_size" &&
+                              op.getNumOperands() == 1 && unsized) ||
+                             (name == "quake.concat" &&
+                              (unsized || width(type) == refs->size())))) {
         if (op.getNumOperands() > 1) {
           *refs = refs->copy(referenceStorage_);
         }
@@ -268,7 +273,7 @@ private:
 
   LogicalResult translateEffect(Operation& op, StringRef name) {
     Indices combined;
-    auto refs = sites(op, op.getOperands(), combined);
+    auto refs = sites(op, combined);
     if (failed(refs)) {
       return failure();
     }
@@ -358,50 +363,46 @@ private:
       }
       parameters.push_back(builder_.floatConstant(*constant));
     }
-    Indices combinedControls, combinedTargets;
-    auto controls =
-        sites(op, op.getOperands().slice(sizes[0], sizes[1]), combinedControls);
-    auto targets =
-        sites(op, op.getOperands().take_back(sizes[2]), combinedTargets);
-    if (failed(controls) || failed(targets)) {
-      return failure();
-    }
-    llvm::SmallDenseSet<size_t> distinct;
-    for (auto index : llvm::concat<const size_t>(*controls, *targets)) {
-      if (!distinct.insert(index).second) {
-        return op.emitOpError("aliases a gate control or target");
-      }
-      if (sites_[index].measured) {
-        return op.emitOpError("acts on a measured qubit");
-      }
-    }
-    const auto targetCount = phase ? 1 : gate->targetCount;
-    const bool broadcast = !phase && targetCount == 1;
-    if (targets->size() != targetCount && (!broadcast || targets->empty())) {
-      return op.emitOpError("wrong number of gate targets");
-    }
     auto adjoint = op.getAttr("is_adj");
     auto mask = op.getAttr("negated_qubit_controls");
     auto negative = dyn_cast_or_null<DenseBoolArrayAttr>(mask);
     if ((adjoint && !isa<UnitAttr>(adjoint)) ||
-        (mask && (!negative || negative.size() != sizes[1] ||
-                  static_cast<size_t>(sizes[1]) != controls->size()))) {
+        (mask && (!negative || negative.size() != sizes[1]))) {
       return op.emitOpError("invalid Quake gate modifier");
     }
-    SmallVector<Value> openControls, controlValues;
-    for (auto [i, index] : llvm::enumerate(*controls)) {
-      auto qubit = sites_[index].qubit;
-      controlValues.push_back(qubit);
-      if (negative && negative[i]) {
-        openControls.push_back(qubit);
+    // Quake assigns one polarity to each control operand, including registers.
+    SmallVector<Value> controlValues, openControls, targetValues;
+    llvm::SmallDenseSet<size_t> distinct;
+    for (auto [i, operand] :
+         llvm::enumerate(op.getOperands().drop_front(sizes[0]))) {
+      auto refs = liveSites(op, operand);
+      if (failed(refs)) {
+        return failure();
+      }
+      const bool control = std::cmp_less(i, sizes[1]);
+      for (auto index : *refs) {
+        if (!distinct.insert(index).second) {
+          return op.emitOpError("aliases a gate control or target");
+        }
+        const auto& site = sites_[index];
+        if (site.measured) {
+          return op.emitOpError("acts on a measured qubit");
+        }
+        (control ? controlValues : targetValues).push_back(site.qubit);
+        if (control && negative && negative[i]) {
+          openControls.push_back(site.qubit);
+        }
       }
     }
-    // Quake phase is exp(iθ) times the identity on its target. QC gphase
-    // represents that scalar directly, including inside a control region.
-    SmallVector<Value> targetValues;
-    if (!phase) {
-      targetValues = llvm::map_to_vector(
-          *targets, [&](size_t index) { return sites_[index].qubit; });
+    const bool broadcast = gate->targetCount == 1;
+    // Quake attaches its scalar phase to a target. QC gphase has no target.
+    const auto expected = phase ? 1 : gate->targetCount;
+    if (targetValues.empty() ||
+        (!broadcast && targetValues.size() != expected)) {
+      return op.emitOpError("wrong number of gate targets");
+    }
+    if (phase) {
+      targetValues.clear();
     }
     builder_.withGateModifiers(
         controlValues, targetValues, openControls, static_cast<bool>(adjoint),
