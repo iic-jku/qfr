@@ -72,15 +72,15 @@ Its {py:meth}`~mqt.core.mlir.QIRProgram.to_llvm_ir` method consumes it and
 returns LLVM assembly. Here, `copy=True` keeps the program for bitcode export
 below. The entry-point attributes identify `base_profile`, the output schema,
 and the required static qubit and result capacities. The module flags identify
-the minimum required QIR version and whether dynamic resource management is
-used. By default, Base Profile programs use QIR 2.0. Adaptive programs use 2.1
-when they require dynamic qubit or result allocation, or runtime arrays; other
-Adaptive programs use 2.0. Output labels and ordinary output-array records do
-not require 2.1. A target environment can constrain accepted versions, for
-example `>=2,<3`. Compilation selects the lowest known version that satisfies
-the program and target; a range of `>=2.1,<3` therefore emits 2.1 even for a
-program with only static resources. A bare numeric target version remains a
-same-major upper bound.
+the selected QIR version and whether the program allocates resources
+dynamically. The compiler selects the lowest supported version that meets both
+the program's requirements and the target's version range. Static programs can
+use QIR 2.0. Dynamic qubit or result allocation and runtime arrays require 2.1.
+Output labels and `array_record_output` work with either version. Recording an
+entire Result array with `result_array_record_output` requires 2.1.
+
+A target range of `>=2.1,<3` selects 2.1 even for a static program. A bare
+version such as `2.1` sets an upper bound within the same major version.
 
 For a custom pipeline, a {py:class}`~mqt.core.mlir.QCProgram` also provides
 `to_qir(QIRProfile.BASE)` and `to_qir(QIRProfile.ADAPTIVE)`. These conversions
@@ -337,7 +337,11 @@ outputs.
 Base Profile requires every recorded bit to come from a measurement. Static QIR
 Results have no specified initial value. When a read or output can observe an
 initial zero, Adaptive compilation initializes the register in Boolean storage
-or writes the zero to its Result slots on targets that support writable Results.
+or writes zero to the Result slots. The compiler uses the optional
+[writable results extension](https://github.com/qir-alliance/qir-spec/blob/main/specification/profiles/Adaptive_Profile.md#bullet-12-writable-measurement-results)
+only when the target accepts QIR 2.1 and explicitly supports both
+`qir.writable-results` and `qir.arrays`. The latter capability allows the
+compiler to record the returned register as a Result array.
 
 Measurements and CBit allocations must be in the entry function. A returned
 scalar measurement can share Result storage with a register only when constant
@@ -387,28 +391,21 @@ QIR-Runner Pauli-axis operation named `r` is not part of MQT's QIS.
 
 ### Program data and result access
 
-The QDMI Device accepts jobs in the following program formats: QASM2, QASM3, QIR
-Base/Adaptive Profile Module (LLVM bitcode), and QIR Base/Adaptive Profile
-String (LLVM assembly).
+The {doc}`DDSIM device <../qdmi/ddsim_device>` accepts OpenQASM 2 and 3 and both
+QIR profiles as LLVM assembly or bitcode. For other QDMI devices, use
+`Device::supportsJob` to check the format, program count, and job parameters
+without submitting a job.
 
-QDMI C++ applications pass a `std::string` to `Device::submitJob` for a text
-program, or a `std::span<const std::byte>` for a binary module. The same method
-accepts a span of text or binary programs for a multi-program job.
-`Device::supportsJob` checks whether the device accepts a format, program count,
-and set of job parameters without sending programs or submitting a job. Text
-includes the required terminator once; binary programs preserve their exact
-bytes, including embedded nulls. `Job::getProgramBytes()` retrieves those bytes
-without interpreting their contents or removing terminal null bytes.
-`Job::getProgram()` retrieves null-terminated text. It rejects known binary and
-non-text formats based on their QDMI format identifier, even if their data
-happens to end in a null byte.
+Pass LLVM assembly as a `std::string` to `Device::submitJob` or a Python `str`
+to `Device.submit_job`. For bitcode, use `std::span<const std::byte>` or Python
+`bytes`. Both APIs accept sequences of programs. The Python `num_shots` argument
+is optional for device-defined formats that encode the repetition count in the
+program.
 
-The Python API follows the same distinction: pass `str` or `bytes` to
-`Device.submit_job` for one program, or a sequence of either type for multiple
-programs. `Job.get_program(bytes)` returns the exact program bytes. By default,
-`Job.get_program()` decodes a null-terminated text program and rejects known
-binary or non-text formats. The `num_shots` argument is optional for
-device-defined formats that encode their repetition count in the program.
+Use `Job::getProgramBytes()` or `Job.get_program(bytes)` to read the exact
+bytes, including embedded or trailing nulls. Text includes its terminator.
+`Job::getProgram()` and `Job.get_program()` read null-terminated text and reject
+known binary formats even if the data ends in a null byte.
 
 Direct host functions called by the JIT must obey their declared ABI and must
 not throw. Host function pointers cannot be sent to a DDSIM worker because they
@@ -426,23 +423,17 @@ random-number generator, and output settings. QIR jobs can therefore execute
 concurrently without sharing measurements or output records. DDSIM records
 result bits directly and formats textual records only when capture is enabled.
 
-The JIT checks for terminal sampling before native code generation. When the
-first check fails, it simplifies the sampling program with LLVM's O1 module
-pipeline and checks again. Inlining a helper can expose a terminal circuit.
-Automatic loop unrolling is disabled. State extraction skips this O1 pipeline.
-Exported QIR uses profile-preserving cleanup, including promotion of local
-classical storage to SSA values.
-
 ### Sampling and state extraction
 
 Sampling supports Base and Adaptive formats. For either profile with an acyclic,
 unconditional entry path, constant gate arguments, terminal Z measurements and
 scalar result records, DDSIM prepares the DD once and samples it for all shots.
 The runtime preserves repeated or reordered results, constant numeric records,
-and tuple or array headers. Classical memory accesses, helper calls, or
-conditional branches that survive simplification exclude this terminal
-optimization. Resets, dynamic resources, global destructors, Boolean output
-records, and generic controlled argument arrays also exclude it.
+and tuple or array headers. The JIT can recognize a terminal circuit after
+inlining a helper. Classical memory accesses, helper calls, or conditional
+branches that remain after simplification exclude this optimization. So do
+resets, dynamic resources, global destructors, Boolean output records, and
+generic controlled argument arrays.
 
 With capture disabled, `JitSession::sampleCounts` can group shots by measurement
 outcome and replay their common execution path. Eligible programs can use stack
@@ -452,16 +443,17 @@ created and released in its basic block. General heap use, remaining helper
 calls, lifecycle hooks, native effects and pointer-address observations require
 per-shot execution.
 
-Programs without result reads or explicit resets can defer measurements,
-including those recorded in dynamic result arrays, and sample the histogram from
-one retained state. With temporary controlled-gate arguments, the JIT first
-checks that every path finishes its gates and qubit allocations before the first
-measurement or qubit release. If this check fails, DDSIM can run shots in
-parallel. Programs with result reads or resets can instead share measurement
-paths within each worker. Runtime checks guard measured wires and qubit reuse.
+For counts alone, the JIT can also try to defer measurements and sample a
+histogram from one retained state. This works with dynamic result arrays. A
+classical write replaces the corresponding measurement in the output. Reads and
+resets rule out this shortcut. For temporary controlled-gate arguments, the JIT
+checks that gates and qubit allocations finish before the first measurement or
+release on every path. If a gate uses a measured wire or an allocation reuses a
+released wire, the runtime discards the trial and falls back to grouped or
+per-shot execution.
 
-A fixed seed reproduces outcomes for the same execution path; sequences need not
-match across different sampling algorithms or software versions.
+A fixed seed reproduces outcomes on the same execution path. Sequences can
+differ across sampling algorithms and software versions.
 
 When provided for static resources, `required_num_qubits` and
 `required_num_results` specify capacities, and out-of-range IDs are rejected.
