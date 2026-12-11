@@ -3230,7 +3230,7 @@ TEST(DDPackageTest, ReduceAncillaIdentityAfterLastNode) {
   const auto dd = value(Package::create(2));
   auto const xGate = getDD(TestGate(1, Fixture::X), *dd);
   dd->incRef(xGate);
-  const auto outputDD = dd->reduceAncillae(xGate, {true, false});
+  const auto outputDD = dd->reduceAncillae(xGate, {true});
 
   const auto outputMatrix = value(dd::getMatrix(outputDD, dd->qubits()));
   const auto expected =
@@ -3255,6 +3255,26 @@ TEST(DDPackageTest, ReduceAncillaIdentityBetweenTwoNodes) {
       {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
   };
   EXPECT_EQ(outputMatrix, expected);
+}
+
+TEST(DDPackageTest, ReductionHandlesScalarsAndShortMasks) {
+  auto dd = value(Package::create(2));
+  auto scalar = value(makeStateFromVector({{0., -2.}}, *dd));
+  const auto magnitude = dd->reduceGarbage(scalar, {}, true);
+  dd->garbageCollect(true);
+  EXPECT_EQ(value(getValueByIndex(magnitude, 0)), 2.);
+  EXPECT_TRUE(
+      dd->reduceGarbage(mEdge::zero(), {}, true, true).isZeroTerminal());
+  const auto phase = mEdge::terminal(dd->cn.lookup(0., 2.));
+  dd->incRef(phase);
+  const auto absolute = dd->reduceGarbage(phase, {}, true, true);
+  dd->garbageCollect(true);
+  EXPECT_EQ(value(getValueByIndex(absolute, 0, 0, 0)), 2.);
+  EXPECT_TRUE(dd->getRootSet<mNode>().contains(phase));
+
+  auto state = value(makeStateFromVector({0., 0., 0., {0., -1.}}, *dd));
+  const auto normalized = dd->reduceGarbage(state, {}, true);
+  EXPECT_EQ(value(getVector(normalized)), (CVec{0., 0., 0., 1.}));
 }
 
 TEST(DDPackageTest, ReduceGarbageIdentity) {
@@ -3299,7 +3319,7 @@ TEST(DDPackageTest, ReduceGarbageIdentityAfterLastNode) {
   auto const xGate = getDD(TestGate(1, Fixture::X), *dd);
   dd->incRef(xGate);
 
-  auto outputDD = dd->reduceGarbage(xGate, {true, false});
+  auto outputDD = dd->reduceGarbage(xGate, {true});
 
   auto outputMatrix = value(dd::getMatrix(outputDD, dd->qubits()));
   auto expected = CMat{{0, 0, 1, 1}, {0, 0, 0, 0}, {1, 1, 0, 0}, {0, 0, 0, 0}};
@@ -3307,7 +3327,7 @@ TEST(DDPackageTest, ReduceGarbageIdentityAfterLastNode) {
 
   // test also for non-regular garbage reduction as well
   dd->incRef(xGate);
-  outputDD = dd->reduceGarbage(xGate, {true, false}, false);
+  outputDD = dd->reduceGarbage(xGate, {true}, false);
 
   outputMatrix = value(dd::getMatrix(outputDD, dd->qubits()));
   expected = CMat{{0, 0, 1, 0}, {0, 0, 1, 0}, {1, 0, 0, 0}, {1, 0, 0, 0}};
