@@ -89,6 +89,28 @@ static std::optional<size_t> referenceIndex(Operation& op) {
   return rawIndex.getValue().getZExtValue();
 }
 
+static const qc::StandardGateDescriptor* lookupQuakeGate(StringRef name) {
+  using Gate = qc::StandardGate;
+  const auto gate = llvm::StringSwitch<std::optional<Gate>>(name)
+                        .Case("h", Gate::H)
+                        .Case("phase", Gate::GPhase)
+                        .Case("phased_rx", Gate::R)
+                        .Case("r1", Gate::P)
+                        .Case("rx", Gate::RX)
+                        .Case("ry", Gate::RY)
+                        .Case("rz", Gate::RZ)
+                        .Case("s", Gate::S)
+                        .Case("swap", Gate::SWAP)
+                        .Case("t", Gate::T)
+                        .Case("u2", Gate::U2)
+                        .Case("u3", Gate::U)
+                        .Case("x", Gate::X)
+                        .Case("y", Gate::Y)
+                        .Case("z", Gate::Z)
+                        .Default(std::nullopt);
+  return gate ? &qc::getStandardGateDescriptor(*gate) : nullptr;
+}
+
 namespace {
 class QuakeImporter {
 public:
@@ -335,19 +357,11 @@ private:
             op.getNumOperands()) {
       return op.emitOpError("invalid gate operand segments");
     }
-    const auto qcName = llvm::StringSwitch<StringRef>(name)
-                            .Case("r1", "p")
-                            .Case("u3", "u")
-                            .Case("phased_rx", "r")
-                            .Case("phase", "gphase")
-                            .Default(name);
-    const auto* gate = qc::lookupStandardGateByOperationSymbol(qcName);
-    const bool phase = name == "phase";
-    if (gate == nullptr || gate->operationName.empty() ||
-        std::cmp_not_equal(gate->parameterCount, sizes[0]) ||
-        (gate->targetCount == 0 && !phase)) {
+    const auto* gate = lookupQuakeGate(name);
+    if (gate == nullptr || std::cmp_not_equal(gate->parameterCount, sizes[0])) {
       return op.emitOpError("unsupported Quake gate");
     }
+    const bool phase = gate->gate == qc::StandardGate::GPhase;
     SmallVector<Value> parameters;
     for (auto value : op.getOperands().take_front(sizes[0])) {
       auto type = value.getType();

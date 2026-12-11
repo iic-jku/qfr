@@ -205,6 +205,20 @@ module {
             std::string::npos);
 }
 
+TEST(QuakeImport, RejectsGatesFromOtherDialects) {
+  auto program = mlir::QCProgram::fromQuakeString(R"mlir(
+  func.func @kernel() attributes {"cudaq-entrypoint"} {
+    %q = "quake.alloca"() : () -> !quake.ref
+    "quake.sx"(%q) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+    %m = "quake.mz"(%q) : (!quake.ref) -> !cc.measure_handle
+    return
+  }
+)mlir");
+  ASSERT_FALSE(static_cast<bool>(program));
+  EXPECT_NE(llvm::toString(program.takeError()).find("unsupported Quake gate"),
+            std::string::npos);
+}
+
 TEST(QuakeImport, RejectsRetainedAtomicScope) {
   auto program = mlir::QCProgram::fromQuakeString(R"mlir(
 module {
