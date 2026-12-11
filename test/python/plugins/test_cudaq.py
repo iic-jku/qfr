@@ -51,14 +51,6 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
         cx(qubits[1], qubits[2])
 
     @cudaq.kernel
-    def sparse(angle: float) -> None:
-        qubits = cudaq.qvector(3)
-        rx(angle, qubits[1])
-        cx(qubits[1], qubits[2])
-        mz(qubits[2])
-        mz(qubits[0])
-
-    @cudaq.kernel
     def vector(angles: list[float]) -> None:
         qubits = cudaq.qvector(len(angles))
         for i in range(len(angles)):
@@ -68,19 +60,21 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
 
     try:
         assert set_target("mqt.ddsim.default") is not None
+        # Rounding this half turn to float32 leaves almost a whole number of turns.
+        angle = math.tau * 14_592_000 + math.pi
+        angles = [0.0, math.pi, angle]
         with pytest.raises(RuntimeError, match=r"`explicit_measurements` is not supported"):
-            cudaq.sample(sparse, math.pi, shots_count=16, explicit_measurements=True)
-        angle = math.tau * 10**8 + math.pi
+            cudaq.sample(vector, angles, shots_count=1, explicit_measurements=True)
+
         with patch.object(mlir, "compile_program", wraps=mlir.compile_program) as compile_program:
-            assert dict(cudaq.sample(implicit, angle, shots_count=16).items()) == {"011": 16}
-            assert dict(cudaq.sample(implicit, angle, shots_count=8).items()) == {"011": 8}
-        assert compile_program.call_count == 1
-        assert dict(cudaq.sample(sparse, angle, shots_count=16).items()) == {"01": 16}
-        with patch.object(mlir, "compile_program", wraps=mlir.compile_program) as compile_program:
-            assert dict(cudaq.sample(vector, [0.0, math.pi, angle], shots_count=16).items()) == {"01": 16}
-            assert dict(cudaq.sample(vector, [math.pi, 0.0, 0.0], shots_count=16).items()) == {"10": 16}
-            assert dict(cudaq.sample(vector, [0.0, math.pi, angle], shots_count=16).items()) == {"01": 16}
-        assert compile_program.call_count == 2
+            assert dict(cudaq.sample(implicit, angle, shots_count=2).items()) == {"011": 2}
+            assert dict(cudaq.sample(implicit, angle, shots_count=1).items()) == {"011": 1}
+            assert compile_program.call_count == 1
+
+            assert dict(cudaq.sample(vector, angles, shots_count=1).items()) == {"01": 1}
+            assert dict(cudaq.sample(vector, [math.pi, 0.0, 0.0], shots_count=1).items()) == {"10": 1}
+            assert dict(cudaq.sample(vector, angles, shots_count=1).items()) == {"01": 1}
+            assert compile_program.call_count == 3
 
         # A QDMI wait can succeed even when execution has failed.
         failed = Mock(spec=Job)

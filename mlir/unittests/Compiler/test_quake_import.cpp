@@ -34,8 +34,10 @@
 namespace mqt::test::compiler {
 
 static void expectQuakeShots(std::string_view source, const std::string& row) {
-  auto qc = mlir::QCProgram::fromQuakeString(source);
+  auto context = mlir::createCompilerContext();
+  auto qc = mlir::QCProgram::fromQuakeString(source, context);
   MQT_ASSERT_SUCCESS(qc);
+  EXPECT_EQ(qc->context(), context);
   auto qir = std::move(*qc).intoQIR(mlir::QIRProfile::Base);
   ASSERT_TRUE(mlir::succeeded(qir));
   auto llvmIR = std::move(*qir).intoLLVMIR();
@@ -48,10 +50,11 @@ static void expectQuakeShots(std::string_view source, const std::string& row) {
 }
 
 TEST(QuakeImport, PreservesPrecisionAndOrdersSparseMeasurements) {
+  // The angle is π modulo 2π in f64 and close to zero modulo 2π in f32.
   std::string source = R"mlir(
 module {
   "func.func"() <{function_type = () -> (), sym_name = "kernel"}> ({
-    %angle = "arith.constant"() <{value = 628318533.85955119 : f64}> : () -> f64
+    %angle = "arith.constant"() <{value = 91684243.14395717 : f64}> : () -> f64
     %q = "quake.alloca"() : () -> !quake.veq<4>
     %relaxed = "quake.relax_size"(%q) : (!quake.veq<4>) -> !quake.veq<?>
     %first = "quake.extract_ref"(%q) <{rawIndex = 0 : i64}> : (!quake.veq<4>) -> !quake.ref
@@ -71,10 +74,6 @@ module {
 }
 )mlir";
   expectQuakeShots(source, "011");
-  auto context = mlir::createCompilerContext();
-  auto imported = mlir::QCProgram::fromQuakeString(source, context);
-  MQT_ASSERT_SUCCESS(imported);
-  EXPECT_EQ(imported->context(), context);
   mlir::MLIRContext targetContext;
   llvm::SourceMgr sourceMgr;
   sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBuffer(source), {});
@@ -85,14 +84,14 @@ module {
   constexpr std::string_view marker = R"("cudaq-entrypoint")";
   source.insert(source.find(marker) + marker.size(),
                 R"(, output_names = "[]")");
-  auto combined = mlir::QCProgram::fromQuakeString(source, context);
+  auto combined = mlir::QCProgram::fromQuakeString(source);
   ASSERT_FALSE(static_cast<bool>(combined));
   EXPECT_NE(llvm::toString(combined.takeError())
                 .find("expected one nonempty output_names map"),
             std::string::npos);
 }
 
-TEST(QuakeImport, DefersDisjointMeasurementsPastGates) {
+TEST(QuakeImport, DefersDisjointMeasurementsAndReadsTheYBasis) {
   constexpr std::string_view source = R"mlir(
 module {
   func.func @kernel() attributes {"cudaq-entrypoint"} {
@@ -100,21 +99,22 @@ module {
     %b = "quake.alloca"() : () -> !quake.ref
     "quake.x"(%a) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
     %m0 = "quake.mz"(%a) : (!quake.ref) -> !cc.measure_handle
-    "quake.x"(%b) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+    "quake.h"(%b) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+    "quake.s"(%b) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
     "quake.dealloc"(%a) : (!quake.ref) -> ()
-    %m1 = "quake.mz"(%b) : (!quake.ref) -> !cc.measure_handle
+    %m1 = "quake.my"(%b) : (!quake.ref) -> !cc.measure_handle
     return
   }
 }
 )mlir";
-  expectQuakeShots(source, "11");
+  expectQuakeShots(source, "10");
   auto qc = mlir::QCProgram::fromQuakeString(source);
   MQT_ASSERT_SUCCESS(qc);
   ASSERT_TRUE(mlir::succeeded(std::move(*qc).intoOpenQASM2()));
 
   std::string overlap(source);
-  constexpr std::string_view disjoint = R"("quake.x"(%b))";
-  overlap.replace(overlap.find(disjoint), disjoint.size(), R"("quake.x"(%a))");
+  constexpr std::string_view disjoint = R"("quake.h"(%b))";
+  overlap.replace(overlap.find(disjoint), disjoint.size(), R"("quake.h"(%a))");
   auto invalid = mlir::QCProgram::fromQuakeString(overlap);
   ASSERT_FALSE(static_cast<bool>(invalid));
   EXPECT_NE(
@@ -135,21 +135,6 @@ module {
 }
 )mlir",
                    "10");
-}
-
-TEST(QuakeImport, MeasuresPositiveYEigenstate) {
-  expectQuakeShots(R"mlir(
-module {
-  func.func @kernel() attributes {"cudaq-entrypoint"} {
-    %q = "quake.alloca"() : () -> !quake.ref
-    "quake.h"(%q) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
-    "quake.s"(%q) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
-    %m = "quake.my"(%q) : (!quake.ref) -> !cc.measure_handle
-    return
-  }
-}
-)mlir",
-                   "0");
 }
 
 TEST(QuakeImport, PreservesControlledPhaseWithNegativePredicate) {
