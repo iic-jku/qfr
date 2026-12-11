@@ -1568,37 +1568,34 @@ struct ConvertQCResetOp final : LoweringPattern<qc::ResetOp> {
   }
 };
 
-template <typename QCOpType, typename QCOOpType, std::size_t NumTargets,
-          std::size_t NumParams>
-struct ConvertQCGateToQCO final : LoweringPattern<QCOpType> {
-  using LoweringPattern<QCOpType>::LoweringPattern;
+/// Standard gates take their targets first, followed by classical parameters.
+/// QCO returns one updated qubit per target in the same order.
+class ConvertQCGateToQCO final : public RewritePattern {
+public:
+  ConvertQCGateToQCO(MLIRContext* context, LoweringState& state,
+                     StringRef source, StringRef destination, unsigned targets)
+      : RewritePattern(source, 1, context), state_(state),
+        destination_(destination, context), targets_(targets) {}
 
-  template <std::size_t... TargetIndices, std::size_t... ParamIndices>
-  auto createGate(PatternRewriter& rewriter, QCOpType op, ValueRange qcoTargets,
-                  std::index_sequence<TargetIndices...> /*targets*/,
-                  std::index_sequence<ParamIndices...> /*params*/) const {
-    auto params = op.getParameters();
-    return QCOOpType::create(rewriter, op.getLoc(),
-                             qcoTargets[TargetIndices]...,
-                             params[ParamIndices]...);
-  }
-
-  LogicalResult matchAndRewrite(QCOpType op,
+  LogicalResult matchAndRewrite(Operation* op,
                                 PatternRewriter& rewriter) const override {
-    auto& state = this->getState();
-    auto qcTargets = op.getTargets();
-    auto materialized = materializeQubits(state, op, qcTargets, rewriter);
-    auto qcoOp = createGate(rewriter, op, materialized.values,
-                            std::make_index_sequence<NumTargets>{},
-                            std::make_index_sequence<NumParams>{});
-
-    commitQubits(state, op, qcTargets, qcoOp.getOutputTargets(), materialized,
+    auto targets = op->getOperands().take_front(targets_);
+    auto materialized = materializeQubits(state_, op, targets, rewriter);
+    auto& operands = materialized.values;
+    llvm::append_range(operands, op->getOperands().drop_front(targets_));
+    auto* gate = rewriter.create(
+        OperationState(op->getLoc(), destination_, operands,
+                       ValueRange(operands).take_front(targets_).getTypes()));
+    commitQubits(state_, op, targets, gate->getResults(), materialized,
                  rewriter);
-
     rewriter.eraseOp(op);
-
     return success();
   }
+
+private:
+  LoweringState& state_;
+  OperationName destination_;
+  unsigned targets_;
 };
 
 /// Converts a variadic dense qc.unitary to its value-semantics form.
@@ -2035,12 +2032,12 @@ static LogicalResult lowerToQCO(ModuleOp moduleOp) {
            ConvertFuncReturnOp, ConvertMemRefAllocOp, ConvertMemRefAllocaOp,
            ConvertMemRefStoreOp, ConvertMemRefDeallocOp, ConvertFuncOp,
            ConvertFuncCallOp, ConvertQCCallOp>(ctx, &state);
-  patterns.add<ConvertQCGateToQCO<qc::GPhaseOp, qco::GPhaseOp, 0, 1>>(ctx,
-                                                                      &state);
+  patterns.add<ConvertQCGateToQCO>(ctx, state, qc::GPhaseOp::getOperationName(),
+                                   qco::GPhaseOp::getOperationName(), 0);
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  patterns.add<                                                                \
-      ConvertQCGateToQCO<qc::KEY##Op, qco::KEY##Op, (TARGETS), (PARAMS)>>(     \
-      ctx, &state);
+  patterns.add<ConvertQCGateToQCO>(ctx, state,                                 \
+                                   qc::KEY##Op::getOperationName(),            \
+                                   qco::KEY##Op::getOperationName(), TARGETS);
 #include "mqt/Conversion/GateTable.def"
   FrozenRewritePatternSet frozen(std::move(patterns));
   PatternApplicator applicator(frozen);
