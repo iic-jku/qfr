@@ -10,17 +10,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import pytest
 
 from mqt.core.mlir import CompilerTarget, OutputFormat, QIRProfile, QIRProgram, compile_program
 from mqt.core.qdmi import CustomProperty, ProgramFormat, open_ddsim_device
 
-if TYPE_CHECKING:
-    import qirrunner
-else:
-    qirrunner = pytest.importorskip("qirrunner")
+qirrunner = pytest.importorskip("qirrunner")
 
 
 def _compile(qasm: str, *, target: CompilerTarget | None = None) -> QIRProgram:

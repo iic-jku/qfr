@@ -36,8 +36,7 @@ if TYPE_CHECKING:
 @pytest.mark.filterwarnings("ignore:The CUDA-Q `sample` and `observe` algorithmic primitives will change:FutureWarning")
 def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> None:
     """Preserve rotation precision, implicit measurements, and sparse CUDA-Q columns."""
-    pytest.importorskip("cudaq")
-    import cudaq
+    cudaq = pytest.importorskip("cudaq")
 
     from mqt.core import mlir
     from mqt.core.mlir._qdmi import Context  # ruff: ignore[import-private-name]
