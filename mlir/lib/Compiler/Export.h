@@ -17,9 +17,8 @@ class OpPassManager;
 
 /// Prepare native QC for an output format and keep it in QC.
 ///
-/// Inline and unroll what the format cannot express. Discard the entry
-/// point's global phase for OpenQASM 2, IQM JSON, and environments that drop
-/// global phases. Add nothing for other formats.
+/// Inline and unroll what the format cannot express. Apply the phase policy
+/// for OpenQASM and IQM JSON here. QIR applies it in QCToQIR.
 void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
                                        const TargetEnvironment* environment,
                                        MLIRContext& context);

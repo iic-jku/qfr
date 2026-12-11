@@ -1074,6 +1074,12 @@ CompiledProgram::serializeAttached(QCProgram program,
       // OpenQASM preparation owns memory promotion and phase handling.
       populateQCStructuralCleanupPipeline(pm);
     } else {
+      // Remove phase-only computations before checking payload control flow.
+      if ((output == ProgramFormat::QIRBase ||
+           output == ProgramFormat::QIRAdaptive) &&
+          environment.dropsGlobalPhases()) {
+        pm.addPass(mqt::createNormalizeGlobalPhases({.dropEntryPhase = true}));
+      }
       populateQCCleanupPipeline(pm);
     }
     pm.addPass(mqt::createLegalizeControlFlow());
