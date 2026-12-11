@@ -14,7 +14,7 @@
 #   "packaging>=24",
 #   "pytest>=9.0.1",
 #   "pytest-xdist>=3.8.0",
-#   "scikit-build-core>=1.0.3",
+#   "scikit-build-core>=1.2",
 # ]
 # ///
 
