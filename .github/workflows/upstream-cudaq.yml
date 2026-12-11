@@ -1,0 +1,37 @@
+name: CUDA-Q Upstream Tests
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - ".github/workflows/upstream-cudaq.yml"
+      - ".github/workflows/upstream.yml"
+      - "mlir/lib/Target/Quake/**"
+      - "noxfile.py"
+      - "pyproject.toml"
+      - "python/mqt/core/plugins/_cudaq_endpoint.py"
+      - "python/mqt/core/plugins/cudaq.py"
+      - "test/python/plugins/test_cudaq.py"
+      - "vendor/cudaq/**"
+
+concurrency:
+  group: cudaq-upstream-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  cudaq-upstream-tests:
+    name: CUDA-Q development
+    runs-on: ubuntu-26.04
+    container:
+      image: nvcr.io/nvidia/nightly/cuda-quantum:cu12-latest
+      options: --user 0
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The image installs its nightly CUDA-Q extension in the system Python.
+      - run: apt-get update -qq && apt-get install -y --no-install-recommends g++ python3-dev xz-utils
+      - run: uvx nox -s cudaq-dev
