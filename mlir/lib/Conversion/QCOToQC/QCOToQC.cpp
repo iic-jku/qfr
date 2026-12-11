@@ -503,7 +503,7 @@ struct ConvertQCOCallOp final : OpConversionPattern<qco::CallOp> {
   }
 };
 
-/// Gate-set synthesis retains each program qubit as a separate QC allocation.
+/// Gate-set synthesis retains entry-point qubits as separate QC allocations.
 struct ConvertQTensorAllocOp final
     : StatefulOpConversionPattern<qtensor::AllocOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
@@ -515,7 +515,10 @@ struct ConvertQTensorAllocOp final
     auto tensorType = op.getResult().getType();
     auto memrefType = MemRefType::get(tensorType.getShape(), qubitType);
 
-    if (getState().allocationMode == AllocationMode::Program) {
+    // Scratch registers must keep a direct same-block allocation and release.
+    if (getState().allocationMode == AllocationMode::Program &&
+        mqt::isEntryPoint(op->getParentOp()) &&
+        op->getBlock()->isEntryBlock()) {
       const auto width = getConstantIntValue(op.getSize());
       if (!width || *width <= 0) {
         return op.emitError("program qubit storage requires a fixed extent");
@@ -625,6 +628,11 @@ struct ConvertQTensorDeallocOp final
   LogicalResult
   matchAndRewrite(qtensor::DeallocOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
+    if (getState().allocationMode == AllocationMode::Dynamic ||
+        adaptor.getTensor().getDefiningOp<memref::AllocOp>()) {
+      rewriter.replaceOpWithNewOp<memref::DeallocOp>(op, adaptor.getTensor());
+      return success();
+    }
     if (getState().allocationMode == AllocationMode::Program) {
       Value storage = adaptor.getTensor();
       while (auto cast = storage.getDefiningOp<memref::CastOp>()) {
@@ -641,12 +649,8 @@ struct ConvertQTensorDeallocOp final
                                             ValueRange{offset});
         qc::DeallocOp::create(rewriter, op.getLoc(), qubit);
       }
-      rewriter.eraseOp(op);
-    } else if (getState().allocationMode != AllocationMode::Dynamic) {
-      rewriter.eraseOp(op);
-    } else {
-      rewriter.replaceOpWithNewOp<memref::DeallocOp>(op, adaptor.getTensor());
     }
+    rewriter.eraseOp(op);
     return success();
   }
 };
