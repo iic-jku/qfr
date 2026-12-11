@@ -10,6 +10,7 @@ file(GLOB_RECURSE OPERATIONS "${CMAKE_CURRENT_SOURCE_DIR}/Operations/*.cpp")
 
 add_mlir_dialect_library(
   MLIRQTensorDialect
+  EXCLUDE_FROM_LIBMLIR
   QTensorCanonicalization.cpp
   QTensorOps.cpp
   ${OPERATIONS}

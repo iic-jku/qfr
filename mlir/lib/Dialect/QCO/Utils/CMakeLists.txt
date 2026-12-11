@@ -6,7 +6,14 @@
 #
 # Licensed under the MIT License
 
-add_mlir_library(MLIRQCOMatrix PARTIAL_SOURCES_INTENDED Matrix.cpp LINK_LIBS PUBLIC MLIRSupport)
+add_mlir_library(
+  MLIRQCOMatrix
+  EXCLUDE_FROM_LIBMLIR
+  PARTIAL_SOURCES_INTENDED
+  Matrix.cpp
+  LINK_LIBS
+  PUBLIC
+  MLIRSupport)
 
 mqt_mlir_target_use_project_options(MLIRQCOMatrix)
 
@@ -22,6 +29,7 @@ list(FILTER UTILS_CPP EXCLUDE REGEX "(DDAdapter|DDFunctionality|Matrix)\\.cpp$")
 
 add_mlir_dialect_library(
   MLIRQCOUtils
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   ${UTILS_CPP}
   ADDITIONAL_HEADER_DIRS
@@ -57,6 +65,7 @@ target_sources(
 
 add_mlir_library(
   MLIRQCODDAdapter
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   DDAdapter.cpp
   DEPENDS
@@ -79,6 +88,7 @@ target_sources(
 
 add_mlir_library(
   MLIRQCODDFunctionality
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   DDFunctionality.cpp
   DEPENDS

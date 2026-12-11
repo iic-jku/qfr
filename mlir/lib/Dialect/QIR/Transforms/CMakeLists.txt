@@ -10,6 +10,7 @@ file(GLOB_RECURSE PASSES_SOURCES *.cpp)
 
 add_mlir_library(
   MLIRQIRTransforms
+  EXCLUDE_FROM_LIBMLIR
   ${PASSES_SOURCES}
   LINK_LIBS
   PRIVATE

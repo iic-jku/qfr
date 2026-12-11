@@ -8,6 +8,7 @@
 
 add_mlir_dialect_library(
   MLIRMQTDialect
+  EXCLUDE_FROM_LIBMLIR
   MQTAttributes.cpp
   PayloadVersion.cpp
   MQTDialect.cpp

@@ -10,6 +10,7 @@ file(GLOB_RECURSE UTILS_CPP "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
 
 add_mlir_dialect_library(
   MLIRQTensorUtils
+  EXCLUDE_FROM_LIBMLIR
   ${UTILS_CPP}
   ADDITIONAL_HEADER_DIRS
   ${PROJECT_SOURCE_DIR}/mlir/include/mqt/Dialect/QTensor

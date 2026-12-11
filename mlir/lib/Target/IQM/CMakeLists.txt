@@ -6,7 +6,14 @@
 #
 # Licensed under the MIT License
 
-add_mlir_library(MLIRIQMTarget Export.cpp LINK_LIBS MQTCompilerTarget LLVMCore LLVMAnalysis)
+add_mlir_library(
+  MLIRIQMTarget
+  EXCLUDE_FROM_LIBMLIR
+  Export.cpp
+  LINK_LIBS
+  MQTCompilerTarget
+  LLVMCore
+  LLVMAnalysis)
 
 target_link_libraries(MLIRIQMTarget PRIVATE LLVMSupport)
 mqt_mlir_target_use_project_options(MLIRIQMTarget)

@@ -8,6 +8,7 @@
 
 add_mlir_library(
   MLIRQCTranslationSupport
+  EXCLUDE_FROM_LIBMLIR
   StandardGate.cpp
   MeasurementStores.cpp
   QubitReferences.cpp

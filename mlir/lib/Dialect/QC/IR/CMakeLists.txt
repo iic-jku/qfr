@@ -12,6 +12,7 @@ file(GLOB_RECURSE QUBIT_MANAGEMENT "${CMAKE_CURRENT_SOURCE_DIR}/QubitManagement/
 
 add_mlir_dialect_library(
   MLIRQCDialect
+  EXCLUDE_FROM_LIBMLIR
   QCOps.cpp
   QuantumReleaseOrder.cpp
   ${MODIFIERS}
