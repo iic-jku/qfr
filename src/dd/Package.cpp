@@ -1069,6 +1069,88 @@ mCachedEdge Package::conjugateTransposeRec(const mEdge& a) {
   // adjust top weight including conjugate
   return {res.p, res.w * ComplexNumbers::conj(a.w)};
 }
+template <class Node>
+CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y,
+                                    Qubit var) {
+  using ResultEdge = CachedEdge<Node>;
+
+  if (x.w.exactlyZero() || y.w.exactlyZero()) {
+    return ResultEdge::zero();
+  }
+
+  const auto xWeight = static_cast<ComplexValue>(x.w);
+  const auto yWeight = static_cast<ComplexValue>(y.w);
+  const auto rWeight = xWeight * yWeight;
+  if (dd::isIdentity(x)) {
+    return {y.p, rWeight};
+  }
+
+  if constexpr (IsMatrix<Node>) {
+    if (dd::isIdentity(y)) {
+      return {x.p, rWeight};
+    }
+  }
+
+  auto& computeTable = getMultiplicationComputeTable<Node>();
+  const auto key = computeTable.hash(x.p, y.p);
+  if (const auto* r = computeTable.lookupAt(key, x.p, y.p); r != nullptr) {
+    return {r->p, r->w * rWeight};
+  }
+
+  if constexpr (IsMatrix<Node>) {
+    var = std::max(x.p->v, y.p->v);
+  }
+
+  const auto successor = [var]<class T>(const Edge<T>& edge, size_t index) {
+    if (!edge.isTerminal() && edge.p->v == var) {
+      return edge.p->e[index];
+    }
+    return index == 0 || index == 3 ? Edge<T>{edge.p, Complex::one()}
+                                    : Edge<T>::zero();
+  };
+  constexpr std::size_t n = std::tuple_size_v<decltype(y.p->e)>;
+
+  constexpr std::size_t rows = RADIX;
+  constexpr std::size_t cols = n == NEDGE ? RADIX : 1U;
+
+  std::array<ResultEdge, n> edge{};
+  if (x.p->v < var && !y.isTerminal() && y.p->v == var) {
+    // The left operand acts as identity at this level.
+    for (std::size_t i = 0; i < n; ++i) {
+      edge[i] =
+          multiply2(mEdge{.p = x.p, .w = Complex::one()}, y.p->e[i], var - 1);
+    }
+  } else {
+    for (auto i = 0U; i < rows; i++) {
+      for (auto j = 0U; j < cols; j++) {
+        const auto idx = (cols * i) + j;
+        edge[idx] = ResultEdge::zero();
+        for (auto k = 0U; k < rows; k++) {
+          const auto e1 = successor(x, (rows * i) + k);
+          const auto e2 = successor(y, j + (cols * k));
+          const auto v = static_cast<Qubit>(var - 1);
+          const auto m = multiply2(e1, e2, v);
+
+          if (k == 0 || edge[idx].w.exactlyZero()) {
+            edge[idx] = m;
+          } else if (!m.w.exactlyZero()) {
+            edge[idx] = add2(edge[idx], m, v);
+          }
+        }
+      }
+    }
+  }
+
+  auto e = makeDDNode(var, edge);
+  computeTable.insertAt(key, x.p, y.p, e);
+
+  e.w = e.w * rWeight;
+  return e;
+}
+
+template vCachedEdge Package::multiply2(const mEdge&, const vEdge&, Qubit);
+template mCachedEdge Package::multiply2(const mEdge&, const mEdge&, Qubit);
+
 VectorDD Package::applyOperation(const MatrixDD& operation, const VectorDD& e) {
   const auto tmp = multiply(operation, e);
   incRef(tmp);
