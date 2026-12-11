@@ -253,52 +253,42 @@ std::optional<DynamicMatrix> PowOp::getUnitaryMatrix(double p) {
     }
   }
 
-  // Raise a fully compile-time-known body matrix U to the power p via the
-  // eigendecomposition U = V D V^{-1} → U^p = V D^p V^{-1}. PowOp bodies are
-  // unitary, so U is normal and its eigenvectors form a unitary V, giving
-  // V^{-1} = V†.
-  const auto raiseToPow =
-      [p](const DynamicMatrix& u) -> std::optional<DynamicMatrix> {
-    // U^1 = U (no computation needed)
-    if (p == 1.) {
-      return u;
-    }
-
-    // U^0 = I
-    if (p == 0.) {
-      return DynamicMatrix::identity(u.cols());
-    }
-
-    const auto eigen = u.eigenDecomposition();
-    if (!eigen) {
-      return std::nullopt;
-    }
-    const auto& eigenvalues = eigen->eigenvalues;
-    const auto& v = eigen->eigenvectors;
-    const std::int64_t dim = v.cols();
-
-    // Reject non-orthonormal eigenvectors (e.g. unresolved degenerate
-    // subspaces).
-    constexpr double eigenSolverTol = 1e-10;
-    if (!(v * v.adjoint())
-             .isApprox(DynamicMatrix::identity(dim), eigenSolverTol)) {
-      return std::nullopt;
-    }
-
-    // Build D^p by raising each eigenvalue to the power p (principal branch).
-    DynamicMatrix powDiagonal(dim);
-    for (std::int64_t i = 0; i < dim; ++i) {
-      powDiagonal(i, i) = std::pow(eigenvalues[static_cast<size_t>(i)], p);
-    }
-
-    return v * powDiagonal * v.adjoint();
-  };
-
-  if (const auto composed = composeBodyMatrix(*getBody(), getNumTargets())) {
-    return raiseToPow(*composed);
+  auto matrix = composeBodyMatrix(*getBody(), getNumTargets());
+  if (!matrix || p == 1.) {
+    return matrix;
+  }
+  if (p == 0.) {
+    return DynamicMatrix::identity(matrix->cols());
+  }
+  if (p == -1.) {
+    return matrix->adjoint();
+  }
+  if (p == 2.) {
+    return *matrix * *matrix;
   }
 
-  return std::nullopt;
+  auto eigen = matrix->eigenDecomposition();
+  if (!eigen) {
+    return std::nullopt;
+  }
+  auto& v = eigen->eigenvectors;
+  const auto adjoint = v.adjoint();
+  const auto dim = v.cols();
+  // Degenerate eigenspaces can yield non-orthonormal eigenvectors.
+  constexpr double eigenSolverTol = 1e-10;
+  if (!(v * adjoint).isApprox(DynamicMatrix::identity(dim), eigenSolverTol)) {
+    return std::nullopt;
+  }
+
+  // U^p = V D^p V†. Scale the columns of V in place instead of building D^p.
+  for (std::int64_t col = 0; col < dim; ++col) {
+    const auto factor =
+        std::pow(eigen->eigenvalues[static_cast<size_t>(col)], p);
+    for (std::int64_t row = 0; row < dim; ++row) {
+      v(row, col) *= factor;
+    }
+  }
+  return v * adjoint;
 }
 
 void PowOp::getCanonicalizationPatterns(RewritePatternSet& results,
