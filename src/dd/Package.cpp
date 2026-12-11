@@ -760,7 +760,7 @@ Expected<std::map<std::string, size_t>> Package::sampleCounts(
     const vEdge& state, const std::span<const SamplingOutput> outputs,
     const size_t shots, std::mt19937_64& mt, const fp epsilon) {
   const size_t width = state.isTerminal() ? 0 : size_t{state.p->v} + 1;
-  std::vector<std::vector<size_t>> positions(width);
+  std::vector<llvm::SmallVector<size_t, 1>> positions(width);
   std::string outcome(outputs.size(), '0');
   size_t lowest = width;
   for (size_t i = 0; i < outputs.size(); ++i) {
