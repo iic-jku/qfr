@@ -635,7 +635,6 @@ struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
       store->setAttr(QIR_RESULT_STORE_ATTR, rewriter.getUnitAttr());
     }
 
-    state.resultArrays.insert(array);
     reg.array = array;
 
     rewriter.replaceOp(op, array);
@@ -698,10 +697,9 @@ struct ConvertCBitStoreOp final : StatefulOpConversionPattern<cbit::StoreOp> {
           op, declaration, ValueRange{adaptor.getValue(), result});
       return success();
     }
-    if (getState().resultArrays.contains(adaptor.getReg())) {
-      return op.emitError(
-          "non-measurement stores to returned CBit registers are not "
-          "supported by QIR conversion");
+    if (op->hasAttr(QIR_FUSED_STORE_ATTR)) {
+      // The measurement pattern owns this store.
+      return failure();
     }
     const auto ptrType = LLVM::LLVMPointerType::get(getContext());
     auto elementptr = LLVM::GEPOp::create(

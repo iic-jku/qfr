@@ -999,7 +999,12 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     return memref && isa<QubitType>(memref.getElementType());
   };
   moduleOp->walk([&](Operation* operation) {
-    operation->removeAttr(qir::QIR_NATIVE_NAME_ATTR);
+    if (operation->getDiscardableAttr(qir::QIR_NATIVE_NAME_ATTR)) {
+      operation->removeDiscardableAttr(qir::QIR_NATIVE_NAME_ATTR);
+    }
+    if (operation->getDiscardableAttr(QIR_FUSED_STORE_ATTR)) {
+      operation->removeDiscardableAttr(QIR_FUSED_STORE_ATTR);
+    }
     if (isa<cbit::AllocOp, MeasureOp>(operation) &&
         operation->getParentOfType<func::FuncOp>() != funcOp) {
       operation->emitError("QIR conversion requires measurements and CBit "
