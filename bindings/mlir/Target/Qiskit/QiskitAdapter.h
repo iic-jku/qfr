@@ -2495,7 +2495,7 @@ public:
   }
 
   void addGate(const StandardGateMapping mapping,
-               const std::vector<uint32_t>& qubits,
+               llvm::ArrayRef<uint32_t> qubits,
                const std::vector<Parameter>& parameters) override {
     if (target_ == nullptr ||
         target_->nativeOperationsKind() !=
@@ -2530,7 +2530,7 @@ public:
   }
 
   void addGate(const StandardGateMapping mapping,
-               const std::vector<uint32_t>& qubits,
+               llvm::ArrayRef<uint32_t> qubits,
                const std::vector<Parameter>& parameters,
                const mlir::CompilerTarget::OperationCapability* capability) {
     const auto* gate = versionGate(mapping);
@@ -2653,7 +2653,7 @@ public:
     data_.attr("append")(instruction);
   }
 
-  void addCustomGate(std::string_view name, const std::vector<uint32_t>& qubits,
+  void addCustomGate(std::string_view name, llvm::ArrayRef<uint32_t> qubits,
                      const std::vector<Parameter>& parameters,
                      const std::vector<GateModifier>& gateModifiers) override {
     const auto circuitModule = python_->circuit;
@@ -2783,7 +2783,7 @@ public:
     }
   }
 
-  void addBarrier(const std::vector<uint32_t>& qubits,
+  void addBarrier(llvm::ArrayRef<uint32_t> qubits,
                   const std::optional<std::string>& label) override {
     if (label) {
       auto operation = python_->circuit.attr("Barrier")(
@@ -2807,12 +2807,12 @@ public:
   }
 
   void addUnitary(const std::vector<std::complex<double>>& matrix,
-                  const std::vector<uint32_t>& qubits,
+                  llvm::ArrayRef<uint32_t> qubits,
                   const uint32_t numControls) override {
     if (numControls >= qubits.size()) {
       throw std::runtime_error("Qiskit unitary has an invalid control count");
     }
-    const std::vector targets(qubits.begin() + numControls, qubits.end());
+    auto targets = qubits.drop_front(numControls);
     std::vector<QkComplex64> native;
     native.reserve(matrix.size());
     for (const auto value : matrix) {
@@ -2908,7 +2908,7 @@ private:
     return *classical_;
   }
 
-  [[nodiscard]] nb::list pythonQubits(const std::vector<uint32_t>& qubits) {
+  [[nodiscard]] nb::list pythonQubits(llvm::ArrayRef<uint32_t> qubits) {
     nb::list result;
     if (!qubits_.is_valid()) {
       qubits_ = pythonCircuit_.attr("qubits");
