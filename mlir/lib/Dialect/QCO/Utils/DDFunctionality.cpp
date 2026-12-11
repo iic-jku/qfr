@@ -58,6 +58,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/MathExtras.h"
@@ -305,8 +306,8 @@ struct WalkState {
   DenseSet<dd::Qubit>* deferredMeasuredWires = nullptr;
   size_t remainingWhileIterations;
   size_t maxQubits;
-  DenseSet<Operation*> activeCalls;
-  SymbolTableCollection symbols;
+  llvm::SmallPtrSet<Operation*, 4> activeCalls;
+  SymbolTableCollection& symbols;
 };
 
 using RuntimeValue = std::variant<dd::Qubit, TensorState, Attribute,
@@ -2246,6 +2247,7 @@ buildFunctionality(func::FuncOp func, dd::Package& dd,
   QubitMap qubits = std::move(prepared->qubits);
   TensorMap tensors = std::move(prepared->tensors);
   ClassicalEnv classical = std::move(prepared->classical);
+  SymbolTableCollection symbols;
   WalkState walkState{
       .qubits = &qubits,
       .tensors = &tensors,
@@ -2255,6 +2257,7 @@ buildFunctionality(func::FuncOp func, dd::Package& dd,
       .remainingWhileIterations = options.maxWhileIterations,
       .maxQubits =
           std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
+      .symbols = symbols,
   };
   walkState.activeCalls.insert(func.getOperation());
 
@@ -2269,7 +2272,7 @@ buildFunctionality(func::FuncOp func, dd::Package& dd,
 static FailureOr<dd::VectorDD>
 simulateImpl(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
              const PreparedState& prepared, std::mt19937_64* rng,
-             const DDExecutionOptions& options,
+             const DDExecutionOptions& options, SymbolTableCollection& symbols,
              const DenseSet<Operation*>* deferredMeasurements = nullptr,
              ClassicalEnv* finalClassical = nullptr,
              DenseSet<dd::Qubit>* deferredMeasuredWires = nullptr,
@@ -2305,6 +2308,7 @@ simulateImpl(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
       .remainingWhileIterations = options.maxWhileIterations,
       .maxQubits =
           std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
+      .symbols = symbols,
   };
   walkState.activeCalls.insert(func.getOperation());
 
@@ -2331,7 +2335,8 @@ FailureOr<dd::VectorDD> simulate(func::FuncOp func, const dd::VectorDD& in,
     dd.decRef(in);
     return failure();
   }
-  return simulateImpl(func, in, dd, *prepared, &rng, options);
+  SymbolTableCollection symbols;
+  return simulateImpl(func, in, dd, *prepared, &rng, options, symbols);
 }
 
 static bool mayMeasureOrReset(func::FuncOp func, DenseSet<Operation*>& active,
@@ -2443,8 +2448,9 @@ simulateStatevector(func::FuncOp func, dd::Package& dd,
   if (!initial) {
     return func.emitError(llvm::toString(initial.takeError()));
   }
+  SymbolTableCollection symbols;
   auto state =
-      simulateImpl(func, *initial, dd, *prepared, nullptr, options,
+      simulateImpl(func, *initial, dd, *prepared, nullptr, options, symbols,
                    &plan->deferredMeasurements, nullptr, &measuredWires,
                    &deferredMeasurementUse, /*validateQuantumReturn=*/false);
   if (failed(state) && deferredMeasurementUse != nullptr) {
@@ -2664,6 +2670,7 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       .count = shots,
   };
   Block& entry = func.getBody().front();
+  SymbolTableCollection symbols;
   GateCache gateCache(dd);
   std::function<LogicalResult(Block::iterator, Group)> visit =
       [&](Block::iterator current, Group group) -> LogicalResult {
@@ -2678,6 +2685,7 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
         .remainingWhileIterations = group.remainingWhileIterations,
         .maxQubits =
             std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
+        .symbols = symbols,
     };
     walk.activeCalls.insert(func.getOperation());
     while (!group.frames.empty() ||
@@ -2984,6 +2992,7 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
   }
   const auto in = *initial;
   const auto inputGuard = llvm::scope_exit([&] { dd.decRef(in); });
+  SymbolTableCollection symbols;
   GateCache gateCache(dd);
   std::map<std::string, size_t> counts;
   const auto record = [&](const ClassicalEnv& classical,
@@ -3009,9 +3018,10 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
     DenseSet<dd::Qubit> measuredWires;
     Operation* deferredMeasurementUse = nullptr;
     dd.incRef(in);
-    auto state = simulateImpl(
-        func, in, dd, prepared, nullptr, options, &plan.deferredMeasurements,
-        &classical, &measuredWires, &deferredMeasurementUse, true, &gateCache);
+    auto state =
+        simulateImpl(func, in, dd, prepared, nullptr, options, symbols,
+                     &plan.deferredMeasurements, &classical, &measuredWires,
+                     &deferredMeasurementUse, true, &gateCache);
     if (succeeded(state)) {
       const auto guard = llvm::scope_exit([&] { dd.decRef(*state); });
       if (shotResults == nullptr && collectCounts) {
@@ -3051,8 +3061,9 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
   for (size_t i = 0; i < shots; ++i) {
     ClassicalEnv classical;
     dd.incRef(in);
-    auto state = simulateImpl(func, in, dd, prepared, &rng, options, nullptr,
-                              &classical, nullptr, nullptr, true, &gateCache);
+    auto state =
+        simulateImpl(func, in, dd, prepared, &rng, options, symbols, nullptr,
+                     &classical, nullptr, nullptr, true, &gateCache);
     if (failed(state)) {
       return failure();
     }
