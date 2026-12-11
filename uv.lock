@@ -2168,6 +2168,12 @@ test-base = [
     { name = "pytest-xdist" },
     { name = "qiskit" },
 ]
+test-runner = [
+    { name = "coverage" },
+    { name = "pytest" },
+    { name = "pytest-cov" },
+    { name = "pytest-xdist" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -2269,6 +2275,12 @@ test-base = [
     { name = "pytest-cov", specifier = ">=7.1" },
     { name = "pytest-xdist", specifier = ">=3.8" },
     { name = "qiskit", specifier = ">=2.5,<3" },
+]
+test-runner = [
+    { name = "coverage", specifier = ">=7.10.6" },
+    { name = "pytest", specifier = ">=9.0.1" },
+    { name = "pytest-cov", specifier = ">=7.1" },
+    { name = "pytest-xdist", specifier = ">=3.8" },
 ]
 
 [[package]]

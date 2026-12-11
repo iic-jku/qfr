@@ -123,22 +123,22 @@ def tests(session: nox.Session) -> None:
     mqt.nox.tests(session, build_isolation=False)
 
 
+def _cudaq_tests(session: nox.Session, *extra_deps: str) -> None:
+    mqt.nox.utils.install(session, build_isolation=False, groups=["test-runner"])
+    mqt.nox.utils.run_pytest(session, pytest_args=["-n0", "test/python/plugins/test_cudaq.py"], extra_deps=extra_deps)
+
+
 @nox.session(name="cudaq-compat", python="3.12", reuse_venv=True, default=False)
 def cudaq_compat(session: nox.Session) -> None:
     """Test the QDMI target with the first supported CUDA-Q release."""
-    mqt.nox.tests(
-        session,
-        build_isolation=False,
-        extra_deps=["cudaq==0.17.0"],
-        pytest_args=["-n0", "test/python/plugins/test_cudaq.py"],
-    )
+    _cudaq_tests(session, "cudaq==0.17.0")
 
 
 @nox.session(name="cudaq-dev", python="/usr/bin/python3", venv_params=["--system-site-packages"], default=False)
 def cudaq_dev(session: nox.Session) -> None:
     """Test the QDMI target with the CUDA-Q installed in NVIDIA's nightly image."""
     session.run("python", "-c", "import cudaq; print(cudaq.__version__)")
-    mqt.nox.tests(session, build_isolation=False, pytest_args=["-n0", "test/python/plugins/test_cudaq.py"])
+    _cudaq_tests(session)
 
 
 @nox.session(python=PYTHON_ALL_VERSIONS, reuse_venv=True, venv_backend="uv", default=True)
