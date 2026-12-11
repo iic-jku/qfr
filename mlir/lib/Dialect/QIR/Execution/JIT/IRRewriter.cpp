@@ -131,8 +131,9 @@ static Error validateAdaptiveStateExtraction(llvm::Function& entryPoint) {
           continue;
         }
         const auto name = callee->getName();
-        const bool outputOnlyRead =
-            std::ranges::all_of(call->users(), [](const auto* user) {
+        const bool readsForComputation =
+            name == "__quantum__rt__read_result" &&
+            !std::ranges::all_of(call->users(), [](const auto* user) {
               const auto* output = llvm::dyn_cast<llvm::CallInst>(user);
               return output != nullptr &&
                      output->getCalledFunction() != nullptr &&
@@ -140,8 +141,7 @@ static Error validateAdaptiveStateExtraction(llvm::Function& entryPoint) {
                      output->getCalledFunction()->getName() ==
                          "__quantum__rt__bool_record_output";
             });
-        if ((name == "__quantum__rt__read_result" && !outputOnlyRead) ||
-            name == "__quantum__qis__reset__body" ||
+        if (readsForComputation || name == "__quantum__qis__reset__body" ||
             (isIrreversible(*call) && name != "__quantum__qis__mz__body")) {
           return createStringError(
               std::make_error_code(std::errc::invalid_argument),
