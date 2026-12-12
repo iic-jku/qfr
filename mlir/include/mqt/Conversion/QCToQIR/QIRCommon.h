@@ -26,11 +26,12 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
-#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -45,9 +46,19 @@ class OpPassManager;
 /// Register dialects and bufferization interfaces for constant tensor reads.
 void registerQIRClassicalTensorDialects(DialectRegistry& registry);
 
+/// Visit CBit register handles forwarded to a select result or control-flow
+/// successor.
+void visitForwardedCBitRegisters(Operation* op,
+                                 function_ref<void(Value, Value)> visit);
+
 /// State object for tracking lowering information during QIR conversion
 struct LoweringState {
   std::optional<CompilerTarget> nativeTarget;
+
+  /// Whether the target confirms support for classical result writes.
+  ///
+  /// Selects register storage before calls and metadata exist.
+  bool useWritableResults = false;
 
   /// Select the advertised name using converted physical qubits and parameters.
   [[nodiscard]] CompilerTarget::OperationMatch
@@ -58,11 +69,8 @@ struct LoweringState {
   [[nodiscard]] LogicalResult nameNativeCall(LLVM::CallOp call, StringRef name,
                                              ValueRange qubits) const;
 
-  /// Returned result-register arrays that reject non-measurement stores.
-  llvm::SmallSetVector<Value, 4> resultArrays;
-
-  /// CBit read operations whose register is backed by a result array.
-  DenseSet<Operation*> returnedCBitReads;
+  /// CBit accesses whose register is backed by a result array.
+  DenseSet<Operation*> returnedCBitAccesses;
 
   /// Cache static qubit pointers for reuse
   DenseMap<int64_t, Value> staticQubits;
@@ -73,11 +81,15 @@ struct LoweringState {
   /// Cache qubit register sizes for reuse
   DenseMap<Value, Value> qregSizes;
 
-  /// Classical registers owned by the lowering state.
-  SmallVector<qir::ClassicalRegister> cregs;
+  /// Classical registers in allocation order for deterministic result IDs.
+  llvm::SmallMapVector<Operation*, qir::ClassicalRegister, 2> cregs;
 
-  /// Map from `cbit::AllocOp` to its index in `cregs`.
-  DenseMap<Operation*, size_t> cregIndices;
+  /// Look up a direct allocation collected before conversion.
+  qir::ClassicalRegister& lookupRegister(Operation* allocation) {
+    auto* const it = cregs.find(allocation);
+    assert(it != cregs.end() && "expected a registered CBit allocation");
+    return it->second;
+  }
 
   /// Resource definitions or scalar return indices in output order.
   SmallVector<std::variant<Operation*, int64_t>> returnedOutputs;
@@ -202,6 +214,8 @@ inline constexpr auto QIR_FUSED_STORE_ATTR = "qir.fused_store";
 /// With \p allowComputedOutputs, returned registers use Boolean storage when
 /// they contain computed bits or fusion cannot preserve their stores and
 /// returned measurement snapshots. Otherwise these cases fail.
+/// With writable results enabled in \p state, these stores retain Result
+/// arrays and write Boolean values into their slots instead.
 /// Boolean scalar outputs remain function results until output recording.
 /// Local CBit stores retain ordinary semantics.
 ///

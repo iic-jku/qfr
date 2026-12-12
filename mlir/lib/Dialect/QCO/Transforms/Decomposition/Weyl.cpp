@@ -246,13 +246,15 @@ decomposeTwoQubitProductGate(const Matrix4x4& specialUnitary) {
     return std::nullopt;
   }
   r *= 1.0 / std::sqrt(detR);
-  const Matrix2x2 rTConj = r.adjoint();
-
-  const Matrix4x4 temp =
-      specialUnitary * Matrix4x4::kron(Matrix2x2::identity(), rTConj);
-
-  Matrix2x2 l =
-      Matrix2x2::fromElements(temp(0, 0), temp(0, 2), temp(2, 0), temp(2, 2));
+  const auto first = std::conj(r(0, 0));
+  const auto second = std::conj(r(0, 1));
+  // Extract the even rows and columns of U(I ⊗ R†).
+  const auto entry = [&](size_t row, size_t col) {
+    return specialUnitary(row, col) * first +
+           specialUnitary(row, col + 1) * second;
+  };
+  auto l = Matrix2x2::fromElements(entry(0, 0), entry(0, 2), entry(2, 0),
+                                   entry(2, 2));
   auto detL = l.determinant();
   if (std::abs(detL) < 0.9) {
     return std::nullopt;
@@ -274,14 +276,20 @@ static std::complex<double> getTrace(double a, double b, double c, double ap,
 
 static Specialization
 bestSpecialization(const TwoQubitWeylDecomposition& decomposition,
-                   const std::optional<double>& requestedFidelity) {
+                   double requestedFidelity) {
   auto isClose = [&](double ap, double bp, double cp) -> bool {
+    if (requestedFidelity == 1.) {
+      // Fidelity rounds to one for resolvable differences in interaction
+      // angles.
+      return std::abs(decomposition.a() - ap) <=
+                 WEYL_DIAGONALIZATION_TOLERANCE &&
+             std::abs(decomposition.b() - bp) <=
+                 WEYL_DIAGONALIZATION_TOLERANCE &&
+             std::abs(decomposition.c() - cp) <= WEYL_DIAGONALIZATION_TOLERANCE;
+    }
     const auto tr = getTrace(decomposition.a(), decomposition.b(),
                              decomposition.c(), ap, bp, cp);
-    if (requestedFidelity) {
-      return traceToFidelity(tr) >= *requestedFidelity;
-    }
-    return false;
+    return traceToFidelity(tr) >= requestedFidelity;
   };
 
   if (isClose(0., 0., 0.)) {
@@ -480,25 +488,6 @@ buildChamberState(const Matrix4x4& uP, Matrix4x4 p, std::array<double, 3> cs,
 // TwoQubitWeylDecomposition
 //===----------------------------------------------------------------------===//
 
-bool TwoQubitWeylDecomposition::finalizeSpecializationPhase(
-    bool flippedFromOriginal, double preSpecializationA,
-    double preSpecializationB, double preSpecializationC,
-    const std::optional<double>& fidelity) {
-  const auto trace =
-      flippedFromOriginal
-          ? getTrace((WEYL_PI / 2.0) - preSpecializationA, preSpecializationB,
-                     -preSpecializationC, a_, b_, c_)
-          : getTrace(preSpecializationA, preSpecializationB, preSpecializationC,
-                     a_, b_, c_);
-  const double calculatedFidelity = traceToFidelity(trace);
-  if (fidelity &&
-      calculatedFidelity + WEYL_DIAGONALIZATION_TOLERANCE < *fidelity) {
-    return false;
-  }
-  globalPhase_ += std::arg(trace);
-  return true;
-}
-
 std::optional<TwoQubitWeylDecomposition>
 TwoQubitWeylDecomposition::create(const Matrix4x4& unitaryMatrix,
                                   std::optional<double> fidelity,
@@ -537,9 +526,7 @@ TwoQubitWeylDecomposition::create(const Matrix4x4& unitaryMatrix,
     return std::nullopt;
   }
 
-  const bool flippedFromOriginal = decomposition.applySpecialization(fidelity);
-  if (!decomposition.finalizeSpecializationPhase(
-          flippedFromOriginal, chamber->a, chamber->b, chamber->c, fidelity)) {
+  if (fidelity && !decomposition.applySpecialization(*fidelity)) {
     return std::nullopt;
   }
 
@@ -607,15 +594,10 @@ Matrix4x4 TwoQubitWeylDecomposition::getCanonicalMatrix(double a, double b,
       iSinAMinusB * expPlusC, zero, zero, cosAMinusB * expPlusC);
 }
 
-bool TwoQubitWeylDecomposition::applySpecialization(
-    const std::optional<double>& requestedFidelity) {
+bool TwoQubitWeylDecomposition::applySpecialization(double requestedFidelity) {
+  const auto [originalA, originalB, originalC] = coordinates();
   bool flippedFromOriginal = false;
-  const auto newSpecialization = bestSpecialization(*this, requestedFidelity);
-  if (newSpecialization == Specialization::General) {
-    return flippedFromOriginal;
-  }
-
-  switch (newSpecialization) {
+  switch (bestSpecialization(*this, requestedFidelity)) {
   case Specialization::IdEquiv:
     a_ = 0.;
     b_ = 0.;
@@ -735,9 +717,19 @@ bool TwoQubitWeylDecomposition::applySpecialization(
     break;
   }
   case Specialization::General:
-    llvm_unreachable("unreachable specialization");
+    return true;
   }
-  return flippedFromOriginal;
+  const auto trace =
+      flippedFromOriginal
+          ? getTrace(WEYL_PI / 2. - originalA, originalB, -originalC, a_, b_,
+                     c_)
+          : getTrace(originalA, originalB, originalC, a_, b_, c_);
+  if (traceToFidelity(trace) + WEYL_DIAGONALIZATION_TOLERANCE <
+      requestedFidelity) {
+    return false;
+  }
+  globalPhase_ += std::arg(trace);
+  return true;
 }
 
 constexpr double EIGHTH_PI = std::numbers::pi / 8.;

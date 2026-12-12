@@ -2168,6 +2168,12 @@ test-base = [
     { name = "pytest-xdist" },
     { name = "qiskit" },
 ]
+test-runner = [
+    { name = "coverage" },
+    { name = "pytest" },
+    { name = "pytest-cov" },
+    { name = "pytest-xdist" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -2194,7 +2200,7 @@ provides-extras = ["catalyst", "cudaq", "pennylane", "qiskit"]
 build = [
     { name = "cmake", specifier = ">=4.4.1" },
     { name = "nanobind", specifier = "~=3.1.0" },
-    { name = "scikit-build-core", specifier = ">=1.1" },
+    { name = "scikit-build-core", specifier = ">=1.2" },
 ]
 catalyst = [{ name = "mqt-core", extras = ["catalyst"], editable = "." }]
 cpp-lint = [
@@ -2220,7 +2226,7 @@ dev = [
     { name = "pytest-xdist", specifier = ">=3.8" },
     { name = "qirrunner", specifier = "~=0.9.6" },
     { name = "qiskit", specifier = ">=2.5,<3" },
-    { name = "scikit-build-core", specifier = ">=1.1" },
+    { name = "scikit-build-core", specifier = ">=1.2" },
 ]
 docs = [
     { name = "furo", specifier = ">=2025.12.19" },
@@ -2269,6 +2275,12 @@ test-base = [
     { name = "pytest-cov", specifier = ">=7.1" },
     { name = "pytest-xdist", specifier = ">=3.8" },
     { name = "qiskit", specifier = ">=2.5,<3" },
+]
+test-runner = [
+    { name = "coverage", specifier = ">=7.10.6" },
+    { name = "pytest", specifier = ">=9.0.1" },
+    { name = "pytest-cov", specifier = ">=7.1" },
+    { name = "pytest-xdist", specifier = ">=3.8" },
 ]
 
 [[package]]
@@ -3702,15 +3714,15 @@ wheels = [
 
 [[package]]
 name = "scikit-build-core"
-version = "1.1.2"
+version = "1.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
     { name = "pathspec" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/30/8a/a1777e7eef0e91cc182b8a1eea3b88be6520c7b5afaf08232a7d8899c0ae/scikit_build_core-1.1.2.tar.gz", hash = "sha256:7893709119c5ab1be75cd10442383132c9433b9f104dacef5185949efbea7974", size = 519494, upload-time = "2026-11-03T02:12:41.676Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b2/d8/34a4c4eb35f7be68332f420a7b0db252d9c7bfe2bd395a02f321c7f3e338/scikit_build_core-1.2.0.tar.gz", hash = "sha256:03ee1bc2e82c238fa175a805444f9d1587e0e36fd55243b14486c970d8601826", size = 536281, upload-time = "2026-12-11T01:17:51.209Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cb/8e/f13e5d7dc75fc979464d5bcc1bc762b07133df3d09d667c34727dfd8b0e8/scikit_build_core-1.1.2-py3-none-any.whl", hash = "sha256:7f4f959a467692db50bdd1ea7ce1507f2c7972e6023b753ee302d169bc4cec85", size = 295520, upload-time = "2026-11-03T02:12:39.967Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/af/0f9dd5185438dabd0ef8e0b9dd449aa486259a46678f0f4ddbaee8a17203/scikit_build_core-1.2.0-py3-none-any.whl", hash = "sha256:f9f39809abdf23995bd146995da80372d5304ab74cda4adce2b5ef2d19d114a5", size = 300483, upload-time = "2026-12-11T01:17:49.637Z" },
 ]
 
 [[package]]

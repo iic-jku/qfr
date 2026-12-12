@@ -116,12 +116,6 @@ static bool isWalkableUnitaryShell(Operation* op) {
          !isExcludedFromTopLevelUnitaryWalk(op);
 }
 
-/// Multi-target control bodies lack a supported operand-to-matrix mapping.
-static bool assignTwoQubitOpMatrix(UnitaryOpInterface op, Matrix4x4& matrix) {
-  return (!isa<CtrlOp>(op) || op.getNumControls() == 1) &&
-         op.getUnitaryMatrix4x4(matrix);
-}
-
 static Operation* singleControlledGate(Operation* operation) {
   auto controlled = dyn_cast<CtrlOp>(operation);
   if (!controlled || controlled.getNumControls() != 1 ||
@@ -149,11 +143,7 @@ twoQubitRunMemberMatrix(UnitaryOpInterface unitary) {
       !isWalkableUnitaryShell(unitary.getOperation())) {
     return std::nullopt;
   }
-  Matrix4x4 matrix;
-  if (!assignTwoQubitOpMatrix(unitary, matrix)) {
-    return std::nullopt;
-  }
-  return matrix;
+  return unitary.getUnitaryMatrix<Matrix4x4>();
 }
 
 // --- Wire navigation ------------------------------------------------------ //
@@ -836,7 +826,7 @@ NativeCostAnalysis::operationCost(UnitaryOpInterface operation,
     }
   }
   Matrix4x4 matrix;
-  if (!assignTwoQubitOpMatrix(operation, matrix)) {
+  if (!operation.getUnitaryMatrix4x4(matrix)) {
     return std::nullopt;
   }
   return matrixCost(matrix, target, sites);
@@ -1111,11 +1101,27 @@ int64_t NativeCostTracker::swapCostAdjustment(size_t first, size_t second,
          static_cast<int64_t>(standaloneCost);
 }
 
+static bool canLowerSwapToCX(const CompilerTarget& target,
+                             NativeCostAnalysis::Sites sites) {
+  auto entanglers = target.synthesisEntanglers();
+  if (entanglers.size() != 1 ||
+      entanglers.front().gate != CompilerTarget::GateKind::CX) {
+    return false;
+  }
+  const auto cx = entanglers.front();
+  if (!sites) {
+    return target.supports(cx);
+  }
+  return target.supports(cx, *sites) &&
+         target.supports(cx, std::array{(*sites)[1], (*sites)[0]});
+}
+
 static LogicalResult synthesizeTargetOperation(
     IRRewriter& rewriter, UnitaryOpInterface op, const CompilerTarget& target,
     std::optional<CompilerTarget::SynthesisBasis> basis,
     std::optional<ArrayRef<SiteId>> sites, NativeCostAnalysis& analysis,
-    bool canEmitRuntimeBranches, decomposition::SynthesisPhases& phases) {
+    bool canEmitRuntimeBranches, decomposition::SynthesisPhases& phases,
+    bool& needsOrientation) {
   Operation* const operation = op.getOperation();
   if (const auto reverse = analysis.nativeOrientation(op, target, sites)) {
     if (*reverse) {
@@ -1165,6 +1171,22 @@ static LogicalResult synthesizeTargetOperation(
   if (!basis->entangler) {
     return unsupported("the target has no usable two-qubit entangler");
   }
+  if (isa<SWAPOp>(operation) && canLowerSwapToCX(target, sites)) {
+    // SWAP = CX(0,1) CX(1,0) CX(0,1), with no local gates or global phase.
+    const auto cx = [&](Value control, Value targetQubit) {
+      return CtrlOp::create(
+          rewriter, op.getLoc(), control, targetQubit, [&](Value wire) {
+            return XOp::create(rewriter, op.getLoc(), wire).getOutputQubit(0);
+          });
+    };
+    auto first = cx(op.getInputQubit(0), op.getInputQubit(1));
+    auto middle = cx(first.getOutputTarget(0), first.getOutputControl(0));
+    auto last = cx(middle.getOutputTarget(0), middle.getOutputControl(0));
+    rewriter.replaceOp(operation, last.getResults());
+    return success();
+  }
+
+  needsOrientation = true;
   if (const auto sequence = decomposition::getPauliRotations(operation)) {
     const auto counts = decomposition::countPauliRotations(*sequence);
     if (const auto choice =
@@ -1178,7 +1200,7 @@ static LogicalResult synthesizeTargetOperation(
     }
   }
   Matrix4x4 matrix;
-  if (!assignTwoQubitOpMatrix(op, matrix)) {
+  if (!op.getUnitaryMatrix4x4(matrix)) {
     return unsupported("its unitary matrix is not available at compile time");
   }
   const auto selected = analysis.decompose(matrix, target, sites);
@@ -1630,8 +1652,9 @@ protected:
     auto* emissionListener = cleanup_ ? nullptr : &listener;
     rewriter.setListener(emissionListener);
     // Rewrite users before producers so each unvisited operation retains its
-    // original operands and their collected sites. Orientation rebuilds
-    // placement after emission, including new block arguments.
+    // original operands and their collected sites. Native gates are already
+    // ordered here. Only two-qubit lowering can introduce gates to orient.
+    bool needsOrientation = false;
     const auto result = moduleOp->walk<WalkOrder::PreOrder, ReverseIterator>(
         [&, inputSites =
                 std::exchange(*sites, SiteMap{})](UnitaryOpInterface unitary) {
@@ -1645,7 +1668,7 @@ protected:
           const auto synthesized = synthesizeTargetOperation(
               rewriter, unitary, target, emissionBasis,
               knownSites(operationSites), analysis, canEmitRuntimeBranches,
-              phases);
+              phases, needsOrientation);
           return failed(synthesized) ? WalkResult::interrupt()
                                      : WalkResult::skip();
         });
@@ -1653,7 +1676,8 @@ protected:
       signalPassFailure();
       return;
     }
-    if (llvm::any_of(target.operations(), [](const auto& operation) {
+    if (needsOrientation &&
+        llvm::any_of(target.operations(), [](const auto& operation) {
           return llvm::any_of(operation.siteTuples(), [](const auto& tuple) {
             return tuple.sites().size() == 2;
           });

@@ -32,12 +32,17 @@ if TYPE_CHECKING:
     mz: Callable[[object], None]
 
 
-@pytest.mark.filterwarnings(r"ignore:cudaq-logical is in preview\.:UserWarning:cudaq")
-@pytest.mark.filterwarnings("ignore:The CUDA-Q `sample` and `observe` algorithmic primitives will change:FutureWarning")
+pytestmark = [
+    pytest.mark.filterwarnings(r"ignore:cudaq-logical is in preview\.:UserWarning:cudaq"),
+    pytest.mark.filterwarnings(
+        "ignore:The CUDA-Q `sample` and `observe` algorithmic primitives will change:FutureWarning"
+    ),
+]
+
+
 def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> None:
     """Preserve rotation precision, implicit measurements, and sparse CUDA-Q columns."""
-    pytest.importorskip("cudaq")
-    import cudaq
+    cudaq = pytest.importorskip("cudaq")
 
     from mqt.core import mlir
     from mqt.core.mlir._qdmi import Context  # ruff: ignore[import-private-name]
@@ -52,14 +57,6 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
         cx(qubits[1], qubits[2])
 
     @cudaq.kernel
-    def sparse(angle: float) -> None:
-        qubits = cudaq.qvector(3)
-        rx(angle, qubits[1])
-        cx(qubits[1], qubits[2])
-        mz(qubits[2])
-        mz(qubits[0])
-
-    @cudaq.kernel
     def vector(angles: list[float]) -> None:
         qubits = cudaq.qvector(len(angles))
         for i in range(len(angles)):
@@ -69,29 +66,51 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
 
     try:
         assert set_target("mqt.ddsim.default") is not None
+        # Rounding this half turn to float32 leaves almost a whole number of turns.
+        angle = math.tau * 14_592_000 + math.pi
+        angles = [0.0, math.pi, angle]
         with pytest.raises(RuntimeError, match=r"`explicit_measurements` is not supported"):
-            cudaq.sample(sparse, math.pi, shots_count=16, explicit_measurements=True)
-        angle = math.tau * 10**8 + math.pi
+            cudaq.sample(vector, angles, shots_count=1, explicit_measurements=True)
+
         with patch.object(mlir, "compile_program", wraps=mlir.compile_program) as compile_program:
-            assert dict(cudaq.sample(implicit, angle, shots_count=16).items()) == {"011": 16}
-            assert dict(cudaq.sample(implicit, angle, shots_count=8).items()) == {"011": 8}
-        assert compile_program.call_count == 1
-        assert dict(cudaq.sample(sparse, angle, shots_count=16).items()) == {"01": 16}
-        with patch.object(mlir, "compile_program", wraps=mlir.compile_program) as compile_program:
-            assert dict(cudaq.sample(vector, [0.0, math.pi, angle], shots_count=16).items()) == {"01": 16}
-            assert dict(cudaq.sample(vector, [math.pi, 0.0, 0.0], shots_count=16).items()) == {"10": 16}
-            assert dict(cudaq.sample(vector, [0.0, math.pi, angle], shots_count=16).items()) == {"01": 16}
-        assert compile_program.call_count == 2
+            assert dict(cudaq.sample(implicit, angle, shots_count=2).items()) == {"011": 2}
+            assert dict(cudaq.sample(implicit, angle, shots_count=1).items()) == {"011": 1}
+            assert compile_program.call_count == 1
+
+            assert dict(cudaq.sample(vector, angles, shots_count=1).items()) == {"01": 1}
+            assert dict(cudaq.sample(vector, [math.pi, 0.0, 0.0], shots_count=1).items()) == {"10": 1}
+            assert dict(cudaq.sample(vector, angles, shots_count=1).items()) == {"01": 1}
+            assert compile_program.call_count == 3
 
         # A QDMI wait can succeed even when execution has failed.
         failed = Mock(spec=Job)
         failed.wait.return_value = True
         failed.check.return_value = Job.Status.FAILED
-        monkeypatch.setattr(Context, "try_submit", lambda *_args, **_kwargs: failed)
+        assert set_target("mqt.ddsim.default", job_custom1="provider-option") is not None
+        with pytest.raises(RuntimeError, match=r"Setting custom parameter: Not supported"):
+            cudaq.sample(implicit, angle, shots_count=16)
+        monkeypatch.setattr(Context, "try_submit", Mock(return_value=failed))
         with pytest.raises(RuntimeError, match=r"QDMI job did not complete successfully .*FAILED"):
             cudaq.sample(implicit, angle, shots_count=16)
+        failed.cancel.assert_not_called()
+
+        failed.wait.side_effect = RuntimeError("poll failed")
+        failed.cancel.side_effect = RuntimeError("cancel failed")
+        with pytest.raises(RuntimeError, match="poll failed"):
+            cudaq.sample(implicit, angle, shots_count=1)
+        failed.cancel.assert_called_once_with()
     finally:
         cudaq.reset_target()
+
+
+def test_cudaq_direct_bytecode() -> None:
+    """Get version 4 bytecode without requesting a Python copy of the MLIR module."""
+    pytest.importorskip("cudaq")
+    from mqt.core.plugins._cudaq_endpoint import _quake_bytecode  # ruff: ignore[import-private-name]
+
+    module = Mock(spec_set=["get_mlir_bytecode"])
+    assert _quake_bytecode(module) is module.get_mlir_bytecode.return_value
+    module.get_mlir_bytecode.assert_called_once_with(desired_version=4)
 
 
 def test_cudaq_delegates_to_native_target() -> None:

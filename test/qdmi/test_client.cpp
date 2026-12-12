@@ -1055,11 +1055,6 @@ TEST(AuthenticationTest, AcceptsOptionalSessionParameters) {
       .username = "user",
       .password = "password",
       .projectId = "project",
-      .custom1 = "value1",
-      .custom2 = "value2",
-      .custom3 = "value3",
-      .custom4 = "value4",
-      .custom5 = "value5",
   };
   auto session = value(Session::create(config));
   EXPECT_FALSE(value(session.getDevices()).empty());

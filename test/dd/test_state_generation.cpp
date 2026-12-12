@@ -33,7 +33,8 @@ using namespace dd;
 
 namespace {
 /// Compare the elements of @p a and @p b with precision @p delta.
-void expectStateVectorNear(CVec a, CVec b, double delta = 1e-6) {
+void expectStateVectorNear(const CVec& a, const CVec& b, double delta = 1e-6) {
+  ASSERT_EQ(a.size(), b.size());
   for (std::size_t i = 0; i < b.size(); ++i) {
     EXPECT_NEAR(a[i].real(), b[i].real(), delta);
     EXPECT_NEAR(a[i].imag(), b[i].imag(), delta);
@@ -204,33 +205,13 @@ TEST(StateGenerationTest, MakeWZeroQubits) {
   EXPECT_EQ(w, vEdge::one());
 }
 
-TEST(StateGenerationTest, FromVectorZero) {
-
-  // Test: Return number zero on empty state vector.
-  // Expect: Return vEdge::one()
-
-  constexpr std::size_t nq = 1;
-
-  const CVec vec{};
-
-  auto dd = value(Package::create(nq));
-  auto const psi = value(makeStateFromVector(vec, *dd));
-
-  EXPECT_EQ(psi, vEdge::one());
-}
-
 TEST(StateGenerationTest, FromVectorScalar) {
-
-  // Test: Return scalar terminal for state vector of size 1.
-  // Expect: vEdge::terminal(alpha)
-
   constexpr std::size_t nq = 1;
   constexpr std::complex<double> alpha{92., 2.};
 
-  const CVec vec{alpha};
-
   auto dd = value(Package::create(nq));
-  auto const psi = value(makeStateFromVector(vec, *dd));
+  EXPECT_TRUE(value(makeStateFromVector({}, *dd)).isOneTerminal());
+  auto const psi = value(makeStateFromVector({alpha}, *dd));
 
   EXPECT_TRUE(psi.isTerminal());
   ASSERT_TRUE(dd->getRootSet<vNode>().contains(psi));
@@ -241,12 +222,6 @@ TEST(StateGenerationTest, FromVectorScalar) {
 }
 
 TEST(StateGenerationTest, FromVector) {
-
-  // Test: Produce valid vector DD from state vector.
-  // Expect: The Vector DD built from the state vector equals the directly
-  //         constructed DD.
-  // Expect: Properly increase and decrease the ref counts.
-
   constexpr std::size_t nq = 4;
 
   const CVec vec{
@@ -255,20 +230,11 @@ TEST(StateGenerationTest, FromVector) {
       {.25, 0},  {.25, 0},  {-.25, 0}, {-.25, 0},
   };
 
-  const std::vector<BasisStates> state{
-      BasisStates::plus,
-      BasisStates::minus,
-      BasisStates::right,
-      BasisStates::left,
-  };
-
   auto dd = value(Package::create(nq));
-  auto const ref = value(makeBasisState(nq, state, *dd));
-  auto const psi = value(makeStateFromVector(vec, *dd));
+  const auto psi = value(makeStateFromVector(vec, *dd));
+  dd->garbageCollect(true);
+  expectStateVectorNear(value(getVector(psi)), vec, 1e-12);
 
-  EXPECT_EQ(psi, ref);
-
-  dd->decRef(ref);
   dd->decRef(psi);
   dd->garbageCollect(true);
 

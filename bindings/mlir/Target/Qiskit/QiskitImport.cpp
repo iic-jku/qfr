@@ -109,7 +109,12 @@ struct GateImportState {
   /// Parameter and register names with their input IDs (none for registers).
   ParameterIdentities parameterNames;
   llvm::StringMap<mlir::func::FuncOp> opaqueGates;
-  llvm::DenseMap<uintptr_t, mlir::func::FuncOp> gates;
+  // Equal bodies may share a function while binding different source symbols.
+  struct Gate {
+    mlir::func::FuncOp function;
+    std::vector<Parameter> parameters;
+  };
+  llvm::DenseMap<uintptr_t, Gate> gates;
   llvm::DenseMap<std::pair<mlir::StringAttr, size_t>,
                  llvm::SmallVector<mlir::func::FuncOp, 1>>
       gateBodies;
@@ -631,7 +636,7 @@ loadClassicalBit(mlir::qc::QCProgramBuilder& builder,
 [[nodiscard]] static mlir::Value
 registerStorage(const llvm::ArrayRef<ClassicalBitRef> classicalBits,
                 const llvm::ArrayRef<uint32_t> rootClbitMap,
-                const Register& reg) {
+                const RegisterReference& reg) {
   mlir::Value storage;
   for (size_t index = 0U; index < reg.bits.size(); ++index) {
     const auto& bit =
@@ -653,7 +658,8 @@ registerStorage(const llvm::ArrayRef<ClassicalBitRef> classicalBits,
 [[nodiscard]] static mlir::Value
 packRegister(mlir::qc::QCProgramBuilder& builder,
              const llvm::ArrayRef<ClassicalBitRef> classicalBits,
-             const llvm::ArrayRef<uint32_t> rootClbitMap, const Register& reg) {
+             const llvm::ArrayRef<uint32_t> rootClbitMap,
+             const RegisterReference& reg) {
   const auto width = static_cast<uint32_t>(reg.bits.size());
   const auto type = llvm::cast<mlir::IntegerType>(
       expressionType(builder, ClassicalType::Uint, width));
@@ -1909,23 +1915,21 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
       throw std::runtime_error(
           "Qiskit instruction definitions exceed the nesting limit of 64");
     }
-    auto definition = circuit.definition(index);
-    if (definition->numClbits() != 0U) {
-      throw std::runtime_error(
-          "Qiskit Gate definitions must not contain classical bits");
-    }
-    const auto definitionParameters = definition->parameters();
     const auto identity = circuit.definitionIdentity(index);
     auto known = gateState.gates.find(identity);
-    auto function =
-        known == gateState.gates.end() ? mlir::func::FuncOp{} : known->second;
-    if (!function) {
+    if (known == gateState.gates.end()) {
+      auto definition = circuit.definition(index);
+      if (definition->numClbits() != 0U) {
+        throw std::runtime_error(
+            "Qiskit Gate definitions must not contain classical bits");
+      }
+      auto definitionParameters = definition->parameters();
       llvm::SmallVector<mlir::Type> argumentTypes(definitionParameters.size(),
                                                   builder.getF64Type());
       argumentTypes.append(definition->numQubits(),
                            mlir::qc::QubitType::get(builder.getContext()));
       const auto symbol = gateState.uniqueName(instruction.name);
-      function = builder.createUnitaryFunction(
+      auto function = builder.createUnitaryFunction(
           symbol, argumentTypes, [&](mlir::ValueRange arguments) {
             LocalParameters formalParameters;
             for (const auto [parameterIndex, parameter] :
@@ -1958,28 +1962,26 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
         function->setAttr(
             mlir::mqt::MQTDialect::SourceNameAttrHelper::getNameStr(), name);
       }
-      function = gateState.internGate(function, name);
-      gateState.gates.insert({identity, function});
+      known = gateState.gates
+                  .try_emplace(identity, gateState.internGate(function, name),
+                               std::move(definitionParameters))
+                  .first;
     }
 
-    llvm::SmallVector<mlir::Value> qubits;
-    qubits.reserve(instruction.qubits.size());
-    for (const auto qubit : instruction.qubits) {
-      qubits.push_back(getQubit(qubit));
-    }
-    llvm::SmallVector<mlir::Value> parameters;
-    for (const auto& parameter : definitionParameters) {
-      auto value =
-          parameterValue(builder, parameter, localParameters, globalParameters);
-      parameters.push_back(
-          mlir::mqt::variantToValue(builder, builder.getLoc(), value));
-    }
+    auto& [function, definitionParameters] = known->second;
+    const auto qubits = llvm::map_to_vector(instruction.qubits, getQubit);
+    auto operands =
+        llvm::map_to_vector(definitionParameters, [&](const auto& parameter) {
+          auto value = parameterValue(builder, parameter, localParameters,
+                                      globalParameters);
+          return mlir::mqt::variantToValue(builder, builder.getLoc(), value);
+        });
     emitModifiedOperation(
         builder, instruction, qubits,
-        modifiedQubitArity(instruction, definition->numQubits()),
+        modifiedQubitArity(instruction, function.getNumArguments() -
+                                            definitionParameters.size()),
         localParameters, globalParameters,
         [&](mlir::ValueRange targetArguments) {
-          llvm::SmallVector<mlir::Value> operands(parameters);
           llvm::append_range(operands, targetArguments);
           builder.call(function, operands);
         });
@@ -2152,9 +2154,14 @@ struct ExpansionSummary {
 
 struct ExpansionCountState {
   bool native = false;
-  llvm::DenseMap<uintptr_t, ExpansionSummary> definitions;
-  llvm::DenseSet<uintptr_t> activeDefinitions;
-  llvm::DenseSet<uintptr_t> materializedGateDefinitions;
+  struct Definition {
+    uint32_t qubits = 0;
+    uint32_t clbits = 0;
+    // A definition without a summary is still on the recursion stack.
+    std::optional<ExpansionSummary> summary;
+    bool materialized = false;
+  };
+  llvm::DenseMap<uintptr_t, Definition> definitions;
   size_t materializedDefinitionOperations = 0U;
 };
 } // namespace
@@ -2201,45 +2208,38 @@ expansionSummary(const CircuitReader& circuit, ExpansionCountState& state,
             "instructions");
       }
       const auto identity = circuit.definitionIdentity(index);
-      if (!state.activeDefinitions.insert(identity).second) {
+      auto [entry, inserted] = state.definitions.try_emplace(identity);
+      if (!inserted && !entry->second.summary) {
         throw std::runtime_error(
             "Qiskit instruction definitions contain a cycle");
       }
-      ExpansionSummary definitionSummary;
-      bool materializeGate = false;
-      try {
-        if (definitionDepth >= MAX_DEFINITION_DEPTH) {
-          throw std::runtime_error(
-              "Qiskit instruction definitions exceed the nesting limit of 64");
-        }
-        const auto definition = circuit.definition(index);
-        const auto controls =
-            customGate ? modifierControlCount(instruction) : 0U;
-        if (definition->numQubits() + controls != instruction.qubits.size() ||
-            definition->numClbits() != instruction.clbits.size()) {
-          throw std::runtime_error("Qiskit instruction '" + instruction.name +
-                                   "' does not match its definition arity");
-        }
-        if (customGate) {
-          if (instruction.name.empty()) {
-            throw std::runtime_error("Qiskit Gate has an empty name");
-          }
-          materializeGate =
-              state.materializedGateDefinitions.insert(identity).second;
-        }
-        if (const auto cached = state.definitions.find(identity);
-            cached != state.definitions.end()) {
-          definitionSummary = cached->second;
-        } else {
-          definitionSummary = expansionSummary(
-              *definition, state, definitionDepth + 1U, controlFlowDepth);
-          state.definitions.insert({identity, definitionSummary});
-        }
-      } catch (...) {
-        state.activeDefinitions.erase(identity);
-        throw;
+      if (definitionDepth >= MAX_DEFINITION_DEPTH) {
+        throw std::runtime_error(
+            "Qiskit instruction definitions exceed the nesting limit of 64");
       }
-      state.activeDefinitions.erase(identity);
+      std::unique_ptr<CircuitReader> definition;
+      if (inserted) {
+        definition = circuit.definition(index);
+        entry->second.qubits = definition->numQubits();
+        entry->second.clbits = definition->numClbits();
+      }
+      const auto controls = customGate ? modifierControlCount(instruction) : 0U;
+      if (entry->second.qubits + controls != instruction.qubits.size() ||
+          entry->second.clbits != instruction.clbits.size()) {
+        throw std::runtime_error("Qiskit instruction '" + instruction.name +
+                                 "' does not match its definition arity");
+      }
+      if (customGate && instruction.name.empty()) {
+        throw std::runtime_error("Qiskit Gate has an empty name");
+      }
+      if (inserted) {
+        const auto summary = expansionSummary(
+            *definition, state, definitionDepth + 1U, controlFlowDepth);
+        // Recursion may have grown the map.
+        entry = state.definitions.find(identity);
+        entry->second.summary = summary;
+      }
+      const auto& definitionSummary = *entry->second.summary;
       if (definitionSummary.definitionDepth >=
           MAX_DEFINITION_DEPTH - definitionDepth) {
         throw std::runtime_error(
@@ -2255,7 +2255,7 @@ expansionSummary(const CircuitReader& circuit, ExpansionCountState& state,
       result.controlFlowDepth =
           std::max(result.controlFlowDepth, definitionSummary.controlFlowDepth);
       if (customGate) {
-        if (materializeGate) {
+        if (!std::exchange(entry->second.materialized, true)) {
           addExpandedOperations(state.materializedDefinitionOperations,
                                 definitionSummary.operations);
         }
@@ -2761,11 +2761,13 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
     }
   }
 
-  ExpansionCountState expansion;
-  expansion.native = native;
-  auto expanded = expansionSummary(*view, expansion);
-  addExpandedOperations(expanded.operations,
-                        expansion.materializedDefinitionOperations);
+  {
+    ExpansionCountState expansion;
+    expansion.native = native;
+    auto expanded = expansionSummary(*view, expansion);
+    addExpandedOperations(expanded.operations,
+                          expansion.materializedDefinitionOperations);
+  }
   const auto quantumRegisters = circuitRegisters(*view, true);
   const auto classicalRegisters = circuitRegisters(*view, false);
   for (const auto& reg :

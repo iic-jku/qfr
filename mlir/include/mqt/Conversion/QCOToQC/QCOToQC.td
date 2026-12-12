@@ -27,13 +27,10 @@ def QCOToQC : Pass<"qco-to-qc", "mlir::ModuleOp"> {
     and when returned. A scalar helper can operate on an extracted qubit while
     the remaining tensor stays in the caller.
 
-    A module may use dynamic allocations or static physical qubits.
-    Deallocating an owned register requires every extracted qubit to be
-    restored. A tensor assembled from placed qubits becomes a local buffer
-    of references to physical sites. Releasing the buffer leaves those qubits
-    in place. In [gate-set synthesis](target_compilation.md#gate-set-synthesis),
-    a register of program qubits retains its individual allocations and
-    releases them when the register is deallocated. See the
+    A module may use dynamic allocations or static physical qubits. Restore
+    all slots before deallocating an owned register. A buffer of references
+    to physical sites may still have extracted slots when it is discarded.
+    For ownership during placement and gate-set synthesis, see the
     [quantum resource rules](index.md#quantum-resource-rules).
   }];
 

@@ -23,6 +23,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 
+#include <array>
 #include <complex>
 #include <concepts>
 #include <cstddef>
@@ -503,16 +504,8 @@ struct SessionConfig {
   std::optional<std::string> password;
   /// Project ID for session
   std::optional<std::string> projectId;
-  /// Custom configuration parameter 1
-  std::optional<std::string> custom1;
-  /// Custom configuration parameter 2
-  std::optional<std::string> custom2;
-  /// Custom configuration parameter 3
-  std::optional<std::string> custom3;
-  /// Custom configuration parameter 4
-  std::optional<std::string> custom4;
-  /// Custom configuration parameter 5
-  std::optional<std::string> custom5;
+  /// Values of the custom session parameters CUSTOM1 through CUSTOM5.
+  std::array<std::optional<std::string>, 5> custom{};
 };
 
 class Site;
@@ -1307,6 +1300,10 @@ public:
   /// @see QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE
   [[nodiscard]] llvm::Expected<std::optional<bool>>
   isApplicableEverywhere() const;
+
+  /// @see QDMI_OPERATION_PROPERTY_SUPPORTSARBITRARYCONTROLS
+  [[nodiscard]] llvm::Expected<std::optional<bool>>
+  supportsArbitraryControls() const;
 
   /// @see QDMI_OPERATION_PROPERTY_ISZONED
   [[nodiscard]] llvm::Expected<bool> isZoned() const;

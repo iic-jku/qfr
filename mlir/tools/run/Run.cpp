@@ -65,11 +65,10 @@ submit(const qdmi::Device& device, const std::string& path,
   const auto binary = std::as_bytes(std::span(bytes.data(), bytes.size()));
   if (extension == ".json") {
     return device.submitJob(bytes.str(), QDMI_PROGRAM_FORMAT_IQMJSON,
-                            {.shots = parameters.shots});
+                            parameters);
   }
   if (extension == ".qpy") {
-    return device.submitJob(binary, QDMI_PROGRAM_FORMAT_QPY,
-                            {.shots = parameters.shots});
+    return device.submitJob(binary, QDMI_PROGRAM_FORMAT_QPY, parameters);
   }
   auto format = mlir::detectQIRFormat(bytes);
   if (!format) {
@@ -129,7 +128,11 @@ int mqtCoreRunProgram(int argc, char** argv) {
   std::optional<size_t> width;
   const auto job =
       exitOnError(submit(device, input, parameters, layout, width));
-  exitOnError(job.wait());
+  if (!exitOnError(job.wait()) ||
+      exitOnError(job.check()) != QDMI_JOB_STATUS_DONE) {
+    llvm::errs() << "mqt-core: QDMI job did not complete successfully\n";
+    return 1;
+  }
   llvm::json::Object counts;
   const auto decoded = exitOnError(mlir::decodeCounts(
       exitOnError(job.getCounts()), width, static_cast<size_t>(shots), layout));

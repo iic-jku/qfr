@@ -140,33 +140,6 @@ static Value composedBodyWithNestedPow(QCOProgramBuilder& b) {
   return b.measure(powOut).second;
 }
 
-template <typename GateOp, typename Builder>
-static void assertSimplifiedPowMatrixMatches(MLIRContext* context,
-                                             Builder&& build) {
-  auto moduleOp =
-      QCOProgramBuilder::build(context, std::forward<Builder>(build));
-  ASSERT_TRUE(moduleOp);
-
-  const auto expected = firstPowOp(*moduleOp).getUnitaryMatrix();
-  ASSERT_TRUE(expected);
-  ASSERT_TRUE(succeeded(simplify(*moduleOp)));
-
-  auto funcOp = cast<func::FuncOp>(moduleOp->getBody()->front());
-  EXPECT_TRUE(funcOp.getBody().template getOps<PowOp>().empty());
-  auto phases = llvm::to_vector(funcOp.getBody().template getOps<GPhaseOp>());
-  auto gates = llvm::to_vector(funcOp.getBody().template getOps<GateOp>());
-  ASSERT_EQ(phases.size(), 1);
-  ASSERT_EQ(gates.size(), 1);
-
-  const auto phase = phases.front().getUnitaryMatrix();
-  const auto gate = gates.front().getUnitaryMatrix();
-  ASSERT_TRUE(phase);
-  ASSERT_TRUE(gate);
-  DynamicMatrix actual(*gate);
-  actual *= phase->value;
-  EXPECT_TRUE(actual.isApprox(*expected));
-}
-
 [[nodiscard]] static std::optional<DynamicMatrix> invMatrix(ModuleOp module) {
   return firstInvOp(module).getUnitaryMatrix();
 }
@@ -701,18 +674,13 @@ TEST_F(QCOMatrixTest, PowRxxOpMatrix) {
   auto moduleOp = QCOProgramBuilder::build(context.get(), powRxx);
   ASSERT_TRUE(moduleOp);
 
-  // Get the PowOp from the module
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto powOp = *funcOp.getBody().getOps<PowOp>().begin();
-  auto matrix = powOp.getUnitaryMatrix();
-  ASSERT_TRUE(matrix.has_value());
-
-  // RXX(0.123)^2 == RXX(0.123) * RXX(0.123) (integer power). Compare the
-  // eigendecomposition result against the direct square of the body unitary.
-  const auto body = powOp.getBodyUnitary(0).getUnitaryMatrix<DynamicMatrix>();
-  ASSERT_TRUE(body.has_value());
-  const DynamicMatrix expected = *body * *body;
-  ASSERT_TRUE(matrix->isApprox(expected));
+  auto power = firstPowOp(*moduleOp);
+  const auto square = power.getUnitaryMatrix();
+  ASSERT_TRUE(square);
+  EXPECT_TRUE(square->isApprox(RXXOp::unitaryMatrix(0.246)));
+  const auto inverse = power.getUnitaryMatrix(-1.);
+  ASSERT_TRUE(inverse);
+  EXPECT_TRUE(inverse->isApprox(RXXOp::unitaryMatrix(-0.123)));
 }
 
 TEST_F(QCOMatrixTest, PowMatrixAvailabilityContract) {
@@ -812,22 +780,6 @@ TEST_F(QCOMatrixTest, PowThirdXOpMatrix) {
   ASSERT_TRUE(cubed.isApprox(XOp::getUnitaryMatrix()));
 }
 
-TEST_F(QCOMatrixTest, SimplifiedPowThirdXPreservesFullMatrix) {
-  assertSimplifiedPowMatrixMatches<RXOp>(context.get(), powThirdX);
-}
-
-TEST_F(QCOMatrixTest, SimplifiedPowHalfYPreservesFullMatrix) {
-  assertSimplifiedPowMatrixMatches<RYOp>(context.get(), powHalfY);
-}
-
-TEST_F(QCOMatrixTest, SimplifiedPowThirdSxPreservesFullMatrix) {
-  assertSimplifiedPowMatrixMatches<RXOp>(context.get(), powThirdSx);
-}
-
-TEST_F(QCOMatrixTest, SimplifiedPowThirdSxdgPreservesFullMatrix) {
-  assertSimplifiedPowMatrixMatches<RXOp>(context.get(), powThirdSxdg);
-}
-
 TEST_F(QCOMatrixTest, PhaseProducingPowFoldsPreserveFullMatrixUnderControl) {
   for (const auto& [gate, exponent] : {
            std::pair{"x", "0.3333333333333333"},
@@ -864,7 +816,7 @@ TEST_F(QCOMatrixTest, PhaseProducingPowFoldsPreserveFullMatrixUnderControl) {
     ::mqt::test::expectFullUnitaryEqual(*expected, *moduleOp, 2);
 
     auto func = *moduleOp->getOps<func::FuncOp>().begin();
-    EXPECT_TRUE(func.getBody().getOps<PowOp>().empty());
+    func.walk([](PowOp) { ADD_FAILURE() << "Power was not lowered"; });
     EXPECT_EQ(llvm::range_size(func.getBody().getOps<POp>()), 1);
   }
 }

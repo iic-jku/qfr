@@ -10,7 +10,7 @@
 
 import enum
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Annotated, overload
 
 import numpy as np
@@ -18,6 +18,32 @@ from numpy.typing import NDArray
 from typing_extensions import override
 
 from mqt.core.qdmi import builtin_driver as builtin_driver
+
+class CustomSessionParameter(enum.Enum):
+    """Provider-defined session parameter slots."""
+
+    CUSTOM1 = 999999995
+
+    CUSTOM2 = 999999996
+
+    CUSTOM3 = 999999997
+
+    CUSTOM4 = 999999998
+
+    CUSTOM5 = 999999999
+
+class CustomJobParameter(enum.Enum):
+    """Provider-defined job parameter slots."""
+
+    CUSTOM1 = 999999995
+
+    CUSTOM2 = 999999996
+
+    CUSTOM3 = 999999997
+
+    CUSTOM4 = 999999998
+
+    CUSTOM5 = 999999999
 
 class Session:
     """One initialized QDMI driver session."""
@@ -32,11 +58,7 @@ class Session:
         username: str | None = None,
         password: str | None = None,
         project_id: str | None = None,
-        custom1: str | None = None,
-        custom2: str | None = None,
-        custom3: str | None = None,
-        custom4: str | None = None,
-        custom5: str | None = None,
+        custom_parameters: Mapping[CustomSessionParameter, str] | None = None,
     ) -> None: ...
     @property
     def devices(self) -> list[Device]:
@@ -59,11 +81,7 @@ def open_device(
     username: str | None = None,
     password: str | None = None,
     project_id: str | None = None,
-    custom1: str | None = None,
-    custom2: str | None = None,
-    custom3: str | None = None,
-    custom4: str | None = None,
-    custom5: str | None = None,
+    custom_parameters: Mapping[CustomSessionParameter, str] | None = None,
 ) -> Device:
     """Open a client-visible device by stable ID in a fresh session."""
 
@@ -398,11 +416,7 @@ class Device:
         num_shots: int | None = None,
         *,
         seed: int | None = None,
-        custom1: str | bool | float | bytes | None = None,
-        custom2: str | bool | float | bytes | None = None,
-        custom3: str | bool | float | bytes | None = None,
-        custom4: str | bool | float | bytes | None = None,
-        custom5: str | bool | float | bytes | None = None,
+        custom_parameters: Mapping[CustomJobParameter, str | bool | int | float | bytes] | None = None,
     ) -> Job:
         """Submit one program or an ordered list with common parameters."""
 
@@ -413,11 +427,7 @@ class Device:
         num_shots: int | None = None,
         *,
         seed: int | None = None,
-        custom1: str | bool | float | bytes | None = None,
-        custom2: str | bool | float | bytes | None = None,
-        custom3: str | bool | float | bytes | None = None,
-        custom4: str | bool | float | bytes | None = None,
-        custom5: str | bool | float | bytes | None = None,
+        custom_parameters: Mapping[CustomJobParameter, str | bool | int | float | bytes] | None = None,
     ) -> Job | None:
         """Return no job only when the device rejects the program before submission."""
 
@@ -529,6 +539,9 @@ class Device:
 
         def is_applicable_everywhere(self) -> bool | None:
             """Returns whether the operation supports every ordered placement at each supported arity, or None if unavailable."""
+
+        def supports_arbitrary_controls(self) -> bool | None:
+            """Returns whether the gate accepts any number of additional positive controls, or None if unavailable."""
 
         def is_zoned(self) -> bool:
             """Returns whether the operation is zoned."""

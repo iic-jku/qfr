@@ -10,11 +10,8 @@ set(TARGET_NAME "${MQT_CORE_TARGET_NAME}-bindings")
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS *.cpp)
 
-# LLVM feature macros must not change Cap'n Proto exception detection in unity builds.
-set_source_files_properties(
-  Target/PennyLane/PennyLane.cpp
-  TARGET_DIRECTORY ${TARGET_NAME}
-  PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+# LLVM's GCC feature macro can hide exception support from KJ in a unity source.
+target_compile_definitions(${TARGET_NAME} PRIVATE KJ_NO_EXCEPTIONS=0)
 
 # Qiskit's extension C API tables are translation-unit local. Each supported minor therefore gets
 # one source file with a private header snapshot.

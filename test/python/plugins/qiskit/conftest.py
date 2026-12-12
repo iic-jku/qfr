@@ -11,8 +11,8 @@
 from __future__ import annotations
 
 from collections import Counter
-from numbers import Integral
-from typing import TYPE_CHECKING, Any, Unpack, cast
+from copy import copy
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -20,7 +20,7 @@ from mqt.core.mlir import CompilerTarget, PayloadSpecification, TargetEnvironmen
 from mqt.core.plugins.qiskit import QDMIBackend
 from mqt.core.plugins.qiskit import backend as backend_module
 from mqt.core.plugins.qiskit import job as job_module
-from mqt.core.qdmi import Device, Job, ProgramFormat
+from mqt.core.qdmi import CustomSessionParameter, Device, Job, ProgramFormat
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -39,7 +39,7 @@ def ddsim_backend() -> QDMIBackend:
     Returns:
         A QDMIBackend instance wrapping the DDSIM device.
     """
-    return QDMIBackend.from_device_id("mqt.ddsim.default", custom1="6")
+    return QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "6"})
 
 
 @pytest.fixture
@@ -102,24 +102,32 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
         num_shots: int,
         *,
         destination: TargetEnvironment | None = None,
-        **parameters: Unpack[QDMIJobParameters],
+        custom_parameters: QDMIJobParameters | None = None,
     ) -> Job | None:
         if destination is not None:
             for program in programs:
                 program._validate_environment(destination)  # ruff:ignore[private-member-access] Match native submission preflight for device doubles.
         if len(programs) == 1:
-            return device.submit_job(programs[0].payload, programs[0].program_format, num_shots, **parameters)
+            return device.submit_job(
+                programs[0].payload, programs[0].program_format, num_shots, custom_parameters=custom_parameters
+            )
         return device.try_submit_job(
             cast("Sequence[str] | Sequence[bytes]", [program.payload for program in programs]),
             programs[0].program_format,
             num_shots,
-            **parameters,
+            custom_parameters=custom_parameters,
         )
 
     class FakeContext:
         def __init__(self, device: Device) -> None:
             self.device = device
             self.environment = TargetEnvironment.from_device(device)
+            self.parameters: QDMIJobParameters | None = None
+
+        def with_parameters(self, custom_parameters: QDMIJobParameters) -> FakeContext:
+            context = copy(self)
+            context.parameters = dict(custom_parameters)
+            return context
 
         def prepare(self, programs: tuple[CompiledProgram, ...]) -> dict[ProgramFormat, TargetEnvironment]:
             destinations: dict[ProgramFormat, TargetEnvironment] = {}
@@ -149,10 +157,11 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
             *,
             destination: TargetEnvironment | None = None,
             seed: int | None = None,
-            **parameters: Unpack[QDMIJobParameters],
         ) -> Job | None:
             assert seed is None
-            return submit_programs(self.device, programs, num_shots, destination=destination, **parameters)
+            return submit_programs(
+                self.device, programs, num_shots, destination=destination, custom_parameters=self.parameters
+            )
 
         @staticmethod
         def supports(_program_format: ProgramFormat, count: int, _num_shots: int, **_parameters: object) -> bool:
@@ -188,9 +197,6 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
             encoded = [hex(int(bits, 2)) for bits in decoded_shots]
             return {"memory": encoded, "counts": dict(Counter(encoded))}
         counts = job.get_counts(program_index)
-        if any(not isinstance(count, Integral) or count < 0 for count in counts.values()):
-            msg = "Invalid QDMI histogram: counts must be nonnegative integers."
-            raise job_module.ResultDecodingError(msg)
         try:
             decoded_counts = decode_counts(counts, width, shots, layout)
         except (ValueError, RuntimeError) as exc:

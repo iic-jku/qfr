@@ -17,6 +17,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
@@ -54,17 +55,20 @@ static Value distillMagicStates(qc::QCProgramBuilder& builder,
     builder.h(qubit);
   }
   auto rejected = builder.boolConstant(false);
-  for (const auto pauli : ROTATIONS) {
-    SmallVector<Value> support;
-    for (size_t i = 0; i < pauli.size(); ++i) {
-      if (pauli[i] == 'Z') {
-        support.push_back(qubits[i]);
+  for (auto [index, pauli] : llvm::enumerate(ROTATIONS)) {
+    const auto target = pauli.rfind('Z');
+    auto parityQubit = qubits[target];
+    // CNOTs with the same target commute and are self-inverse. Cancel
+    // controls shared by adjacent rotations at their common boundary.
+    const auto toggleParity = [&](std::string_view neighbor) {
+      const bool sameTarget = neighbor.rfind('Z') == target;
+      for (size_t i = 0; i < target; ++i) {
+        if (pauli[i] == 'Z' && !(sameTarget && neighbor[i] == 'Z')) {
+          builder.cx(qubits[i], parityQubit);
+        }
       }
-    }
-    auto parityQubit = support.pop_back_val();
-    for (auto control : support) {
-      builder.cx(control, parityQubit);
-    }
+    };
+    toggleParity(index == 0 ? "" : ROTATIONS[index - 1]);
     // Computing parity, applying T, and uncomputing implements exp(-iπP/8)
     // up to a global phase. Higher levels consume a distilled state instead.
     if (!precedingLevel) {
@@ -83,9 +87,7 @@ static Value distillMagicStates(qc::QCProgramBuilder& builder,
           arith::XOrIOp::create(builder, outcome, builder.boolConstant(true));
       builder.scfIf(needsCorrection, [&] { builder.s(parityQubit); });
     }
-    for (auto control : llvm::reverse(support)) {
-      builder.cx(control, parityQubit);
-    }
+    toggleParity(index + 1 == ROTATIONS.size() ? "" : ROTATIONS[index + 1]);
   }
   for (auto qubit : qubits.drop_front()) {
     builder.h(qubit);
@@ -98,6 +100,13 @@ SmallVector<Value>
 magicStateDistillation(qc::QCProgramBuilder& builder,
                        const MagicStateDistillation& benchmark) {
   const auto levels = benchmark.options().levels;
+  // The workspace is materialized as one SSA value per qubit.
+  if (levels > SmallVector<Value>().max_size() / 5) {
+    emitError(
+        builder.getLoc(),
+        "distillation workspace exceeds the maximum number of qubit values");
+    return {};
+  }
   auto data =
       builder.allocQubitRegister(static_cast<int64_t>(5 * levels), "magic");
   auto result = builder.allocClassicalBitRegister(2, benchmark.output().name);
