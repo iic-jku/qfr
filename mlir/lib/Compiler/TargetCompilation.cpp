@@ -63,10 +63,10 @@ projectPlacementTarget(const CompilerTarget& target,
                        ArrayRef<CompilerTarget::SiteId> computational,
                        ArrayRef<CompilerTarget::SiteId> placeable) {
   DenseSet<CompilerTarget::SiteId> selected(placeable.begin(), placeable.end());
-  std::set<CompilerTarget::Coupling> edges;
+  SmallVector<CompilerTarget::Coupling> edges;
   for (const auto& edge : target.couplings()) {
     if (selected.contains(edge.first) && selected.contains(edge.second)) {
-      edges.insert(edge);
+      edges.push_back(edge);
     }
   }
   std::set<CompilerTarget::Coupling> virtualPairs;
@@ -76,10 +76,14 @@ projectPlacementTarget(const CompilerTarget& target,
     }
     virtualPairs.emplace(a, b);
     virtualPairs.emplace(b, a);
-    edges.emplace(a, b);
   });
   if (target.connectivityKind() !=
       CompilerTarget::Connectivity::Kind::AllToAll) {
+    for (const auto& [a, b] : virtualPairs) {
+      if (a < b) {
+        edges.emplace_back(a, b);
+      }
+    }
     llvm::EquivalenceClasses<CompilerTarget::SiteId> components;
     for (const auto site : placeable) {
       components.insert(site);
@@ -104,7 +108,7 @@ projectPlacementTarget(const CompilerTarget& target,
         selected.erase(site);
       }
     }
-    std::erase_if(edges, [&](const auto& edge) {
+    llvm::erase_if(edges, [&](const auto& edge) {
       return !selected.contains(edge.first) || !selected.contains(edge.second);
     });
   }
@@ -120,6 +124,10 @@ projectPlacementTarget(const CompilerTarget& target,
     if (op.arity().value() > selected.size()) {
       continue;
     }
+    if (op.siteTuples().empty()) {
+      operations.push_back(op);
+      continue;
+    }
     std::vector<CompilerTarget::SiteTuple> tuples;
     for (const auto& tuple : op.siteTuples()) {
       if (llvm::all_of(tuple.sites(),
@@ -127,7 +135,7 @@ projectPlacementTarget(const CompilerTarget& target,
         tuples.push_back(tuple);
       }
     }
-    if (!op.siteTuples().empty() && tuples.empty()) {
+    if (tuples.empty()) {
       continue;
     }
     operations.push_back(llvm::cantFail(Capability::create(
@@ -157,19 +165,18 @@ projectPlacementTarget(const CompilerTarget& target,
         Capability::create(spelling.str(), 2, 0, std::move(virtualCZs),
                            std::nullopt, std::nullopt, {}, "cz")));
   }
-  const std::vector<CompilerTarget::Coupling> couplings(edges.begin(),
-                                                        edges.end());
-  const auto connectivity =
+  auto connectivity =
       target.connectivityKind() == CompilerTarget::Connectivity::Kind::AllToAll
           ? CompilerTarget::Connectivity::allToAll()
-          : CompilerTarget::Connectivity::fromCouplings(couplings);
-  const auto native =
-      CompilerTarget::NativeOperations::fromOperations(operations);
-  return target.name() ? CompilerTarget::create(target.name()->str(),
-                                                std::move(sites), connectivity,
-                                                native, target.durationUnit())
-                       : CompilerTarget::create(std::move(sites), connectivity,
-                                                native, target.durationUnit());
+          : CompilerTarget::Connectivity::fromCouplings(edges);
+  auto native = CompilerTarget::NativeOperations::fromOperations(operations);
+  if (const auto name = target.name()) {
+    return CompilerTarget::create(name->str(), std::move(sites),
+                                  std::move(connectivity), std::move(native),
+                                  target.durationUnit());
+  }
+  return CompilerTarget::create(std::move(sites), std::move(connectivity),
+                                std::move(native), target.durationUnit());
 }
 
 static llvm::Expected<CompilerTarget>
