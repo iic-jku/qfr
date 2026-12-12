@@ -1597,6 +1597,14 @@ TEST(DDPackageTest, SpecialCaseTerminal) {
   EXPECT_EQ(value(dd::getValueByIndex(mEdge::one(), 0, 0, 0)), 1.);
 
   EXPECT_EQ(dd->innerProduct(zero, zero), ComplexValue(0.));
+  const auto phase = vEdge::terminal(dd->cn.lookup(0., 1.));
+  EXPECT_EQ(dd->innerProduct(phase, one), (ComplexValue{0., -1.}));
+  EXPECT_EQ(dd->fidelity(phase, one), 1.);
+  EXPECT_EQ(value(dd->expectationValue(mEdge::one(), phase)), 1.);
+  EXPECT_EQ(value(dd->expectationValue(mEdge::zero(), phase)), 0.);
+  const auto x = value(dd->makeGateDD(X_MAT, 0));
+  EXPECT_EQ(errorCode([&] { return dd->expectationValue(x, phase); }),
+            std::errc::invalid_argument);
 }
 
 TEST(DDPackageTest, KroneckerProduct) {
