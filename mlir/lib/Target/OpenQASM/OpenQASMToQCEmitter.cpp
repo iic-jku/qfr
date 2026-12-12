@@ -203,6 +203,19 @@ public:
 
     SmallVector<Value> results;
     for (const auto output : program.outputs) {
+      if (output.kind == frontend::OutputKind::Array) {
+        auto storage = arrayValues_.at(output.symbol);
+        auto type = cast<MemRefType>(storage.getType());
+        auto tensor =
+            RankedTensorType::get(type.getShape(), type.getElementType());
+        // The local memref expires at return. Give the result its own buffer.
+        auto view = bufferization::ToTensorOp::create(
+            builder, tensor, storage, /*restrict=*/true, /*writable=*/false);
+        results.push_back(bufferization::AllocTensorOp::create(
+                              builder, tensor, ValueRange{}, view.getResult())
+                              .getResult());
+        continue;
+      }
       if (output.kind == frontend::OutputKind::Scalar) {
         auto value = scalarValues.at(output.symbol);
         if (!value) {

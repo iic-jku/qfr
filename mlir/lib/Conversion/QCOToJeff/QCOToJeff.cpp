@@ -272,7 +272,8 @@ public:
   /// Records source register operands before dialect conversion remaps them.
   void recordRegisterUses(Operation* root) {
     root->walk([&](Operation* operation) {
-      if (isa<cbit::LoadOp, cbit::ReadOp, memref::LoadOp>(operation)) {
+      if (isa<cbit::LoadOp, cbit::ReadOp, memref::LoadOp,
+              bufferization::ToTensorOp>(operation)) {
         operationRegisters[operation] = operation->getOperand(0);
       } else if (isa<cbit::StoreOp, cbit::WriteOp, memref::StoreOp,
                      bufferization::MaterializeInDestinationOp>(operation)) {
@@ -674,6 +675,46 @@ struct ConvertArrayInitialization final
     }
     state.setCurrentValue(reg, adaptor.getSource(), op);
     rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+/// Read the immutable jeff value at the point where the tensor is formed.
+struct ConvertArrayView final
+    : StatefulOpConversionPattern<bufferization::ToTensorOp> {
+  using StatefulOpConversionPattern::StatefulOpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(bufferization::ToTensorOp op, OpAdaptor,
+                  ConversionPatternRewriter& rewriter) const override {
+    auto& state = getState().cbitState;
+    auto reg = state.resolveRegisterUse(op, op.getBuffer());
+    auto array = state.getCurrentValue(reg, op);
+    auto type = dyn_cast<RankedTensorType>(op.getResult().getType());
+    // jeff flattens local arrays and interprets i1 arrays as bit registers.
+    if (!array || !type || type != array.getType() ||
+        type.getElementType().isInteger(1)) {
+      return op.emitError(
+          "jeff array outputs require a one-dimensional array of native-width "
+          "integers or floats, excluding bit registers");
+    }
+    rewriter.replaceOp(op, rewriter.getRemappedValue(array));
+    return success();
+  }
+};
+
+/// jeff array updates produce new values, so a tensor copy needs no storage.
+struct ConvertTensorCopy final
+    : OpConversionPattern<bufferization::AllocTensorOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(bufferization::AllocTensorOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter& rewriter) const override {
+    if (!adaptor.getCopy()) {
+      return failure();
+    }
+    rewriter.replaceOp(op, adaptor.getCopy());
     return success();
   }
 };
@@ -2481,7 +2522,8 @@ protected:
     patterns.add<ConvertFloatGreaterComparison>(typeConverter, context);
     patterns.add<ConvertArrayInitialization>(initializationTypeConverter,
                                              context, &state);
-    patterns.add<ConvertClassicalAllocToJeff<cbit::AllocOp>,
+    patterns.add<ConvertTensorCopy>(typeConverter, context);
+    patterns.add<ConvertArrayView, ConvertClassicalAllocToJeff<cbit::AllocOp>,
                  ConvertClassicalAllocToJeff<memref::AllocaOp>,
                  ConvertClassicalStoreToJeff<cbit::StoreOp>,
                  ConvertClassicalStoreToJeff<memref::StoreOp>,

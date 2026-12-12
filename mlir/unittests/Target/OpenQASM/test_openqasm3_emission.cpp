@@ -30,6 +30,7 @@
 #include "gtest/gtest.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/Func/Extensions/InlinerExtension.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -40,6 +41,7 @@
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Matchers.h"
@@ -3471,6 +3473,7 @@ for int i in [0:5] {
 TEST(OpenQASM3EmissionTest, PreservesZeroAndMixedOutputResults) {
   constexpr std::array sources{
       "OPENQASM 3.1; output int answer; answer = 0;",
+      "OPENQASM 3.1; output array[int, 1] a; a[0] = 7;",
       "OPENQASM 3.1; output int a; output bit b; a = 1; b = false;",
   };
   for (const auto* source : sources) {
@@ -3485,6 +3488,55 @@ TEST(OpenQASM3EmissionTest, PreservesZeroAndMixedOutputResults) {
     ASSERT_TRUE(restored) << *emitted;
     EXPECT_EQ(originalType.getResults(),
               restored->lookupSymbol<func::FuncOp>("main").getResultTypes());
+  }
+}
+
+TEST(OpenQASM3EmissionTest, RoundTripsOwnedArrayOutputs) {
+  MLIRContext context;
+  auto original = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3.0;
+    array[int[8], 2, 2] src = {{1, -2}, {3, -4}};
+    output bool ok;
+    output array[int[8], 2, 2] a;
+    output array[angle[8], 2, 0] empty;
+    output bit b;
+    output array[bool, 1] flags;
+    a = src;
+    a[1] = a[0, :-1:];
+    src[0, 0] = 99;
+    ok = a[0, 0] == 1;
+    b = true;
+    flags[0] = ok;
+  )qasm",
+                                            &context);
+  ASSERT_TRUE(original);
+  auto entry = mlir::mqt::getEntryPoint(*original);
+  auto type = entry.getFunctionType();
+  Builder builder(&context);
+  ASSERT_EQ(type.getNumResults(), 5U);
+  EXPECT_EQ(type.getResult(1),
+            RankedTensorType::get({2, 2}, builder.getI8Type()));
+  EXPECT_EQ(type.getResult(2),
+            RankedTensorType::get({2, 0}, builder.getF64Type()));
+  EXPECT_EQ(type.getResult(4), RankedTensorType::get({1}, builder.getI1Type()));
+  PassManager manager(&context);
+  manager.addPass(createQCToQCO());
+  manager.addPass(createQCOToQC());
+  ASSERT_TRUE(succeeded(manager.run(*original)));
+  prepareForOpenQASM(*original);
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*original, ProgramFormat::OpenQASM2)));
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
+  ASSERT_TRUE(succeeded(emitted));
+  auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+  ASSERT_TRUE(restored) << *emitted;
+  entry = mlir::mqt::getEntryPoint(*restored);
+  EXPECT_EQ(entry.getFunctionType(), type);
+  auto returned = cast<func::ReturnOp>(entry.getBody().front().getTerminator());
+  for (auto index : {1U, 2U, 4U}) {
+    // A view of the local allocation alone would dangle after return.
+    auto snapshot = returned.getOperand(index)
+                        .getDefiningOp<bufferization::AllocTensorOp>();
+    ASSERT_TRUE(snapshot);
+    EXPECT_TRUE(snapshot.getCopy());
   }
 }
 

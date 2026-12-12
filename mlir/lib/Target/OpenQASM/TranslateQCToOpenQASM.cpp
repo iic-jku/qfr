@@ -335,7 +335,7 @@ public:
     }
     if (!version2_) {
       for (const auto& result : outputs) {
-        if (hasNonOutputGlobals_) {
+        if (needsExplicitOutputs_) {
           sourceStream << "output ";
         }
         sourceStream << result.kind << ' ' << result.name << ";\n";
@@ -389,7 +389,7 @@ private:
   /// Drop the entry-point global phase and omit native alias corrections there.
   bool dropGlobalPhases_ = false;
 
-  bool hasNonOutputGlobals_ = false;
+  bool needsExplicitOutputs_ = false;
   std::string deviceRegister_;
   uint64_t deviceWidth_ = 0;
   DenseMap<Operation*, cbit::StoreOp> measurementStores;
@@ -1172,8 +1172,51 @@ private:
       return failure();
     }
 
+    // An output declaration can reuse the local array only if the snapshot
+    // describes its final contents. Find the last possible write once.
+    Operation* lastWrite = nullptr;
+    if (llvm::any_of(returnOp.getOperandTypes(),
+                     llvm::IsaPred<RankedTensorType>)) {
+      for (Operation& op :
+           llvm::reverse(returnOp->getBlock()->without_terminator())) {
+        if (!isa<bufferization::ToTensorOp, bufferization::AllocTensorOp,
+                 qc::DeallocOp>(&op) &&
+            !isMemoryEffectFree(&op)) {
+          lastWrite = &op;
+          break;
+        }
+      }
+    }
     for (const auto [index, value] : llvm::enumerate(returnOp.getOperands())) {
-      if (isa<cbit::RegisterType>(value.getType())) {
+      if (isa<RankedTensorType>(value.getType())) {
+        auto copy = value.getDefiningOp<bufferization::AllocTensorOp>();
+        auto view =
+            copy && copy.getCopy()
+                ? copy.getCopy().getDefiningOp<bufferization::ToTensorOp>()
+                : nullptr;
+        if (!view || !copy->hasOneUse() || !view->hasOneUse() ||
+            (lastWrite != nullptr && !lastWrite->isBeforeInBlock(view))) {
+          return fail(returnOp,
+                      "array outputs require a final tensor snapshot");
+        }
+        auto storage = view.getBuffer();
+        auto found = resources.find(storage);
+        if (found == resources.end() ||
+            found->second.kind != ResourceKind::Array || found->second.output ||
+            arrayInitializers_.contains(storage)) {
+          return fail(returnOp, "array outputs require distinct local storage "
+                                "without a declaration initializer");
+        }
+        found->second.output = true;
+        needsExplicitOutputs_ = true;
+        elidedArrayOps_.insert(view);
+        elidedArrayOps_.insert(copy);
+        outputs.push_back({
+            .value = value,
+            .name = found->second.name,
+            .kind = arrayKind(cast<MemRefType>(storage.getType())),
+        });
+      } else if (isa<cbit::RegisterType>(value.getType())) {
         const auto found = resources.find(value);
         if (found == resources.end()) {
           return fail(
@@ -1214,6 +1257,17 @@ private:
       return "float";
     }
     return {};
+  }
+
+  [[nodiscard]] static std::string arrayKind(MemRefType type) {
+    std::string kind;
+    llvm::raw_string_ostream stream(kind);
+    stream << "array[" << scalarKind(type.getElementType());
+    for (auto extent : type.getShape()) {
+      stream << ", " << extent;
+    }
+    stream << ']';
+    return kind;
   }
 
   [[nodiscard]] static std::string inferScalarKind(Value value) {
@@ -1269,13 +1323,12 @@ private:
     for (auto value : resourceOrder) {
       const auto& resource = resources.at(value);
       if (resource.kind == ResourceKind::Array) {
-        hasNonOutputGlobals_ = true;
-        auto type = cast<MemRefType>(value.getType());
-        *output << "array[" << scalarKind(type.getElementType());
-        for (auto extent : type.getShape()) {
-          *output << ", " << extent;
+        if (resource.output) {
+          continue;
         }
-        *output << "] " << resource.name;
+        needsExplicitOutputs_ = true;
+        *output << arrayKind(cast<MemRefType>(value.getType())) << ' '
+                << resource.name;
         if (auto init = arrayInitializers_.find(value);
             init != arrayInitializers_.end()) {
           *output << " = ";
@@ -1301,7 +1354,7 @@ private:
         continue;
       }
       if (!resource.output) {
-        hasNonOutputGlobals_ = true;
+        needsExplicitOutputs_ = true;
         *output << "bit[" << resource.width << "] " << resource.name << ";\n";
       }
       if (resource.initialization == cbit::Initialization::Zero) {
@@ -1438,6 +1491,9 @@ private:
 
   [[nodiscard]] LogicalResult emitOperation(Operation& operation) {
     llvm::SaveAndRestore consumerGuard(expressionConsumer, &operation);
+    if (elidedArrayOps_.contains(&operation)) {
+      return success();
+    }
     if (auto store = dyn_cast<memref::StoreOp>(&operation);
         store && qubitReferenceStorage_.contains(store.getMemRef())) {
       return success();
@@ -1517,9 +1573,6 @@ private:
       return success();
     }
     if (auto copy = dyn_cast<memref::CopyOp>(&operation)) {
-      if (elidedArrayOps_.contains(copy)) {
-        return success();
-      }
       auto type = cast<MemRefType>(copy.getSource().getType());
       if (llvm::is_contained(type.getShape(), int64_t{0})) {
         return success();
@@ -2518,7 +2571,7 @@ private:
     if (!valueNames.contains(measurement.getResult())) {
       const auto name = uniqueName("b", nextBit);
       valueNames.try_emplace(measurement.getResult(), name);
-      hasNonOutputGlobals_ |= controlDepth_ == 0;
+      needsExplicitOutputs_ |= controlDepth_ == 0;
       *output << "bit " << name << ";\n";
     }
     *output << valueNames.at(measurement.getResult()) << " = measure " << *qubit
@@ -2558,7 +2611,7 @@ private:
       }
       auto name = uniqueName("v", nextScalar);
       valueNames[value] = name;
-      hasNonOutputGlobals_ |= controlDepth_ == 0;
+      needsExplicitOutputs_ |= controlDepth_ == 0;
       *output << *type << ' ' << name << ";\n";
     }
     return success();
@@ -2605,7 +2658,7 @@ private:
       *expression = *type + "(" + *expression + ")";
     }
     auto name = uniqueName("v", nextScalar);
-    hasNonOutputGlobals_ |= controlDepth_ == 0;
+    needsExplicitOutputs_ |= controlDepth_ == 0;
     *output << *type << ' ' << name << " = " << *expression << ";\n";
     valueNames[value] = std::move(name);
     return success();
@@ -2623,7 +2676,7 @@ private:
         return failure();
       }
       auto name = uniqueName("tmp", nextScalar);
-      hasNonOutputGlobals_ |= controlDepth_ == 0;
+      needsExplicitOutputs_ |= controlDepth_ == 0;
       *output << *type << ' ' << name << " = " << *expression << ";\n";
       temporaries.push_back(std::move(name));
     }
@@ -2880,7 +2933,7 @@ private:
       first = uniqueName("lower", nextScalar);
       const auto end = uniqueName("upper", nextScalar);
       // Snapshot bounds before the body can change their source storage.
-      hasNonOutputGlobals_ |= controlDepth_ == 0;
+      needsExplicitOutputs_ |= controlDepth_ == 0;
       *output << "int[64] " << first << " = " << boundType << '('
               << *lowerExpression << ");\n";
       *output << "int[64] " << end << " = " << boundType << '('
@@ -3051,7 +3104,7 @@ private:
 
   [[nodiscard]] LogicalResult emitReturn(func::ReturnOp returnOp) {
     for (const auto [index, value] : llvm::enumerate(returnOp.getOperands())) {
-      if (isa<cbit::RegisterType>(value.getType())) {
+      if (isa<cbit::RegisterType, RankedTensorType>(value.getType())) {
         continue;
       }
       auto expression = emitExpression(value);

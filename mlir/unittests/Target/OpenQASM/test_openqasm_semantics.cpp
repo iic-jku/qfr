@@ -572,7 +572,23 @@ TEST(OpenQASMFrontendTest, RejectsInvalidClassicalArrays) {
   EXPECT_FALSE(
       openqasm::frontend::analyzeOpenQASM("OPENQASM 2.0; array[int, 1] a;"));
   EXPECT_FALSE(openqasm::frontend::parseOpenQASM(
-      "OPENQASM 3.0; output array[int, 1] a;"));
+      "OPENQASM 3.0; output array[int, 1] a = {1};"));
+}
+
+TEST(OpenQASMFrontendTest, OutputArraysRequireEveryElementOnAllPaths) {
+  for (const auto* body :
+       {"", "a[0, 0] = 1;", "a[0, 0] = 1; if (flag) { a[0, 1] = 2; }"}) {
+    SCOPED_TRACE(body);
+    auto result = openqasm::frontend::analyzeOpenQASM(
+        std::string("OPENQASM 3.0; qubit q; bit flag = measure q; "
+                    "output array[int, 1, 2] a; ") +
+        body);
+    ASSERT_FALSE(result);
+    ASSERT_FALSE(result.diagnostics.empty());
+    EXPECT_NE(result.diagnostics.front().message.find("not fully initialized"),
+              std::string::npos)
+        << result.diagnostics.front().message;
+  }
 }
 
 TEST(OpenQASMFrontendTest, LoopExitsPreserveDefiniteInitialization) {

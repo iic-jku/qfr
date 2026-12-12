@@ -4206,6 +4206,9 @@ private:
                        }))) {
       return failure();
     }
+    if (declaration.output) {
+      explicitOutputs.push_back({.kind = OutputKind::Array, .symbol = id});
+    }
     ArrayDeclarationStatement typed{.array = id, .initializer = {}};
     std::optional<SyntaxExpressionId> copySource;
     if (declaration.initializer) {
@@ -6136,6 +6139,14 @@ private:
     program.outputs =
         explicitOutputs.empty() ? implicitOutputs : explicitOutputs;
     for (const auto output : program.outputs) {
+      if (output.kind == OutputKind::Array) {
+        const auto& array = program.arrays[output.symbol];
+        if (!initializedBits[arrayStateSlots_[output.symbol]]->all()) {
+          return fail(array.location, "Output array '" + array.name +
+                                          "' is not fully initialized.");
+        }
+        continue;
+      }
       if (output.kind == OutputKind::Scalar) {
         if (!initializedScalars[scalarStateSlots_[output.symbol]]) {
           return fail(program.scalars[output.symbol].location,

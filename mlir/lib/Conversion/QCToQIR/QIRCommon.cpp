@@ -1112,6 +1112,9 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   size_t registerCount = 0;
   SmallVector<Value> scalarOutputs;
   for (auto operand : returnOp.getOperands()) {
+    if (isa<RankedTensorType>(operand.getType())) {
+      return returnOp.emitError("QIR cannot record classical array outputs");
+    }
     auto* definition = operand.getDefiningOp();
     if (isa_and_nonnull<MeasureOp>(definition)) {
       state.measuredResults.try_emplace(

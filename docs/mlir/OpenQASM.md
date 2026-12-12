@@ -113,10 +113,25 @@ copy values into independent storage. Leading scalar indices select subarrays:
 `array[int, 3] row = a[0];`, `a[1] = row;`, and `a[0] = a[1];`. Source and
 destination must have matching remaining dimensions and element types, including
 their widths. All selected source elements must be initialized. Whole-array
-arithmetic, compound assignments, and whole-array inputs or outputs are
-unsupported. To pass or return array values, select individual entries as gate
-parameters or scalar outputs. Gate definitions can query array dimensions but
-cannot access array elements.
+arithmetic, compound assignments, and whole-array inputs are unsupported. Gate
+definitions can query array dimensions but cannot access array elements.
+
+Declare an array with `output` to return its final contents. Assign its elements
+after the declaration. Every element must be initialized on every path to the
+end of the program. An empty array already meets this requirement. Ordinary
+global arrays stay local even when there are no explicit outputs.
+
+```openqasm3
+OPENQASM 3.0;
+array[int, 2] row = {4, 7};
+output array[int, 2, 2] values;
+values[0] = row;
+values[1] = row[:-1:];
+```
+
+The result is `{{4, 7}, {7, 4}}`. QC and QCO return an independent ranked tensor
+with the declared shape. The result owns a copy of the elements and remains
+valid when the entry function releases its local storage.
 
 Use inclusive ranges to select entries in any dimension: `a[1:3]`, `a[0:2:4]`,
 or `a[:, 1]`. Bounds and steps may be runtime integers. Negative bounds count
@@ -462,6 +477,11 @@ live old array values and repeated operands require numeric literals or zero
 arrays, which initialize independent storage. Loop-carried stack arrays must
 keep their incoming storage.
 
+Array outputs in jeff must have one dimension and use 8-, 16-, 32-, or 64-bit
+integers or 64-bit floats. This restriction preserves the shape and width on
+import. A Boolean array would be interpreted as a bit register. QIR conversion
+and binary sampling reject array outputs.
+
 Qiskit and Base QIR export require array storage to be eliminated. Compiler
 cleanup promotes eligible arrays to scalar values and folds constants. With
 LLVM/MLIR 23.1, promotion requires at most 16 elements, constant indices, and
@@ -594,13 +614,18 @@ QC result types are exported as follows:
 | Other integers of 2–63 bits       | `uint[N]`       |
 | `f64`                             | `float`         |
 
-Outputs preserve function-result order, including mixed scalar and register
-results and constant-zero integers. Returning the same register more than once
-is diagnosed because OpenQASM outputs cannot preserve that aliasing.
-Declarations use plain `bit` unless a non-output classical temporary has global
-scope; then returned values use `output` qualifiers. Programs without results
-may expose global temporaries as implicit outputs. Unused measurement results
-need no temporary.
+An array result uses the element spelling above and preserves all dimensions.
+One-bit integers become Booleans. Other integers retain their bit patterns and
+widths. Angles become floating-point radians after quantization. OpenQASM 3
+export uses the local array as the output declaration when the returned tensor
+snapshots its final contents. OpenQASM 2 cannot express array outputs.
+
+Outputs preserve function-result order, including mixed scalar, register, and
+array results and constant-zero integers. Returning the same register more than
+once is diagnosed because OpenQASM outputs cannot preserve that aliasing. An
+array result or a global classical temporary requires explicit `output`
+qualifiers on all results. Programs without results may expose global
+temporaries as implicit outputs. Unused measurement results need no temporary.
 
 Measurements write directly to a named register when their result has one store
 and that store can occur at the measurement without crossing a conflicting
