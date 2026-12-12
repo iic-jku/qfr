@@ -674,18 +674,13 @@ TEST_F(QCOMatrixTest, PowRxxOpMatrix) {
   auto moduleOp = QCOProgramBuilder::build(context.get(), powRxx);
   ASSERT_TRUE(moduleOp);
 
-  // Get the PowOp from the module
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto powOp = *funcOp.getBody().getOps<PowOp>().begin();
-  auto matrix = powOp.getUnitaryMatrix();
-  ASSERT_TRUE(matrix.has_value());
-
-  // RXX(0.123)^2 == RXX(0.123) * RXX(0.123) (integer power). Compare the
-  // eigendecomposition result against the direct square of the body unitary.
-  const auto body = powOp.getBodyUnitary(0).getUnitaryMatrix<DynamicMatrix>();
-  ASSERT_TRUE(body.has_value());
-  const DynamicMatrix expected = *body * *body;
-  ASSERT_TRUE(matrix->isApprox(expected));
+  auto power = firstPowOp(*moduleOp);
+  const auto square = power.getUnitaryMatrix();
+  ASSERT_TRUE(square);
+  EXPECT_TRUE(square->isApprox(RXXOp::unitaryMatrix(0.246)));
+  const auto inverse = power.getUnitaryMatrix(-1.);
+  ASSERT_TRUE(inverse);
+  EXPECT_TRUE(inverse->isApprox(RXXOp::unitaryMatrix(-0.123)));
 }
 
 TEST_F(QCOMatrixTest, PowMatrixAvailabilityContract) {
