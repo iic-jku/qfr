@@ -261,43 +261,49 @@ class Batch(Generic[_Owner, _Result]):
             end = start + size + (part < larger)
             chunk = group[start:end]
             start = end
-            if not self._admit(chunk, automatic=automatic) and len(chunk) > 1:
+            if not self._admit(chunk, automatic=automatic):
                 self._admit_parts(chunk, 2, automatic=automatic)
 
     def _admit(self, indices: Sequence[int], *, automatic: bool) -> bool:
-        previous = [self._entries[index] for index in indices]
-        for index, entry in zip(indices, previous, strict=True):
+        try:
+            handle = self._submit(self._owner, indices)
+        except BaseException as exc:
+            self._retain(indices, None, automatic=automatic)
+            raise self._submission_failure(indices, FailureStage.SUBMISSION, exc) from exc
+        if handle is None:
+            # A definite refusal consumes neither an attempt nor a retry.
+            if len(indices) == 1:
+                msg = f"The device declined the program before submission (entry {indices[0]})."
+                raise self._submission_error(self._owner, msg)
+            return False
+
+        self._retain(indices, handle, automatic=automatic)
+        if self._on_submit is not None:
+            try:
+                self._on_submit(self._owner, indices)
+            except BaseException as exc:
+                raise self._submission_failure(indices, FailureStage.TRACKING, exc) from exc
+        return True
+
+    def _retain(self, indices: Sequence[int], handle: Job | None, *, automatic: bool) -> None:
+        for program_index, index in enumerate(indices):
+            entry = self._entries[index]
+            attempt: JobAttempt[_Result] = JobAttempt(
+                handle=handle, program_index=program_index, program_count=len(indices)
+            )
             self._entries[index] = replace(
                 entry,
-                attempts=(*entry.attempts, JobAttempt()),
+                attempts=(*entry.attempts, attempt),
                 automatic_retries=entry.automatic_retries + int(automatic),
             )
-        stage = FailureStage.SUBMISSION
-        try:  # ruff:ignore[too-many-statements-in-try-clause] Retain every accepted handle before tracking.
-            handle = self._submit(self._owner, indices)
-            if handle is None:
-                if len(indices) == 1:
-                    msg = "The device declined the program before submission."
-                    raise RuntimeError(msg)  # ruff:ignore[raise-within-try] Record it like other admission failures.
-                # A declined group consumes neither an attempt nor a retry; it is split instead.
-                for index, entry in zip(indices, previous, strict=True):
-                    self._entries[index] = entry
-                return False
-            for program_index, index in enumerate(indices):
-                self._set_attempt(
-                    index, JobAttempt(handle=handle, program_index=program_index, program_count=len(indices))
-                )
-            stage = FailureStage.TRACKING
-            if self._on_submit is not None:
-                self._on_submit(self._owner, indices)
-        except BaseException as exc:
-            for index in indices:
-                self.record_failure(index, stage, exc)
-            if not isinstance(exc, Exception):
-                raise
-            msg = f"Failed to submit batch entries {list(indices)}: {exc}"
-            raise self._submission_error(self._owner, msg) from exc
-        return True
+
+    def _submission_failure(self, indices: Sequence[int], stage: FailureStage, exc: BaseException) -> Exception:
+        for index in indices:
+            self.record_failure(index, stage, exc)
+        if not isinstance(exc, Exception):
+            raise exc
+        msg = f"Failed to submit batch entries {list(indices)}: {exc}"
+        return self._submission_error(self._owner, msg)
 
     def _refresh(self, indices: Sequence[int], *, wait: bool = False) -> Iterator[list[int]]:
         groups: dict[int, list[int]] = {}

@@ -186,7 +186,10 @@ def test_partial_submission_preserves_unknown_and_untouched_entries(*, interrupt
     batch.collect()
     assert batch.entries[0].result == "0"
     assert batch.entries[1].attempts[0].handle is None
-    assert batch.entries[1].attempts[0].failures[0].cause is fixture.submission_error
+    failure = batch.entries[1].attempts[0].failures[0]
+    assert failure.cause is fixture.submission_error
+    assert failure.stage is FailureStage.SUBMISSION
+    assert failure.stage == "submission"
     assert not batch.entries[2].attempts
     with pytest.raises(ValueError, match="use submit"):
         batch.resubmit([1, 2])
@@ -573,11 +576,14 @@ def test_failed_support_check_admits_nothing() -> None:
     assert device.jobs == [[0, 1], [2]]
 
 
-def test_declined_single_program_is_a_submission_failure() -> None:
-    """A device that declines one program records a typed submission failure."""
+def test_declined_single_program_can_be_submitted_again() -> None:
+    """A definitive refusal leaves a program available for first submission."""
     device = LimitedDevice(1, 2, 2, probe=False)
     with pytest.raises(RuntimeError, match="declined the program before submission"):
         device.batch.submit()
-    failure = device.batch.entries[0].attempts[-1].failures[-1]
-    assert failure.stage is FailureStage.SUBMISSION
-    assert failure.stage == "submission"
+    assert not device.batch.entries[0].attempts
+    device.low = 1
+    device.batch.submit()
+    device.batch.complete()
+    assert device.batch.entries[0].result == "0"
+    assert device.batch.cancel()

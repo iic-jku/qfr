@@ -141,8 +141,9 @@ since retrying an uncertain submission could duplicate execution.
 The Qiskit and PennyLane adapters split a declined list into consecutive groups.
 They probe program counts to find an upper limit and divide the list into nearly
 equal groups within that limit. If the limit is unknown or the device still
-declines a group, they halve it until it is accepted or a single program is
-declined.
+declines a group, they halve it. If the device declines a single program, the
+adapter raises a submission error. A refusal consumes no attempt or retry. Use
+`job.submit()` to resume entries that have never been submitted.
 
 Use `job.num_programs` and the optional `program_index` argument on result
 methods to retrieve results in input order. Use `job.get_program(index)` for
