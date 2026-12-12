@@ -3150,11 +3150,7 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
 
   auto translation = selectTranslation();
   const bool allowsAssignment =
-      payload == nullptr ||
-      llvm::any_of(payload->capabilities(), [](const auto& capability) {
-        return capability.id == mlir::ProgramCapability::CLASSICAL_ASSIGNMENT &&
-               capability.value == 0;
-      });
+      payload == nullptr || allowsClassicalAssignment(*payload);
   llvm::StringSet<> calledGates;
   for (const auto& definition : gateDefinitions) {
     validateCircuit(definition.circuit, *translation, allowsAssignment,

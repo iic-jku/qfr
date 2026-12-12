@@ -84,6 +84,10 @@ importNativeOperations(nb::handle target, nb::handle operationNames);
 importTargetEnvironment(nb::handle target, std::optional<size_t> nativeWidth,
                         bool strict);
 
+/// Whether a Qiskit payload permits Store instructions.
+[[nodiscard]] bool
+allowsClassicalAssignment(const mlir::PayloadSpecification& payload);
+
 /// Describe unconstrained Qiskit output capabilities.
 [[nodiscard]] mlir::PayloadSpecification payloadSpecification();
 
