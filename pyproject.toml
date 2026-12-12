@@ -181,7 +181,7 @@ cpp-lint = [
   "nanobind~=3.1.0",
 ]
 test-base = [
-  "coverage>=7.10.6",
+  { include-group = "test-runner" },
   "networkx>=2.6.2",
   "numpy>=2.1; python_version>='3.13'",
   "numpy>=2.3.2; python_version>='3.14'",
@@ -189,11 +189,14 @@ test-base = [
   "packaging>=23.2",
   "pennylane>=0.45.1,<1",
   "pygraphviz>=2.0.2",
-  "pytest>=9.0.1",
   "pytest-console-scripts>=1.4.1",
+  "qiskit>=2.5,<3",
+]
+test-runner = [
+  "coverage>=7.10.6",
+  "pytest>=9.0.1",
   "pytest-cov>=7.1",
   "pytest-xdist>=3.8",
-  "qiskit>=2.5,<3",
 ]
 
 
