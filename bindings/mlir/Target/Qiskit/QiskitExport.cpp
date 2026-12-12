@@ -2159,21 +2159,15 @@ static void prepareMeasurementStores(mlir::func::FuncOp function) {
     auto destination = destinations.lookup(measure);
     mlir::OpBuilder builder(measure);
     if (destination) {
-      // Scan the few operations up to the store instead of querying the block
-      // order, which each move invalidates for the whole block.
-      auto* const definition = destination.getIndex().getDefiningOp();
-      for (auto* between = measure->getNextNode();
-           between != nullptr && between != destination.getOperation();
-           between = between->getNextNode()) {
-        if (between == definition) {
-          destination.getIndexMutable().assign(
-              mlir::arith::ConstantIndexOp::create(
-                  builder, measure.getLoc(),
-                  *mlir::getConstantIntValue(destination.getIndex())));
-          break;
-        }
+      if (destination != measure->getNextNode()) {
+        // The index may be defined after the measurement. Recreate the known
+        // constant at the new store instead of scanning the intervening ops.
+        destination.getIndexMutable().assign(
+            mlir::arith::ConstantIndexOp::create(
+                builder, measure.getLoc(),
+                *mlir::getConstantIntValue(destination.getIndex())));
+        destination->moveAfter(measure);
       }
-      destination->moveAfter(measure);
     } else {
       builder.setInsertionPointToStart(&function.front());
       auto reg = mlir::cbit::AllocOp::create(
