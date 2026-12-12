@@ -44,6 +44,7 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
@@ -315,6 +316,19 @@ correct = last(values) == -128 && values[15] == -1;
 TEST(OpenQASM3EmissionTest, RoundTripsBorrowedArrayAssignments) {
   constexpr std::array sources{
       R"qasm(
+def copy(mutable array[int, #dim = 1] target,
+         readonly array[int, #dim = 1] source) {
+  target = source;
+}
+def same(readonly array[int, 4] a, readonly array[int, 4] b) -> bool {
+  return a[0] == b[3] && a[2] == b[1];
+}
+array[int, 4] values = {1, 2, 3, 4};
+copy(values[0:2:2], values[3:-2:1]);
+output bool correct;
+correct = same(values, values) && values[0] == 4 && values[2] == 2;
+)qasm",
+      R"qasm(
 def shift(mutable array[int, 4] values) {
   values[1:3] = values[0:2];
   values = values[3:3] ++ values[0:2];
@@ -350,6 +364,53 @@ correct = values[0, 0] == 6 && values[0, 1] == 5 && values[0, 2] == 3 &&
   for (const auto* source : sources) {
     expectSubroutineRoundTrip(source, /*expectNoArrayCopies=*/false);
   }
+}
+
+TEST(OpenQASM3EmissionTest, InlinesCallsThatCannotBorrowArrays) {
+  constexpr llvm::StringLiteral source = R"mlir(module {
+    func.func private @write_read(%a: memref<1xi64>, %b: memref<1xi64>) -> i64 {
+      %i = arith.constant 0 : index
+      %seven = arith.constant 7 : i64
+      memref.store %seven, %a[%i] : memref<1xi64>
+      %value = memref.load %b[%i] : memref<1xi64>
+      return %value : i64
+    }
+    func.func @main() -> i1 attributes {mqt.entry_point} {
+      %a = memref.alloca() : memref<1xi64>
+      %b = memref.alloca() : memref<1xi64>
+      %fresh = memref.alloca() : memref<1xi64>
+      %i = arith.constant 0 : index
+      %zero = arith.constant 0 : i64
+      %seven = arith.constant 7 : i64
+      memref.store %zero, %a[%i] : memref<1xi64>
+      memref.store %zero, %b[%i] : memref<1xi64>
+      %alias = func.call @write_read(%a, %a) : (memref<1xi64>, memref<1xi64>) -> i64
+      %init = func.call @write_read(%fresh, %b) : (memref<1xi64>, memref<1xi64>) -> i64
+      %safe = func.call @write_read(%b, %a) : (memref<1xi64>, memref<1xi64>) -> i64
+      %stored = memref.load %fresh[%i] : memref<1xi64>
+      %x = arith.cmpi eq, %alias, %seven : i64
+      %y = arith.cmpi eq, %init, %zero : i64
+      %z = arith.cmpi eq, %safe, %stored : i64
+      %xy = arith.andi %x, %y : i1
+      %ok = arith.andi %xy, %z : i1
+      return %ok : i1
+    }
+  })mlir";
+  MLIRContext context(emissionDialects());
+  auto original = parseSourceString<ModuleOp>(source, &context);
+  ASSERT_TRUE(original);
+  OwningOpRef<ModuleOp> blocked(original->clone());
+  blocked->lookupSymbol<func::FuncOp>("write_read").setNoInline(true);
+  prepareForOpenQASM(*blocked);
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*blocked, ProgramFormat::OpenQASM3)));
+
+  prepareForOpenQASM(*original);
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
+  ASSERT_TRUE(succeeded(emitted));
+  auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+  ASSERT_TRUE(restored) << *emitted;
+  EXPECT_TRUE(restored->lookupSymbol<func::FuncOp>("write_read"));
+  expectOneSample(*restored);
 }
 
 TEST(OpenQASM3EmissionTest, RenamesSubroutinesThatCollideWithBuiltins) {

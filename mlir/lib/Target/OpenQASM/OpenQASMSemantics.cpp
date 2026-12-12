@@ -59,6 +59,24 @@
 
 namespace mlir::openqasm::frontend::detail {
 
+bool areDisjoint(StaticArraySlice lhs, StaticArraySlice rhs) {
+  const auto last = [](StaticArraySlice slice, int64_t& end) {
+    return slice.size > 0 && slice.stride != 0 &&
+           slice.stride != std::numeric_limits<int64_t>::min() &&
+           !llvm::MulOverflow(slice.size - 1, slice.stride, end) &&
+           !llvm::AddOverflow(slice.offset, end, end);
+  };
+  int64_t leftLast = 0;
+  int64_t rightLast = 0;
+  if (lhs.offset < 0 || rhs.offset < 0 || !last(lhs, leftLast) ||
+      !last(rhs, rightLast)) {
+    return false;
+  }
+  return std::max(lhs.offset, leftLast) < std::min(rhs.offset, rightLast) ||
+         std::max(rhs.offset, rightLast) < std::min(lhs.offset, leftLast) ||
+         (lhs.offset - rhs.offset) % std::gcd(lhs.stride, rhs.stride) != 0;
+}
+
 static SourceLocation sourcePosition(const llvm::SourceMgr& sources,
                                      llvm::SMLoc location);
 
@@ -4980,18 +4998,17 @@ private:
       if (leftConstant == nullptr || rightConstant == nullptr) {
         continue;
       }
-      const auto leftFirst = *leftConstant;
-      const auto rightFirst = *rightConstant;
-      if (leftFirst < 0 || rightFirst < 0) {
-        continue;
-      }
-      const auto leftLast =
-          leftFirst + (left.isScalar() ? 0 : left.size - 1) * left.stride;
-      const auto rightLast =
-          rightFirst + (right.isScalar() ? 0 : right.size - 1) * right.stride;
-      if (std::max(leftFirst, leftLast) < std::min(rightFirst, rightLast) ||
-          std::max(rightFirst, rightLast) < std::min(leftFirst, leftLast) ||
-          (leftFirst - rightFirst) % std::gcd(left.stride, right.stride) != 0) {
+      if (areDisjoint(
+              {
+                  .offset = *leftConstant,
+                  .size = left.isScalar() ? 1 : left.size,
+                  .stride = left.stride,
+              },
+              {
+                  .offset = *rightConstant,
+                  .size = right.isScalar() ? 1 : right.size,
+                  .stride = right.stride,
+              })) {
         return true;
       }
     }

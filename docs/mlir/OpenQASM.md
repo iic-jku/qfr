@@ -526,11 +526,16 @@ indices remain supported in retained gates.
 
 Array parameters use fixed dimensions or `#dim`, with canonical element types.
 The exporter infers `readonly` from how a parameter is used, including in nested
-calls. QIR inlines helpers and lowers array references to memory operations.
-Borrows that survive static reduction require the Adaptive profile. jeff retains
-scalar helpers and inlines helpers that borrow arrays so writes reach the
-caller. Such helpers must meet jeff's static-storage and guard requirements. If
-a borrow cannot be inlined, jeff reports an error.
+calls. OpenQASM 3 export keeps a call when it can prove that the arrays are
+initialized and each mutable argument is disjoint from the other array
+arguments. Otherwise it inlines the call. If `no_inline` prevents this, export
+reports an error.
+
+QIR inlines helpers and lowers array references to memory operations. Borrows
+that survive static reduction require the Adaptive profile. jeff retains scalar
+helpers and inlines helpers that borrow arrays so writes reach the caller. Such
+helpers must meet jeff's static-storage and guard requirements. If a borrow
+cannot be inlined, jeff reports an error.
 
 Signed and unsigned index casts preserve sign extension, zero extension, and
 truncation, including truncation to one bit. Indices use 64 bits. Addition,

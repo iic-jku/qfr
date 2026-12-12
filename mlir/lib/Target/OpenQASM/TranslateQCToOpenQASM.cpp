@@ -30,6 +30,7 @@
 #include "mqt/Dialect/QC/Translation/MeasurementStores.h"
 #include "mqt/Dialect/QC/Translation/QubitReferences.h"
 #include "mqt/Support/IntegerExpressions.h"
+#include "mqt/Target/OpenQASM/Detail/OpenQASMSemantics.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSyntax.h"
 #include "mqt/Target/OpenQASM/Frontend.h"
 #include "mqt/Target/OpenQASM/GateCatalog.h"
@@ -63,6 +64,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
@@ -193,11 +195,15 @@ struct ExportFunctions {
   // Callees precede callers, as required for emitting gate definitions.
   llvm::SetVector<func::FuncOp> definitions;
   bool needsInlining = false;
+  bool hasArrayParameters = false;
 
-  [[nodiscard]] bool isRetained(CallGraphNode* node) const {
-    return !node->isExternal() &&
-           definitions.contains(dyn_cast<func::FuncOp>(
-               node->getCallableRegion()->getParentOp()));
+  [[nodiscard]] func::FuncOp retainedFunction(CallGraphNode* node) const {
+    if (node->isExternal()) {
+      return {};
+    }
+    auto callee =
+        dyn_cast<func::FuncOp>(node->getCallableRegion()->getParentOp());
+    return definitions.contains(callee) ? callee : nullptr;
   }
 };
 
@@ -338,13 +344,49 @@ public:
       } else if (!version2_ && !gate.isExternal() &&
                  gate.getBody().hasOneBlock() && hasSubroutineSignature(gate) &&
                  hasClassicalBody(gate) && allCalleesIn(subroutines)) {
+        for (Value argument : gate.getArguments()) {
+          if (isa<MemRefType>(argument.getType())) {
+            result.hasArrayParameters = true;
+            if (isReadonlyArray(argument)) {
+              readonlyArguments_.insert(argument);
+            }
+          }
+        }
         subroutines.insert(node);
         result.definitions.insert(gate);
       } else {
         result.needsInlining = true;
       }
     }
+    if (result.hasArrayParameters) {
+      collectArrayWrites(entry);
+    }
     return result;
+  }
+
+  /// Keep an array call only when the importer can accept its borrows.
+  [[nodiscard]] bool canBorrowArrays(func::CallOp call, func::FuncOp callee) {
+    SmallVector<std::pair<Value, bool>> arrays;
+    for (auto [argument, parameter] :
+         llvm::zip_equal(call.getOperands(), callee.getArguments())) {
+      if (!isa<MemRefType>(argument.getType())) {
+        continue;
+      }
+      while (auto castOp = argument.getDefiningOp<memref::CastOp>()) {
+        argument = castOp.getSource();
+      }
+      if (!isInitialized(arrayStorage(argument), call)) {
+        return false;
+      }
+      const bool readonly = readonlyArguments_.contains(parameter);
+      for (auto [other, otherReadonly] : arrays) {
+        if ((!readonly || !otherReadonly) && !disjointArrays(argument, other)) {
+          return false;
+        }
+      }
+      arrays.emplace_back(argument, readonly);
+    }
+    return true;
   }
 
   [[nodiscard]] LogicalResult emit(llvm::raw_ostream& sourceStream) {
@@ -507,6 +549,86 @@ private:
   DenseSet<Value> readonlyArguments_;
   DenseMap<Value, DenseElementsAttr> arrayInitializers_;
 
+  static Value arrayStorage(Value value) {
+    while (auto view = value.getDefiningOp<ViewLikeOpInterface>()) {
+      value = view.getViewSource();
+    }
+    return value;
+  }
+
+  // Only unconditional writes in the entry block can establish that the
+  // whole allocation is initialized. Record the first such point once, even
+  // when many calls borrow the same storage.
+  DenseMap<Value, Operation*> initializedAt_;
+
+  void collectArrayWrites(func::FuncOp entry) {
+    DenseMap<Value, DenseSet<SmallVector<int64_t>>> written;
+    for (Operation& op : entry.getBody().front()) {
+      if (auto init = dyn_cast<bufferization::MaterializeInDestinationOp>(op)) {
+        initializedAt_.try_emplace(init.getDest(), &op);
+      } else if (auto copy = dyn_cast<memref::CopyOp>(op)) {
+        initializedAt_.try_emplace(copy.getTarget(), &op);
+      } else if (auto store = dyn_cast<memref::StoreOp>(op)) {
+        auto array = store.getMemRef();
+        ShapedType type = store.getMemRefType();
+        if (!type.hasStaticShape() || initializedAt_.contains(array)) {
+          continue;
+        }
+        if (auto indices =
+                getConstantIntValues(getAsOpFoldResult(store.getIndices()))) {
+          auto& elements = written[array];
+          elements.insert(std::move(*indices));
+          if (const auto count = type.tryGetNumElements();
+              count && std::cmp_equal(elements.size(), *count)) {
+            initializedAt_.try_emplace(array, &op);
+            written.erase(array);
+          }
+        }
+      }
+    }
+  }
+
+  bool isInitialized(Value storage, func::CallOp call) {
+    // The caller establishes initialization for forwarded parameters.
+    auto type = dyn_cast<MemRefType>(storage.getType());
+    if (isa<BlockArgument>(storage) ||
+        (type && llvm::is_contained(type.getShape(), 0))) {
+      return true;
+    }
+    auto* write = initializedAt_.lookup(storage);
+    if (write == nullptr) {
+      return false;
+    }
+    auto* use = write->getBlock()->findAncestorOpInBlock(*call);
+    return use != nullptr && write->isBeforeInBlock(use);
+  }
+
+  static bool disjointArrays(Value lhs, Value rhs) {
+    if (arrayStorage(lhs) != arrayStorage(rhs)) {
+      return true;
+    }
+    auto left = lhs.getDefiningOp<memref::SubViewOp>();
+    auto right = rhs.getDefiningOp<memref::SubViewOp>();
+    if (!left || !right || left.getSource() != right.getSource()) {
+      return false;
+    }
+    // Import and export must agree for reversed and interleaved slices.
+    const auto slice = [](memref::SubViewOp view, size_t dim) {
+      return openqasm::frontend::detail::StaticArraySlice{
+          .offset = view.getStaticOffsets()[dim],
+          .size = view.getStaticSizes()[dim],
+          .stride = view.getStaticStrides()[dim],
+      };
+    };
+    for (size_t dim = 0; dim < left.getStaticSizes().size(); ++dim) {
+      if (!left.getSourceType().isDynamicDim(dim) &&
+          areDisjoint(slice(left, dim), slice(right, dim))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   [[nodiscard]] bool isReadonlyArray(Value argument) {
     SmallVector<Value> worklist{argument};
     DenseSet<Value> visited;
@@ -530,7 +652,7 @@ private:
           continue;
         }
         if (auto call = dyn_cast<func::CallOp>(user)) {
-          auto callee = resolveSubroutineCallee(call);
+          auto callee = resolveCallee(call);
           if (callee && readonlyArguments_.contains(
                             callee.getArgument(use.getOperandNumber()))) {
             continue;
@@ -1040,11 +1162,6 @@ private:
           current, preserveName
                        ? requested.str()
                        : uniqueName(isSubroutine ? "def" : "gate", nextHelper));
-      for (Value argument : current.getArguments()) {
-        if (isa<MemRefType>(argument.getType()) && isReadonlyArray(argument)) {
-          readonlyArguments_.insert(argument);
-        }
-      }
     }
     const auto hasUnsupportedBody = [&](func::FuncOp current) {
       return current
@@ -1058,6 +1175,14 @@ private:
             }
             if (isa<func::CallOp, qc::CallOp>(operation)) {
               auto callee = resolveCallee(operation);
+              if (auto call = dyn_cast<func::CallOp>(operation);
+                  call && subroutineNames_.contains(callee) &&
+                  !canBorrowArrays(call, callee)) {
+                std::ignore = fail(
+                    call, "inline this call because array initialization "
+                          "or disjointness of mutable borrows is unproven");
+                return WalkResult::interrupt();
+              }
               if (!gateNames_.contains(callee) &&
                   !subroutineNames_.contains(callee)) {
                 std::ignore =
@@ -4129,14 +4254,15 @@ private:
       return false;
     }
     auto& callGraph = getAnalysis<CallGraph>();
-    auto found = OpenQASMEmitter(moduleOp, openqasm2)
-                     .findExportFunctions(callGraph, entry);
+    OpenQASMEmitter emitter(moduleOp, openqasm2);
+    auto found = emitter.findExportFunctions(callGraph, entry);
     if (failed(found)) {
       return failure();
     }
-    if (!found->needsInlining) {
+    if (!found->needsInlining && !found->hasArrayParameters) {
       return false;
     }
+    bool attempted = false;
     const InlinerConfig config;
     Inliner inliner(
         moduleOp, callGraph, *this, getAnalysisManager(),
@@ -4146,12 +4272,20 @@ private:
         },
         config,
         [&](const Inliner::ResolvedCall& call) {
-          return !found->isRetained(call.targetNode);
+          if (auto callee = found->retainedFunction(call.targetNode)) {
+            Operation* site = call.call;
+            auto direct = dyn_cast<func::CallOp>(site);
+            if (!direct || emitter.canBorrowArrays(direct, callee)) {
+              return false;
+            }
+          }
+          attempted = true;
+          return true;
         });
     if (failed(inliner.doInlining())) {
       return failure();
     }
-    return true;
+    return attempted;
   }
 
   /// Rewrite array accesses through views to the underlying allocations.
