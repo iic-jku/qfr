@@ -137,12 +137,9 @@ public:
   [[nodiscard]] Matrix4x4 unitaryMatrix() const;
 
 private:
-  bool applySpecialization(double requestedFidelity);
-
-  bool finalizeSpecializationPhase(bool flippedFromOriginal,
-                                   double preSpecializationA,
-                                   double preSpecializationB,
-                                   double preSpecializationC, double fidelity);
+  /// Applies a specialization and its phase, returning false if it misses the
+  /// requested fidelity.
+  [[nodiscard]] bool applySpecialization(double requestedFidelity);
 
   double a_{};
   double b_{};
