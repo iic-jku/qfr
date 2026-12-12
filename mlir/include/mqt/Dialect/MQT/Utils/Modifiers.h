@@ -126,6 +126,23 @@ template <typename UnitaryInterface>
   return unitary;
 }
 
+/// Apply a global phase conditioned on a nonempty set of controls.
+/// The last control becomes the phase target, preserving QCO result order.
+template <typename CtrlOp, typename POp>
+Operation* createControlledPhase(OpBuilder& builder, Location loc,
+                                 ValueRange controls, Value angle) {
+  if (controls.size() == 1) {
+    return POp::create(builder, loc, controls.front(), angle);
+  }
+  return CtrlOp::create(builder, loc, controls.drop_back(), controls.back(),
+                        [&](Value target) {
+                          auto phase = POp::create(builder, loc, target, angle);
+                          if constexpr (requires { phase.getResult(); }) {
+                            return phase.getResult();
+                          }
+                        });
+}
+
 /// Move a modifier body's support operations before @p target.
 void hoistSupportingOpsBefore(Block& body, Operation* keep, Operation* target,
                               RewriterBase& rewriter);
