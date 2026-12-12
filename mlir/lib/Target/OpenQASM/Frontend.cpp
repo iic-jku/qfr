@@ -18,7 +18,7 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -102,21 +102,9 @@ constexpr size_t INCLUDE_EXPANSION_LIMIT = 1'000'000;
 
 } // namespace
 
-[[nodiscard]] static std::optional<detail::StandardLibraryKind>
-standardLibraryKind(const llvm::StringRef filename) {
-  if (filename == "stdgates.inc") {
-    return detail::StandardLibraryKind::StdGates;
-  }
-  if (filename == "qelib1.inc") {
-    return detail::StandardLibraryKind::QELib1;
-  }
-  return std::nullopt;
-}
-
 static ParseArtifacts
 parseBuffer(std::unique_ptr<llvm::MemoryBuffer> buffer,
             const llvm::SourceMgr* providedSources = nullptr) {
-  ParseArtifacts result;
   auto sources = std::make_unique<llvm::SourceMgr>();
   if (providedSources != nullptr) {
     sources->setVirtualFileSystem(providedSources->getVirtualFileSystem());
@@ -136,6 +124,22 @@ parseBuffer(std::unique_ptr<llvm::MemoryBuffer> buffer,
 
   detail::SyntaxBuilder builder;
   bool failedParsing = false;
+  const auto finish = [&]() -> ParseArtifacts {
+    if (!failedParsing) {
+      return {.sources = std::move(sources), .syntax = builder.takeProgram()};
+    }
+    ParseArtifacts result;
+    for (const auto& diagnostic : builder.getDiagnostics()) {
+      result.diagnostics.push_back({
+          .location = detail::sourceLocation(*sources, diagnostic.location),
+          .message = diagnostic.message,
+      });
+    }
+    if (result.diagnostics.empty()) {
+      result.diagnostics.push_back({.message = "OpenQASM parsing failed"});
+    }
+    return result;
+  };
   const auto reportIncludeNestingLimit = [&](const llvm::SMLoc location) {
     std::ignore = builder.error(
         location,
@@ -177,26 +181,18 @@ parseBuffer(std::unique_ptr<llvm::MemoryBuffer> buffer,
   };
   builder.reserveFor(sources->getMemoryBuffer(mainBufferId)->getBuffer());
   parseSource(mainBufferId);
-  if (!failedParsing && builder.getIncludes().empty() &&
+  if (builder.getIncludes().empty() &&
       builder.getBody().size() <= EXPANDED_STATEMENT_LIMIT) {
-    result.sources = std::move(sources);
-    result.syntax = builder.takeProgram();
-    return result;
+    return finish();
   }
 
-  llvm::SmallSet<unsigned, 8> parsedBuffers;
   llvm::SmallVector<unsigned> includeTargets;
   llvm::SmallVector<size_t> includeDepths(builder.getIncludes().size(), 1);
-  parsedBuffers.insert(mainBufferId);
   for (size_t includeIndex = 0; includeIndex < builder.getIncludes().size();
        ++includeIndex) {
-    includeTargets.resize(builder.getIncludes().size());
     const auto include = builder.getIncludes()[includeIndex];
     if (includeDepths[includeIndex] > INCLUDE_NESTING_LIMIT) {
       reportIncludeNestingLimit(include.location);
-      continue;
-    }
-    if (standardLibraryKind(include.filename)) {
       continue;
     }
     auto bufferId = includeBuffers.lookup(include.filename);
@@ -207,7 +203,6 @@ parseBuffer(std::unique_ptr<llvm::MemoryBuffer> buffer,
             llvm::MemoryBuffer::getMemBufferCopy(
                 provided->getBuffer(), provided->getBufferIdentifier()),
             include.location);
-        includeBuffers[include.filename] = bufferId;
       }
     }
     if (bufferId == 0) {
@@ -231,28 +226,21 @@ parseBuffer(std::unique_ptr<llvm::MemoryBuffer> buffer,
       continue;
     }
     includeBuffers.try_emplace(include.filename, bufferId);
-    if (parsedBuffers.insert(bufferId).second) {
+    if (!parsedSources.contains(bufferId)) {
       parseSource(bufferId);
       includeDepths.resize(builder.getIncludes().size(),
                            includeDepths[includeIndex] + 1);
     }
-    includeTargets[includeIndex] = bufferId;
+    includeTargets.push_back(bufferId);
   }
-
-  std::vector<std::optional<detail::SyntaxStatementId>> includeMarkers(
-      builder.getIncludes().size());
-  for (const auto [index, include] : llvm::enumerate(builder.getIncludes())) {
-    if (const auto kind = standardLibraryKind(include.filename)) {
-      includeMarkers[index] =
-          builder.standardLibraryInclude(include.location, *kind);
-    }
+  if (failedParsing) {
+    return finish();
   }
 
   std::vector<detail::SyntaxStatementId> expandedBody;
   std::vector<std::optional<detail::SyntaxIncludeContextId>>
       expandedIncludeContexts;
   std::vector<detail::SyntaxIncludeContext> includeContexts;
-  const bool hasCustomIncludes = parsedSources.size() > 1;
   llvm::SmallSet<unsigned, 8> activeBuffers;
   const auto appendBodyRange =
       [&](const size_t begin, const size_t end, const llvm::SMLoc location,
@@ -267,10 +255,8 @@ parseBuffer(std::unique_ptr<llvm::MemoryBuffer> buffer,
         const auto* const bodyEnd = std::next(builder.getBody().begin(),
                                               static_cast<std::ptrdiff_t>(end));
         expandedBody.insert(expandedBody.end(), bodyBegin, bodyEnd);
-        if (hasCustomIncludes) {
-          expandedIncludeContexts.insert(expandedIncludeContexts.end(), count,
-                                         includeContext);
-        }
+        expandedIncludeContexts.insert(expandedIncludeContexts.end(), count,
+                                       includeContext);
         return true;
       };
   const auto appendSource =
@@ -278,6 +264,7 @@ parseBuffer(std::unique_ptr<llvm::MemoryBuffer> buffer,
           const std::optional<detail::SyntaxIncludeContextId> includeContext)
       -> bool {
     activeBuffers.insert(bufferId);
+    const auto guard = llvm::scope_exit([&] { activeBuffers.erase(bufferId); });
     const auto parsed = parsedSources.lookup(bufferId);
     auto cursor = parsed.bodyBegin;
     for (auto includeIndex = parsed.includeBegin;
@@ -285,81 +272,46 @@ parseBuffer(std::unique_ptr<llvm::MemoryBuffer> buffer,
       const auto offset = builder.getIncludes()[includeIndex].bodyOffset;
       const auto includeLocation = builder.getIncludes()[includeIndex].location;
       if (!appendBodyRange(cursor, offset, includeLocation, includeContext)) {
-        activeBuffers.erase(bufferId);
         return false;
       }
-      if (includeMarkers[includeIndex]) {
-        if (expandedBody.size() >= EXPANDED_STATEMENT_LIMIT) {
-          reportStatementLimit(includeLocation);
-          activeBuffers.erase(bufferId);
-          return false;
-        }
-        expandedBody.push_back(*includeMarkers[includeIndex]);
-        if (hasCustomIncludes) {
-          expandedIncludeContexts.push_back(includeContext);
-        }
-      } else if (includeTargets[includeIndex] != 0) {
-        const auto target = includeTargets[includeIndex];
-        if (activeBuffers.contains(target)) {
-          std::ignore = builder.error(includeLocation,
-                                      "recursive include is not allowed");
-          failedParsing = true;
-        } else if (depth >= INCLUDE_NESTING_LIMIT) {
-          reportIncludeNestingLimit(includeLocation);
-          activeBuffers.erase(bufferId);
-          return false;
-        } else {
-          if (includeContexts.size() >= INCLUDE_EXPANSION_LIMIT) {
-            std::ignore = builder.error(
-                includeLocation, "include expansion exceeds the limit of " +
-                                     llvm::Twine(INCLUDE_EXPANSION_LIMIT));
-            failedParsing = true;
-            activeBuffers.erase(bufferId);
-            return false;
-          }
-          const auto childContext = static_cast<detail::SyntaxIncludeContextId>(
-              includeContexts.size());
-          includeContexts.push_back(
-              {.location = includeLocation, .parent = includeContext});
-          if (!self(self, target, depth + 1, childContext)) {
-            activeBuffers.erase(bufferId);
-            return false;
-          }
-        }
+      const auto target = includeTargets[includeIndex];
+      if (activeBuffers.contains(target)) {
+        std::ignore =
+            builder.error(includeLocation, "recursive include is not allowed");
+        failedParsing = true;
+        return false;
+      }
+      if (depth >= INCLUDE_NESTING_LIMIT) {
+        reportIncludeNestingLimit(includeLocation);
+        return false;
+      }
+      if (includeContexts.size() >= INCLUDE_EXPANSION_LIMIT) {
+        std::ignore = builder.error(includeLocation,
+                                    "include expansion exceeds the limit of " +
+                                        llvm::Twine(INCLUDE_EXPANSION_LIMIT));
+        failedParsing = true;
+        return false;
+      }
+      const auto childContext =
+          static_cast<detail::SyntaxIncludeContextId>(includeContexts.size());
+      includeContexts.push_back(
+          {.location = includeLocation, .parent = includeContext});
+      if (!self(self, target, depth + 1, childContext)) {
+        return false;
       }
       cursor = offset;
     }
     const auto* source = sources->getMemoryBuffer(bufferId);
-    if (!appendBodyRange(cursor, parsed.bodyEnd,
-                         llvm::SMLoc::getFromPointer(source->getBufferStart()),
-                         includeContext)) {
-      activeBuffers.erase(bufferId);
-      return false;
-    }
-    activeBuffers.erase(bufferId);
-    return true;
+    return appendBodyRange(
+        cursor, parsed.bodyEnd,
+        llvm::SMLoc::getFromPointer(source->getBufferStart()), includeContext);
   };
   std::ignore = appendSource(appendSource, mainBufferId, 0, std::nullopt);
   builder.replaceBody(std::move(expandedBody),
                       std::move(expandedIncludeContexts),
                       std::move(includeContexts));
 
-  if (failedParsing) {
-    for (const auto& diagnostic : builder.getDiagnostics()) {
-      result.diagnostics.push_back({
-          .location = detail::sourceLocation(*sources, diagnostic.location),
-          .message = diagnostic.message,
-      });
-    }
-    if (result.diagnostics.empty()) {
-      result.diagnostics.push_back({.message = "OpenQASM parsing failed"});
-    }
-    return result;
-  }
-
-  result.sources = std::move(sources);
-  result.syntax = builder.takeProgram();
-  return result;
+  return finish();
 }
 
 static ParseArtifacts parseMainBuffer(llvm::SourceMgr& sourceMgr, bool copy) {
