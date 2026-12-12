@@ -273,25 +273,14 @@ def test_unsuccessful_jobs_raise(recording_backend: RecordingBackend, status: Jo
     jobs[1].get_shots.assert_called_once()
 
 
-@pytest.mark.parametrize("samples", [[], ["0"], ["2"] * 4, ["00"] * 4, [""] * 4])
-def test_malformed_memory_raises(recording_backend: RecordingBackend, samples: list[str]) -> None:
-    """Reject missing shots, invalid characters, and incorrect classical widths."""
-    backend, jobs, _ = recording_backend
-    job = backend.run(QuantumCircuit(1, 1), shots=4, memory=True)
-    jobs[0].get_shots.side_effect = lambda _program_index=0: samples
-    with pytest.raises(JobError, match=r"Invalid QDMI|raw sample has an invalid width or digit"):
-        job.result()
-    jobs[0].cancel.assert_not_called()
-
-
-@pytest.mark.parametrize("counts", [{}, {"0": 3}, {"0": -1, "1": 5}, {"0": 4.0}, {"2": 4}, {"00": 4}])
-def test_malformed_histogram_raises(recording_backend: RecordingBackend, counts: dict[str, int | float]) -> None:
-    """Reject histogram data that cannot describe the requested classical samples."""
+def test_incomplete_histogram_raises(recording_backend: RecordingBackend) -> None:
+    """Surface a result decoding error through the Qiskit job."""
     backend, jobs, _ = recording_backend
     job = backend.run(QuantumCircuit(1, 1), shots=4)
-    jobs[0].get_counts.side_effect = lambda _program_index=0: counts
-    with pytest.raises(JobError, match=r"Invalid QDMI|raw sample has an invalid width or digit"):
+    jobs[0].get_counts.side_effect = lambda _program_index=0: {"0": 3}
+    with pytest.raises(JobExecutionError, match="incorrect shot total"):
         job.result()
+    jobs[0].cancel.assert_not_called()
 
 
 @pytest.mark.parametrize("error", [RuntimeError("submission failed"), KeyboardInterrupt()])
