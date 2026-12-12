@@ -556,9 +556,8 @@ JitSession::sample(size_t shots,
                    llvm::function_ref<void(std::string_view)> emit,
                    bool* stateAvailable, bool emitHeader,
                    std::optional<SampledOutput>* terminalOutput) {
-  return sampleWithRuntimeImpl(
-      *runtime_, shots, [&](const std::string& shot) { emit(shot); }, emit,
-      emitHeader, stateAvailable, terminalOutput);
+  return sampleWithRuntimeImpl(*runtime_, shots, emit, emitHeader,
+                               stateAvailable, terminalOutput);
 }
 
 Expected<int64_t>
@@ -666,7 +665,6 @@ JitSession::sampleWithRuntime(Runtime& runtime, size_t shots,
   results.reserve(shots);
   return sampleWithRuntimeImpl(
       runtime, shots,
-      [&](std::string&& shot) { results.push_back(std::move(shot)); },
       [&](std::string_view shot) { results.emplace_back(shot); }, emitHeader,
       stateAvailable, nullptr);
 }
@@ -675,15 +673,13 @@ Expected<int64_t>
 JitSession::sampleWithRuntime(Runtime& runtime, size_t shots,
                               llvm::function_ref<void(std::string_view)> emit,
                               bool emitHeader, bool* stateAvailable) {
-  return sampleWithRuntimeImpl(
-      runtime, shots, [&](const std::string& shot) { emit(shot); }, emit,
-      emitHeader, stateAvailable, nullptr);
+  return sampleWithRuntimeImpl(runtime, shots, emit, emitHeader, stateAvailable,
+                               nullptr);
 }
 
 Expected<int64_t> JitSession::sampleWithRuntimeImpl(
     Runtime& runtime, size_t shots,
-    llvm::function_ref<void(std::string&&)> emitOwned,
-    llvm::function_ref<void(std::string_view)> emitBorrowed, bool emitHeader,
+    llvm::function_ref<void(std::string_view)> emit, bool emitHeader,
     bool* stateAvailable, std::optional<SampledOutput>* terminalOutput) {
   if (&runtime != runtime_.get() && !shareCompiledCode_) {
     return createStringError(std::make_error_code(std::errc::invalid_argument),
@@ -737,22 +733,15 @@ Expected<int64_t> JitSession::sampleWithRuntimeImpl(
           record.text[record.resultOffsets[i]] = shot[i];
         }
         *output << record.text;
+        emit(shot);
       };
-      if (auto error = runtime.sampleMeasurements(
-              *samplingOutputs_, shots,
-              [&](std::string&& shot) {
-                writeShot(shot);
-                emitOwned(std::move(shot));
-              },
-              [&](std::string_view shot) {
-                writeShot(shot);
-                emitBorrowed(shot);
-              })) {
+      if (auto error =
+              runtime.sampleMeasurements(*samplingOutputs_, shots, writeShot)) {
         return error;
       }
     } else {
-      if (auto error = runtime.sampleMeasurements(*samplingOutputs_, shots,
-                                                  emitOwned, emitBorrowed)) {
+      if (auto error =
+              runtime.sampleMeasurements(*samplingOutputs_, shots, emit)) {
         return error;
       }
       if (output != nullptr) {
@@ -768,7 +757,7 @@ Expected<int64_t> JitSession::sampleWithRuntimeImpl(
     if (auto code = execute(); !code || *code != 0) {
       return code;
     }
-    emitBorrowed(runtime.getMeasurements());
+    emit(runtime.getMeasurements());
   }
   return 0;
 }

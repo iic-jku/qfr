@@ -673,6 +673,15 @@ public:
                                                        std::mt19937_64& mt,
                                                        fp epsilon = 0.001);
 
+  /// Draw one complete outcome without changing the state.
+  ///
+  /// Reuses the storage of @p result. As in @ref measureAll, qubit zero
+  /// is the rightmost bit. A numerical failure leaves the result unspecified.
+  [[nodiscard]] static llvm::Error sampleBasis(const vEdge& state,
+                                               std::string& result,
+                                               std::mt19937_64& mt,
+                                               fp epsilon = 0.001);
+
   /// Sample a histogram without changing the state.
   ///
   /// Bits follow @p outputs from left to right. Qubits may be repeated; an

@@ -214,8 +214,7 @@ private:
   llvm::Expected<int64_t> runWithRuntime(Runtime& runtime);
   llvm::Expected<int64_t>
   sampleWithRuntimeImpl(Runtime& runtime, size_t shots,
-                        llvm::function_ref<void(std::string&&)> emitOwned,
-                        llvm::function_ref<void(std::string_view)> emitBorrowed,
+                        llvm::function_ref<void(std::string_view)> emit,
                         bool emitHeader, bool* stateAvailable,
                         std::optional<SampledOutput>* terminalOutput);
 
