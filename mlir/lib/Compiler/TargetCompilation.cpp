@@ -187,7 +187,9 @@ placementTarget(const CompilerTarget& target,
         std::errc::invalid_argument,
         "no site supports the operations required for qubit placement");
   }
-  auto projected = projectPlacementTarget(target, candidates, candidates);
+  auto projected = candidates.size() == target.numSites()
+                       ? llvm::Expected<CompilerTarget>(target)
+                       : projectPlacementTarget(target, candidates, candidates);
   if (!projected || projected->synthesisBasis()) {
     return projected;
   }
@@ -205,17 +207,24 @@ createRoutingTarget(ModuleOp moduleOp, const CompilerTarget& physical) {
   if (!physical.hasDeviceConstraints()) {
     return std::nullopt;
   }
-  auto candidates = physical.placeableSiteSubset();
-  if (!candidates) {
+  const auto subset = physical.placeableSiteSubset();
+  // A site may support readout and a gate but lack a complete unary basis.
+  if (!subset &&
+      (physical.synthesisBasis() || physical.hasUniformOperationSupport())) {
     return std::nullopt;
   }
   const QuantumProgramAnalysis program(moduleOp);
   if (program.info().numQubits == 0) {
     return std::nullopt;
   }
-  auto routing = placementTarget(physical, *candidates);
+  const auto candidates =
+      subset ? ArrayRef<CompilerTarget::SiteId>(*subset) : physical.siteIds();
+  auto routing = placementTarget(physical, candidates);
   if (!routing) {
     return routing.takeError();
+  }
+  if (routing->numSites() == physical.numSites()) {
+    return std::nullopt;
   }
   for (const auto index : program.info().staticQubits) {
     const auto site = static_cast<CompilerTarget::SiteId>(index);
