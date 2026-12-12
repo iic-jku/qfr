@@ -821,6 +821,27 @@ def ContextSensitiveSpecialization
                         "2", "Maximum number of private copies per helper">];
 }
 
+def QuantumArgumentPromotion
+    : Pass<"quantum-argument-promotion", "mlir::ModuleOp"> {
+  let summary = "Replace qubit-tensor arguments by the qubits a callee uses";
+  let description = [{
+        Replace the register argument and its corresponding result with the
+        scalar qubits accessed at constant indices. The callee must restore
+        each qubit to its original slot before returning the register. Each
+        caller extracts and restores a slot once, even if the callee accesses
+        it repeatedly.
+
+        The function must be private with known direct callers. Promotion must
+        introduce at most as many extract/insert pairs across call sites as
+        it removes from the callee.
+    }];
+
+  let dependentDialects = ["::mlir::func::FuncDialect",
+                           "::mlir::arith::ArithDialect",
+                           "::mlir::qtensor::QTensorDialect",
+                           "mlir::qco::QCODialect"];
+}
+
 //===----------------------------------------------------------------------===//
 // Verification Passes
 //===----------------------------------------------------------------------===//
