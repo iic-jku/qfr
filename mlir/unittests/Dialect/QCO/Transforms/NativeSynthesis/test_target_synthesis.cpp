@@ -466,10 +466,12 @@ TEST_F(TargetSynthesisTest, ZSXXSynthesisPreservesFullUnitary) {
   };
   constexpr double pi = std::numbers::pi;
   // Cover both signs for each native rotation spelling, fallback without a
-  // half turn, and the fixed SX/X aliases.
+  // half turn, and the fixed SX, SXdg and X gates.
   const std::array cases{
-      Case{"rx", std::nullopt, std::nullopt},
-      Case{"rx", std::nullopt, pi},
+      Case{"sx", std::nullopt, std::nullopt},
+      Case{"sx", std::nullopt, pi},
+      Case{"sxdg", std::nullopt, std::nullopt},
+      Case{"sxdg", std::nullopt, pi},
       Case{"rx", pi / 2., std::nullopt},
       Case{"rx", pi / 2., -pi},
       Case{"rx", -pi / 2., pi},
@@ -498,9 +500,9 @@ TEST_F(TargetSynthesisTest, ZSXXSynthesisPreservesFullUnitary) {
         valid(OperationCapability::create("cz", 2, 0)),
         valid(OperationCapability::create("gphase", 0, 1)),
     };
-    operations.push_back(quarterTurnAngle
-                             ? capability(*quarterTurnAngle)
-                             : valid(OperationCapability::create("sx", 1, 0)));
+    operations.push_back(
+        quarterTurnAngle ? capability(*quarterTurnAngle)
+                         : valid(OperationCapability::create(rotation, 1, 0)));
     if (halfTurn) {
       operations.push_back(quarterTurnAngle
                                ? capability(*halfTurn)

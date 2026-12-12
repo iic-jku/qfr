@@ -601,7 +601,8 @@ planEulerAngles(OpBuilder& builder, Location loc,
     constexpr double pi = std::numbers::pi;
     constexpr double halfPi = pi / 2.;
     const bool inverse =
-        basis.quarterTurnGates && basis.quarterTurnGates->quarterTurnAngle < 0.;
+        basis.useSXdg || (basis.quarterTurnGates &&
+                          basis.quarterTurnGates->quarterTurnAngle < 0.);
     // RY(t) = RZ(pi/2) RX(t) RZ(-pi/2); absorb this frame in the outer RZs.
     const double azimuth =
         basis.quarterTurnGates &&

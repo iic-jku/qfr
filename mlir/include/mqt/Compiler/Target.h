@@ -390,6 +390,8 @@ public:
     bool phaseRotation = false;
     /// Realize the X rotation in ZXZ as H RZ H.
     bool xRotationViaHadamard = false;
+    /// Use the inverse square root of X for the ZSXX quarter turns.
+    bool useSXdg = false;
 
     friend bool operator==(const SynthesisBasis&,
                            const SynthesisBasis&) = default;

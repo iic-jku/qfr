@@ -239,6 +239,9 @@ reusable gate definitions because they can affect relative phase.
 
 ### Native single-qubit gates
 
+An unrestricted `rz` or `p` and either `sx` or its inverse `sxdg` form a
+single-qubit basis. MQT Core can use a native `x` for half turns.
+
 For targets with Hadamard and an unrestricted `rz` or `p`, MQT Core can
 implement the X rotation in a ZXZ decomposition as $H R_Z(\theta) H$. A general
 single-qubit gate then needs at most two Hadamards and three Z rotations, even
