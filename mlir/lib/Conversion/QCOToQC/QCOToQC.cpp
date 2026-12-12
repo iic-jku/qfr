@@ -33,6 +33,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Types.h"
@@ -43,6 +44,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/DialectConversion.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -651,38 +653,26 @@ struct ConvertQTensorDeallocOp final
   }
 };
 
-template <typename QCOOpType, typename QCOpType, std::size_t NumTargets,
-          std::size_t NumParams>
-struct ConvertQCOGateToQC final : OpConversionPattern<QCOOpType> {
-  using OpConversionPattern<QCOOpType>::OpConversionPattern;
-
-  /// Forward the adapted operands in QCO's declared order: NumTargets qubits,
-  /// then NumParams parameters.
-  ///
-  /// Dialect conversion preserves this order.
-  template <std::size_t... TargetIndices, std::size_t... ParamIndices>
-  static void createGate(ConversionPatternRewriter& rewriter, Location loc,
-                         ValueRange qcOperands,
-                         std::index_sequence<TargetIndices...> /*tgt*/,
-                         std::index_sequence<ParamIndices...> /*par*/) {
-    QCOpType::create(rewriter, loc, qcOperands[TargetIndices]...,
-                     qcOperands[NumTargets + ParamIndices]...);
-  }
+/// Standard gates have the same operand order in both dialects. Each QCO
+/// result continues the corresponding leading target operand in place.
+class ConvertQCOGateToQC final : public ConversionPattern {
+public:
+  ConvertQCOGateToQC(TypeConverter& converter, MLIRContext* context,
+                     StringRef source, StringRef destination)
+      : ConversionPattern(converter, source, 1, context),
+        destination_(destination, context) {}
 
   LogicalResult
-  matchAndRewrite(QCOOpType op, QCOOpType::Adaptor adaptor,
+  matchAndRewrite(Operation* op, ArrayRef<Value> operands,
                   ConversionPatternRewriter& rewriter) const override {
-    auto qcOperands = adaptor.getOperands();
-    assert(qcOperands.size() == (NumTargets + NumParams) &&
-           "Unexpected number of operands for QCO->QC gate conversion");
-    auto qcTargets = qcOperands.take_front(NumTargets);
-
-    createGate(rewriter, op.getLoc(), qcOperands,
-               std::make_index_sequence<NumTargets>{},
-               std::make_index_sequence<NumParams>{});
-    rewriter.replaceOp(op, qcTargets);
+    rewriter.create(
+        OperationState(op->getLoc(), destination_, operands, TypeRange{}));
+    rewriter.replaceOp(op, operands.take_front(op->getNumResults()));
     return success();
   }
+
+private:
+  OperationName destination_;
 };
 
 /// Converts a variadic dense qco.unitary to its reference-semantics form.
@@ -1136,14 +1126,15 @@ protected:
     // Register operation conversion patterns that do not need state tracking
     patterns.add<ConvertQCOMeasureOp, ConvertQCOResetOp, ConvertQCODelayOp,
                  ConvertQCOUnitaryOp, ConvertQTensorExtractOp,
-                 ConvertQTensorInsertOp, ConvertQCOAllocOp, ConvertQCOStaticOp,
-                 ConvertQCOGateToQC<qco::GPhaseOp, qc::GPhaseOp, 0, 1>>(
+                 ConvertQTensorInsertOp, ConvertQCOAllocOp, ConvertQCOStaticOp>(
         typeConverter, context);
-
+    patterns.add<ConvertQCOGateToQC>(typeConverter, context,
+                                     qco::GPhaseOp::getOperationName(),
+                                     qc::GPhaseOp::getOperationName());
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  patterns.add<                                                                \
-      ConvertQCOGateToQC<qco::KEY##Op, qc::KEY##Op, (TARGETS), (PARAMS)>>(     \
-      typeConverter, context);
+  patterns.add<ConvertQCOGateToQC>(typeConverter, context,                     \
+                                   qco::KEY##Op::getOperationName(),           \
+                                   qc::KEY##Op::getOperationName());
 #include "mqt/Conversion/GateTable.def"
 
     patterns.add<ConvertQCOBarrierOp, ConvertQCOCtrlOp, ConvertQCOInvOp,
