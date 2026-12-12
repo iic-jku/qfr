@@ -384,6 +384,7 @@ def test_native_read_failure_never_replaces_execution(stage: str) -> None:
     fixture.batch.complete()
     assert [entry.result for entry in fixture.batch.entries] == ["0", "1", "2"]
     assert fixture.native_calls == [[0, 1, 2]]
+    shared.check.assert_called_once()
 
 
 def test_later_native_status_read_failure_keeps_confirmed_siblings() -> None:
@@ -444,9 +445,11 @@ def test_shared_cancel_and_individual_status_before_manual_replacement() -> None
     ]
     with pytest.raises(ValueError, match="Cannot replace"):
         fixture.batch.resubmit([0, 2])
+    assert fixture.batch.cancel()
+    shared.cancel.assert_called_once()
     fixture.batch.resubmit([1, 2])
     assert fixture.native_calls == [[0, 1, 2], [1, 2]]
-    assert shared.check.call_count == 2
+    shared.check.assert_called_once()
 
 
 def test_running_native_job_does_not_require_final_outcomes() -> None:
