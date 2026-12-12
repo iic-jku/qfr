@@ -160,64 +160,6 @@ static void eraseGate(Operation* op) {
 
 using MovedInputs = llvm::SmallSetVector<BlockArgument, 4>;
 
-static bool cancelBoundary(ValueRange wires, Block& entry,
-                           ArrayRef<CallOpInterface> calls, bool atReturn,
-                           MovedInputs& moved,
-                           SmallVectorImpl<size_t>& pending) {
-  bool changed = false;
-  SmallVector<size_t, 3> ports;
-  SmallVector<Operation*> matches;
-  matches.reserve(calls.size());
-  while (!pending.empty()) {
-    auto* inner = boundaryOp(wires[pending.pop_back_val()], &entry, atReturn);
-    auto type = getInverseType(inner);
-    if (!type) {
-      continue;
-    }
-    auto gate = cast<UnitaryOpInterface>(inner);
-    if (!getBoundaryPorts(gate, entry, atReturn, ports)) {
-      continue;
-    }
-    auto angle = gate.getNumParams() != 0 ? gate.getParameter(0) : Value{};
-    // Moving a leading fixed single-qubit gate to the unmatched calls costs
-    // one gate per miss and removes one per match plus the gate in the helper.
-    const size_t maxMisses =
-        !atReturn && ports.size() == 1 && !angle ? (calls.size() + 1) / 2 : 0;
-    size_t misses = 0;
-    matches.clear();
-    for (auto call : calls) {
-      auto* outer =
-          findInverse(inner, *type, angle, ports, entry, call, atReturn);
-      if (outer == nullptr && ++misses > maxMisses) {
-        break;
-      }
-      matches.push_back(outer);
-    }
-    if (matches.size() != calls.size() || misses == calls.size()) {
-      continue;
-    }
-    for (auto [call, outer] : llvm::zip_equal(calls, matches)) {
-      if (outer != nullptr) {
-        eraseGate(outer);
-      } else {
-        auto& operand = call->getOpOperand(ports.front());
-        if (auto arg = dyn_cast<BlockArgument>(operand.get())) {
-          moved.insert(arg);
-        }
-        IRMapping mapping;
-        mapping.map(inner->getOperand(0), operand.get());
-        OpBuilder builder(call);
-        operand.set(builder.clone(*inner, mapping)->getResult(0));
-      }
-    }
-    eraseGate(inner);
-    // A gate cancellation can expose another gate on each of its wires.
-    llvm::append_range(pending, llvm::reverse(ports));
-    changed = true;
-  }
-  return changed;
-}
-
 namespace {
 struct QuantumFunctionBoundaryCommutation final
     : impl::QuantumFunctionBoundaryCommutationBase<
@@ -226,40 +168,93 @@ struct QuantumFunctionBoundaryCommutation final
       QuantumFunctionBoundaryCommutation>::
       QuantumFunctionBoundaryCommutationBase;
 
+private:
+  bool cancelBoundary(func::FuncOp callee, ValueRange wires, bool atReturn,
+                      MovedInputs& moved,
+                      std::optional<size_t> only = std::nullopt) {
+    auto& entry = callee.front();
+    ArrayRef<CallOpInterface> calls;
+    SmallVector<size_t, 3> pending;
+    size_t next = only.value_or(0);
+    const size_t end = only ? next + 1 : wires.size();
+    bool changed = false;
+    SmallVector<size_t, 3> ports;
+    SmallVector<Operation*> matches;
+    while (next < end || !pending.empty()) {
+      const auto index = pending.empty() ? next++ : pending.pop_back_val();
+      auto* inner = boundaryOp(wires[index], &entry, atReturn);
+      auto type = getInverseType(inner);
+      if (!type) {
+        continue;
+      }
+      auto gate = cast<UnitaryOpInterface>(inner);
+      if (!getBoundaryPorts(gate, entry, atReturn, ports)) {
+        continue;
+      }
+      if (calls.empty()) {
+        calls = getAnalysis<DirectCallInventory>().getCalls(callee);
+        if (calls.empty() || llvm::any_of(calls, [&](CallOpInterface call) {
+              return call->getParentOfType<func::FuncOp>() == callee;
+            })) {
+          return false;
+        }
+        matches.reserve(calls.size());
+      }
+      auto angle = gate.getNumParams() != 0 ? gate.getParameter(0) : Value{};
+      // Moving a leading fixed single-qubit gate to the unmatched calls costs
+      // one gate per miss and removes one per match plus the gate in the
+      // helper.
+      const size_t maxMisses =
+          !atReturn && ports.size() == 1 && !angle ? (calls.size() + 1) / 2 : 0;
+      size_t misses = 0;
+      matches.clear();
+      for (auto call : calls) {
+        auto* outer =
+            findInverse(inner, *type, angle, ports, entry, call, atReturn);
+        if (outer == nullptr && ++misses > maxMisses) {
+          break;
+        }
+        matches.push_back(outer);
+      }
+      if (matches.size() != calls.size() || misses == calls.size()) {
+        continue;
+      }
+      for (auto [call, outer] : llvm::zip_equal(calls, matches)) {
+        if (outer != nullptr) {
+          eraseGate(outer);
+        } else {
+          auto& operand = call->getOpOperand(ports.front());
+          if (auto arg = dyn_cast<BlockArgument>(operand.get())) {
+            moved.insert(arg);
+          }
+          IRMapping mapping;
+          mapping.map(inner->getOperand(0), operand.get());
+          OpBuilder builder(call);
+          operand.set(builder.clone(*inner, mapping)->getResult(0));
+        }
+      }
+      eraseGate(inner);
+      // A gate cancellation can expose another gate on each of its wires.
+      llvm::append_range(pending, llvm::reverse(ports));
+      changed = true;
+    }
+    return changed;
+  }
+
 protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
     MovedInputs moved;
     bool changed = false;
-    const auto cancel = [&](func::FuncOp callee, ValueRange wires,
-                            bool atReturn, SmallVector<size_t> pending = {}) {
-      if (pending.empty()) {
-        for (size_t i = wires.size(); i != 0; --i) {
-          if (getInverseType(
-                  boundaryOp(wires[i - 1], &callee.front(), atReturn))) {
-            pending.push_back(i - 1);
-          }
-        }
-        if (pending.empty()) {
-          return;
-        }
-      }
-      auto calls = getAnalysis<DirectCallInventory>().getCalls(callee);
-      if (calls.empty() || llvm::any_of(calls, [&](CallOpInterface call) {
-            return call->getParentOfType<func::FuncOp>() == callee;
-          })) {
-        return;
-      }
-      changed |= cancelBoundary(wires, callee.front(), calls, atReturn, moved,
-                                pending);
-    };
     for (auto callee : moduleOp.getOps<func::FuncOp>()) {
       if (!callee.isPrivate() || callee.isExternal()) {
         continue;
       }
-      cancel(callee, callee.getArguments(), /*atReturn=*/false);
+      changed |= cancelBoundary(callee, callee.getArguments(),
+                                /*atReturn=*/false, moved);
       if (auto ret = dyn_cast<func::ReturnOp>(callee.front().getTerminator())) {
-        cancel(callee, ret.getOperands(), /*atReturn=*/true);
+        changed |=
+            cancelBoundary(callee, ret.getOperands(), /*atReturn=*/true, moved);
       }
     }
     // A move can expose a gate in a helper we have already visited.
@@ -270,7 +265,9 @@ protected:
       auto callee = dyn_cast<func::FuncOp>(arg.getOwner()->getParentOp());
       if (callee && callee->getParentOp() == moduleOp && callee.isPrivate() &&
           arg.getOwner()->isEntryBlock()) {
-        cancel(callee, callee.getArguments(), false, {arg.getArgNumber()});
+        changed |=
+            cancelBoundary(callee, callee.getArguments(), /*atReturn=*/false,
+                           moved, arg.getArgNumber());
       }
     }
     if (!changed) {
