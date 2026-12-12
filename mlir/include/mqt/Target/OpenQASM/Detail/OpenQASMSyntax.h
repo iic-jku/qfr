@@ -227,6 +227,7 @@ struct SyntaxArrayInitializer {
 };
 
 struct SyntaxArrayDeclaration {
+  bool output = false;
   ScalarKind kind = ScalarKind::Int;
   StringRef identifier;
   std::optional<SyntaxExpressionId> elementWidth;

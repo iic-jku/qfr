@@ -389,13 +389,14 @@ private:
 
   //===--- Declarations -------------------------------------------------===//
 
-  [[nodiscard]] LogicalResult parseArrayDeclaration() {
+  [[nodiscard]] LogicalResult parseArrayDeclaration(bool output = false) {
     const auto loc = current().loc;
     advance(); // array
     if (failed(expect(TokenKind::LBracket))) {
       return failure();
     }
     SyntaxArrayDeclaration declaration;
+    declaration.output = output;
     switch (current().kind) {
     case TokenKind::Bool:
       declaration.kind = ScalarKind::Bool;
@@ -452,6 +453,10 @@ private:
     declaration.identifier = current().identifier;
     advance();
     if (current().kind == TokenKind::Equals) {
+      if (output) {
+        return sink.error(current().loc,
+                          "output declarations cannot have an initializer");
+      }
       advance();
       auto initializer = parseArrayInitializer(0);
       if (failed(initializer)) {
@@ -663,6 +668,9 @@ private:
   /// Parse `output <classical-type> <id>;`.
   [[nodiscard]] LogicalResult parseOutputDecl() {
     advance(); // output
+    if (current().kind == TokenKind::Array) {
+      return parseArrayDeclaration(/*output=*/true);
+    }
     if (current().kind == TokenKind::UnsupportedKeyword) {
       return unsupportedKeyword();
     }

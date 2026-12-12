@@ -450,6 +450,7 @@ struct Statement {
 enum class OutputKind : uint8_t {
   Scalar,
   BitRegister,
+  Array,
 };
 
 struct ProgramOutput {

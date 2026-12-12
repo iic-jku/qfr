@@ -29,7 +29,10 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     Fixed-size contiguous classical stack arrays become flat jeff arrays in
     row-major order. Views and copies are normalized before conversion;
     residual runtime safety assertions are rejected. Array lengths must fit
-    signed i32. Mutable array arguments in helpers remain unsupported.
+    signed i32. Output snapshots must preserve their rank and element width.
+    Only rank-one arrays of 8-, 16-, 32-, or 64-bit integers and 64-bit
+    floats round-trip as OpenQASM array results. Mutable array arguments in
+    helpers remain unsupported.
 
     Each static qubit uses a `jeff.qubit_alloc` with its site ID stored as
     decimal text in `mqt.static_site` metadata. Module `mqt.layout` metadata preserves placement and routing.
