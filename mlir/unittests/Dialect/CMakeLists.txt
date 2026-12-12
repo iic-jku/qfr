@@ -43,6 +43,7 @@ add_executable(
   QCO/Transforms/Optimizations/test_qco_pauli_twirling.cpp
   QCO/Transforms/Optimizations/test_qco_remove_dead_gates.cpp
   QCO/Transforms/Optimizations/test_qco_replace_classical_controls.cpp
+  QCO/Transforms/Optimizations/test_qco_resynthesize_cnot_phase.cpp
   QCO/Transforms/Optimizations/test_qco_reuse_qubits.cpp
   QCO/Transforms/Optimizations/test_quantum_loop_unroll.cpp
   QCO/Utils/test_dd_functionality.cpp
