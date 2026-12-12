@@ -1076,23 +1076,29 @@ collectResources(mlir::func::FuncOp function, ExportState& state,
           "QC to Qiskit export does not support duplicate result registers");
     }
   }
+  size_t generated = 0;
+  const auto nextQuantumName = [&] {
+    std::string name;
+    do {
+      name = "_mqt_q" + std::to_string(generated++);
+    } while (!usedNames.insert(name).second);
+    return name;
+  };
   if (deviceTarget &&
       (use == TargetUse::Explicit || state.quantumRegisters.empty())) {
-    state.quantumRegisters.push_back(
-        {.name = "q", .start = 0U, .size = state.numQubits});
+    state.quantumRegisters.push_back({
+        .name = usedNames.insert("q").second ? "q" : nextQuantumName(),
+        .start = 0U,
+        .size = state.numQubits,
+    });
   }
   if (!state.quantumRegisters.empty()) {
     std::ranges::sort(state.quantumRegisters, {}, &QuantumRegister::start);
     std::vector<QuantumRegister> registers;
     uint32_t next = state.quantumRegisters.front().start;
-    size_t generated = 0;
     const auto addGap = [&](const uint32_t end) {
-      std::string name;
-      do {
-        name = "_mqt_q" + std::to_string(generated++);
-      } while (!usedNames.insert(name).second);
       registers.push_back(
-          {.name = std::move(name), .start = next, .size = end - next});
+          {.name = nextQuantumName(), .start = next, .size = end - next});
     };
     llvm::StringSet<> registerNames;
     for (auto& reg : state.quantumRegisters) {

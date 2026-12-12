@@ -4167,6 +4167,19 @@ def test_target_aware_qiskit_export_rejects_unrepresentable_site_ids(site_id: in
         program.to_qiskit(target=target)
 
 
+def test_device_register_respects_declared_names() -> None:
+    """An output named q survives physical export and re-import."""
+    program = QCProgram.from_openqasm_str("OPENQASM 3.0; output bit q; x $0; q = measure $0;")
+    target = CompilerTarget(
+        1,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations.unrestricted(),
+    )
+    circuit = program.to_qiskit(target=target)
+    assert circuit.cregs[0].name == "q"
+    assert sample(QCProgram.from_qiskit(circuit), shots=1, seed=1) == {"1": 1}
+
+
 def test_target_aware_qiskit_export_rejects_unknown_site() -> None:
     """Reject a static site that is absent from the compiler target."""
     target = CompilerTarget(
