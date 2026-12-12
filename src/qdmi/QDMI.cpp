@@ -1065,8 +1065,8 @@ Device::tryPrepareJob(const std::span<const std::string> programs,
         QDMI_ERROR_INVALIDARGUMENT,
         "Binary program formats require exact-byte submission");
   }
-  std::vector<size_t> sizes;
-  std::vector<const void*> pointers;
+  llvm::SmallVector<size_t, 1> sizes;
+  llvm::SmallVector<const void*, 1> pointers;
   sizes.reserve(programs.size());
   pointers.reserve(programs.size());
   for (const auto& program : programs) {
@@ -1097,8 +1097,8 @@ Device::trySubmitJob(const std::span<const std::span<const std::byte>> programs,
 Expected<std::optional<Job>> Device::tryPrepareJob(
     const std::span<const std::span<const std::byte>> programs,
     const QDMI_Program_Format format, const JobParameters& parameters) const {
-  std::vector<size_t> sizes;
-  std::vector<const void*> pointers;
+  llvm::SmallVector<size_t, 1> sizes;
+  llvm::SmallVector<const void*, 1> pointers;
   sizes.reserve(programs.size());
   pointers.reserve(programs.size());
   for (const auto& program : programs) {

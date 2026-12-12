@@ -1306,7 +1306,7 @@ trySubmitPrograms(const qdmi::Device& device,
     return prepared.takeError();
   }
   const auto format = programs.front()->programFormat();
-  std::vector<std::span<const std::byte>> payloads;
+  SmallVector<std::span<const std::byte>, 1> payloads;
   payloads.reserve(programs.size());
   for (const auto* program : programs) {
     auto bytes = qdmi::detail::programBytes(program->payload(), format);
