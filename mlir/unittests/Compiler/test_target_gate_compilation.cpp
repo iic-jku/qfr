@@ -426,6 +426,33 @@ p(0.731) q[1];
   EXPECT_EQ(text.find("rz("), std::string::npos);
 }
 
+TEST_F(CompilerPipelineTest, TargetSynthesisEliminatesLocalRotations) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      2, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("rzx", 2, 1)),
+          llvm::cantFail(Capability::create("crz", 2, 1)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  for (const auto* gate : {"rzx(pi)", "rzx(-2*pi)", "crz(2*pi)"}) {
+    SCOPED_TRACE(gate);
+    auto input = QCProgram::fromOpenQASMString(
+        std::string{"OPENQASM 3.1; include \"stdgates.inc\"; qubit[2] q; "} +
+        gate + " q[0], q[1];");
+    MQT_ASSERT_SUCCESS(input);
+    auto program = std::move(*input).intoQCO();
+    ASSERT_TRUE(succeeded(program));
+    auto expected = program->copy();
+    ASSERT_TRUE(succeeded(program->synthesizeForTarget(environment)));
+    program->module().walk(
+        [](qco::UnitaryOpInterface op) { EXPECT_FALSE(op.isTwoQubit()); });
+    expectFullUnitaryEqual(expected.module(), program->module(), 2);
+  }
+}
+
 TEST_F(CompilerPipelineTest, TargetSynthesisResynthesizesTwoQubitBlocks) {
   auto ownedContext = createCompilerContext();
   auto moduleOp = QCOProgramBuilder::build(
