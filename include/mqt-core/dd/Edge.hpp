@@ -24,7 +24,6 @@
 #include <cstddef>
 #include <functional>
 #include <string>
-#include <unordered_set>
 
 namespace dd {
 
@@ -136,14 +135,6 @@ template <class Node> struct Edge {
 
   /// Unmark the edge.
   void unmark() const noexcept;
-
-private:
-  /// Recursively traverse the DD and count the number of nodes
-  ///
-  /// @param visited set of visited nodes
-  /// @return the size of the DD
-  [[nodiscard]] std::size_t
-  size(std::unordered_set<const Node*>& visited) const;
 };
 
 /// Get a normalized vector DD from a fresh node and a list of edges
