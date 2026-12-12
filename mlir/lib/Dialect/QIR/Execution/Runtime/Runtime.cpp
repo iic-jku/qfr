@@ -39,7 +39,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -86,9 +85,6 @@ auto Runtime::reset() -> void {
   currentMaxQubitId = 0;
   currentMaxResultAddress = MIN_DYN_RESULT_ADDRESS;
   qState.reset();
-  if (qState.dd && staticQubits_ && *staticQubits_ != 0) {
-    llvm::cantFail(enlargeState(*staticQubits_ - 1));
-  }
 }
 
 Error Runtime::configureStaticResources(std::optional<size_t> qubits,
@@ -451,7 +447,7 @@ auto Runtime::qAlloc() -> Expected<Qubit*> {
     }
     freeQubits_.pop_back();
   }
-  qRegister.emplace(qubit, id);
+  qRegister.try_emplace(qubit, id);
   if (extractState_) {
     if (auto error = enlargeState(id)) {
       return error;
