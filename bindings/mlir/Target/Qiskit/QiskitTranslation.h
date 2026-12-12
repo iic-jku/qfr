@@ -19,6 +19,7 @@
 #include "nanobind/nanobind.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
@@ -430,21 +431,21 @@ public:
   virtual void setGlobalPhase(const Parameter& phase) = 0;
   virtual void setLayout(const mlir::mqt::QubitLayout& layout) = 0;
   virtual void addGate(StandardGateMapping gate,
-                       const std::vector<uint32_t>& qubits,
+                       llvm::ArrayRef<uint32_t> qubits,
                        const std::vector<Parameter>& parameters) = 0;
   virtual void addCustomGate(std::string_view name,
-                             const std::vector<uint32_t>& qubits,
+                             llvm::ArrayRef<uint32_t> qubits,
                              const std::vector<Parameter>& parameters,
                              const std::vector<GateModifier>& modifiers) = 0;
   virtual void addMeasure(uint32_t qubit, uint32_t clbit) = 0;
   virtual void addReset(uint32_t qubit) = 0;
   virtual void addDelay(uint32_t qubit, const DelayDuration& duration) = 0;
-  virtual void addBarrier(const std::vector<uint32_t>& qubits,
+  virtual void addBarrier(llvm::ArrayRef<uint32_t> qubits,
                           const std::optional<std::string>& label) = 0;
   virtual void addStore(ClassicalTarget target,
                         std::unique_ptr<Expression> value) = 0;
   virtual void addUnitary(const std::vector<std::complex<double>>& matrix,
-                          const std::vector<uint32_t>& qubits,
+                          llvm::ArrayRef<uint32_t> qubits,
                           uint32_t numControls) = 0;
   virtual void
   addControlFlow(ControlFlowKind kind, ClassicalTarget target, Loop loop,

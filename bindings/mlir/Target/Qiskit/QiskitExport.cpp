@@ -113,7 +113,7 @@ struct ExportedInstruction {
   Kind kind = Kind::Gate;
   StandardGateMapping gate;
   std::string customGate;
-  std::vector<uint32_t> qubits;
+  llvm::SmallVector<uint32_t, 2> qubits;
   std::optional<std::string> barrierLabel = std::nullopt;
   std::unique_ptr<DelayDuration> delay;
   uint32_t clbit = 0;
@@ -573,10 +573,10 @@ static void addGlobalPhase(ExportedCircuit& circuit, const Parameter& phase) {
       BinaryParameterKind::Add, std::move(circuit.globalPhase), phase);
 }
 
-[[nodiscard]] static std::vector<uint32_t>
+[[nodiscard]] static llvm::SmallVector<uint32_t, 2>
 mapQubits(mlir::ValueRange values,
           const llvm::DenseMap<mlir::Value, uint32_t>& qubits) {
-  std::vector<uint32_t> result;
+  llvm::SmallVector<uint32_t, 2> result;
   result.reserve(values.size());
   for (auto value : values) {
     const auto found = qubits.find(value);
@@ -1820,7 +1820,7 @@ exportExpression(mlir::Value value, ExportState& state,
 static void indexWrites(mlir::Block& block, ExportState::WriteIndex& index) {
   index.try_emplace(&block);
   for (auto& operation : block) {
-    llvm::DenseSet<mlir::Value> modified;
+    llvm::SmallDenseSet<mlir::Value, 4> modified;
     if (auto store = llvm::dyn_cast<mlir::cbit::StoreOp>(operation)) {
       modified.insert(store.getReg());
     } else if (auto write = llvm::dyn_cast<mlir::cbit::WriteOp>(operation)) {
@@ -2585,7 +2585,8 @@ collectSwitch(mlir::scf::IndexSwitchOp switchOp, ExportedCircuit& containing,
   for (auto& operation : block) {
     try {
       size_t expressionDepth = 0U;
-      if (operation.getNumResults() == 1U) {
+      if (operation.getNumResults() == 1U &&
+          operation.getResult(0).getType().isIntOrIndexOrFloat()) {
         for (auto operand : operation.getOperands()) {
           expressionDepth =
               std::max(expressionDepth, state.expressionDepths.lookup(operand));
@@ -2593,8 +2594,6 @@ collectSwitch(mlir::scf::IndexSwitchOp switchOp, ExportedCircuit& containing,
         state.expressionDepths[operation.getResult(0)] = ++expressionDepth;
       }
       if (operation.getNumResults() == 1U &&
-          (needsScalarSnapshot(operation.getResult(0), state) ||
-           expressionDepth >= MAX_EXPORT_EXPRESSION_DEPTH / 2U) &&
           !operation.getResult(0).getType().isIndex() &&
           !operation.getResult(0).use_empty() &&
           (llvm::isa<mlir::cbit::LoadOp, mlir::cbit::ReadOp>(operation) ||
@@ -2604,6 +2603,8 @@ collectSwitch(mlir::scf::IndexSwitchOp switchOp, ExportedCircuit& containing,
           !llvm::isa<mlir::arith::ConstantOp>(operation) &&
           !state.expressionOperations.contains(&operation) &&
           !state.parameters.contains(operation.getResult(0)) &&
+          (expressionDepth >= MAX_EXPORT_EXPRESSION_DEPTH / 2U ||
+           needsScalarSnapshot(operation.getResult(0), state)) &&
           !(isParameterExpressionOperation(operation) &&
             llvm::all_of(
                 operation.getResult(0).getUsers(), [](mlir::Operation* user) {
@@ -2940,13 +2941,13 @@ static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer) {
                            instruction.parameters, instruction.modifiers);
       break;
     case ExportedInstruction::Kind::Measure:
-      writer.addMeasure(instruction.qubits.at(0), instruction.clbit);
+      writer.addMeasure(instruction.qubits.front(), instruction.clbit);
       break;
     case ExportedInstruction::Kind::Delay:
       writer.addDelay(instruction.qubits.front(), *instruction.delay);
       break;
     case ExportedInstruction::Kind::Reset:
-      writer.addReset(instruction.qubits.at(0));
+      writer.addReset(instruction.qubits.front());
       break;
     case ExportedInstruction::Kind::Barrier:
       writer.addBarrier(instruction.qubits, instruction.barrierLabel);
