@@ -797,6 +797,30 @@ static U2Op nativeControlledU2(Operation* operation,
   return match.capability != nullptr ? u2 : U2Op{};
 }
 
+/// Choose the second gate after iSWAP, counting both gates.
+static std::optional<NativeCostAnalysis::Selection>
+selectMixedSwap(const CompilerTarget& target, NativeCostAnalysis::Sites sites) {
+  using Gate = CompilerTarget::GateKind;
+  const auto orientation = [&](Gate gate) {
+    return NativeCostAnalysis::entanglerOrientation(target, {.gate = gate},
+                                                    sites);
+  };
+  if (!target.supports(Gate::ISWAP) || !target.synthesisBasis() ||
+      !orientation(Gate::ISWAP)) {
+    return std::nullopt;
+  }
+  for (const auto gate : {Gate::CZ, Gate::CP, Gate::CX}) {
+    if (const auto reverse = orientation(gate)) {
+      return NativeCostAnalysis::Selection{
+          .entangler = {.gate = gate},
+          .reverse = *reverse,
+          .count = 2,
+      };
+    }
+  }
+  return std::nullopt;
+}
+
 std::optional<size_t>
 NativeCostAnalysis::operationCost(UnitaryOpInterface operation,
                                   const CompilerTarget& target, Sites sites) {
@@ -817,6 +841,11 @@ NativeCostAnalysis::operationCost(UnitaryOpInterface operation,
       return 0;
     }
     return std::nullopt;
+  }
+  if (isa<SWAPOp>(operation.getOperation())) {
+    if (const auto choice = selectMixedSwap(target, sites)) {
+      return choice->count;
+    }
   }
   if (const auto sequence = decomposition::getPauliRotations(operation)) {
     const auto counts = decomposition::countPauliRotations(*sequence);
@@ -847,10 +876,18 @@ size_t NativeCostAnalysis::runCost(const Matrix4x4& matrix, size_t separateCost,
 
 std::optional<size_t>
 NativeCostAnalysis::swapCost(const CompilerTarget& target,
-                             ArrayRef<CompilerTarget::SiteId> sites) {
+                             ArrayRef<CompilerTarget::SiteId> sites,
+                             bool forSearch) {
   if (target.supportsOperation("swap", 2, 0, sites) ||
       target.supportsOperation("swap", 2, 0, std::array{sites[1], sites[0]})) {
     return 1;
+  }
+  // Search compares a SWAP with a fused matrix. Only completed routes
+  // can charge the mixed recipe for a surviving standalone SWAP.
+  if (!forSearch) {
+    if (const auto choice = selectMixedSwap(target, sites)) {
+      return choice->count;
+    }
   }
   return matrixCost(SWAPOp::getUnitaryMatrix(), target, sites);
 }
@@ -1104,13 +1141,14 @@ int64_t NativeCostTracker::swapCostAdjustment(size_t first, size_t second,
 static bool canLowerSwapToCX(const CompilerTarget& target,
                              NativeCostAnalysis::Sites sites) {
   using Gate = CompilerTarget::GateKind;
-  auto entanglers = target.synthesisEntanglers();
-  if (entanglers.empty() || entanglers.front().gate != Gate::CX ||
-      llvm::any_of(entanglers.drop_front(),
-                   [](auto other) { return other.gate != Gate::CP; })) {
+  if (!target.supports(Gate::CX) ||
+      !llvm::all_of(target.synthesisEntanglers(), [](auto entangler) {
+        return entangler.gate == Gate::CX || entangler.gate == Gate::CZ ||
+               entangler.gate == Gate::CP;
+      })) {
     return false;
   }
-  const auto cx = entanglers.front();
+  constexpr CompilerTarget::Entangler cx{.gate = Gate::CX};
   if (!sites) {
     return target.supports(cx);
   }
@@ -1170,6 +1208,46 @@ static LogicalResult synthesizeTargetOperation(
     return success();
   }
 
+  const auto emit =
+      [&](Value a, Value b, const NativeCostAnalysis::Selection& choice,
+          const decomposition::TwoQubitNativeDecomposition& native) {
+        needsOrientation = true;
+        basis->entangler = choice.entangler;
+        if (choice.reverse) {
+          std::swap(a, b);
+        }
+        auto result =
+            emitUnitary2QWeyl(rewriter, op.getLoc(), a, b, native, *basis);
+        decomposition::emitGPhaseIfNeeded(rewriter, op.getLoc(),
+                                          result.globalPhase, &phases);
+        if (choice.reverse) {
+          std::swap(result.qubit0, result.qubit1);
+        }
+        rewriter.replaceOp(operation, ValueRange{result.qubit0, result.qubit1});
+        return success();
+      };
+  if (isa<SWAPOp>(operation)) {
+    if (const auto choice = selectMixedSwap(target, sites)) {
+      // SWAP = (S† ⊗ S†) CZ iSWAP. For CX, conjugate its target by H.
+      auto iswap = iSWAPOp::create(rewriter, op.getLoc(), op.getInputQubit(0),
+                                   op.getInputQubit(1));
+      const auto frame = choice->entangler.gate == CompilerTarget::GateKind::CX
+                             ? HOp::getUnitaryMatrix()
+                             : Matrix2x2::identity();
+      const auto sdg = SdgOp::getUnitaryMatrix();
+      return emit(iswap.getOutputQubit(0), iswap.getOutputQubit(1), *choice,
+                  {
+                      .numBasisUses = 1,
+                      .singleQubitFactors =
+                          {
+                              frame,
+                              Matrix2x2::identity(),
+                              sdg * frame,
+                              sdg,
+                          },
+                  });
+    }
+  }
   if (!basis->entangler) {
     return unsupported("the target has no usable two-qubit entangler");
   }
@@ -1188,11 +1266,11 @@ static LogicalResult synthesizeTargetOperation(
     return success();
   }
 
-  needsOrientation = true;
   if (const auto sequence = decomposition::getPauliRotations(operation)) {
     const auto counts = decomposition::countPauliRotations(*sequence);
     if (const auto choice =
             counts ? analysis.select(*counts, target, sites) : std::nullopt) {
+      needsOrientation = true;
       basis->entangler = choice->entangler;
       rewriter.replaceOp(operation,
                          decomposition::emitPauliRotations(
@@ -1210,25 +1288,8 @@ static LogicalResult synthesizeTargetOperation(
     return unsupported("its unitary matrix could not be numerically decomposed "
                        "in a supported placement");
   }
-  basis->entangler = selected->selection.entangler;
-  const bool reverseEntangler = selected->selection.reverse;
-  Value input0 = op.getInputQubit(0);
-  Value input1 = op.getInputQubit(1);
-  if (reverseEntangler) {
-    std::swap(input0, input1);
-  }
-  const auto synthesized = emitUnitary2QWeyl(
-      rewriter, operation->getLoc(), input0, input1, *selected->native, *basis);
-  decomposition::emitGPhaseIfNeeded(rewriter, operation->getLoc(),
-                                    synthesized.globalPhase, &phases);
-  if (reverseEntangler) {
-    rewriter.replaceOp(operation,
-                       ValueRange{synthesized.qubit1, synthesized.qubit0});
-  } else {
-    rewriter.replaceOp(operation,
-                       ValueRange{synthesized.qubit0, synthesized.qubit1});
-  }
-  return success();
+  return emit(op.getInputQubit(0), op.getInputQubit(1), selected->selection,
+              *selected->native);
 }
 
 /// Compare with individual native lowering, stopping once fusion wins.

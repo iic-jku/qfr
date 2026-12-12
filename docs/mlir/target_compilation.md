@@ -298,14 +298,18 @@ topology, preparation keeps the largest connected component, including any
 retained sites count toward the available qubit capacity.
 
 The compiler can use a native two-qubit gate directly at a supported placement.
-To decompose a two-qubit operation, it needs a common entangling gate. On a
-sparse device, that gate must support the required angles in at least one
-direction on every routing edge. For example, CZ on every neighboring pair of a
-ring can serve as the common entangler. A controlled phase gate can implement CZ
-when it supports π radians. Synthesis uses `CP(π)` for CZ and preserves native
+General two-qubit decomposition requires a common entangling gate. On a sparse
+device, that gate must support the required angles in at least one direction on
+every routing edge. For example, CZ on every neighboring pair of a ring can
+serve as the common entangler. A controlled phase gate can implement CZ when it
+supports π radians. Synthesis uses `CP(π)` for CZ and preserves native
 controlled phase gates at other supported angles. Native calls respect the
-operand order advertised for each pair. On a pair that supports CX in both
-directions, native synthesis can lower a SWAP to three alternating CX gates.
+operand order advertised for each pair.
+
+On a pair that supports iSWAP together with CZ, `CP(π)` or CX, MQT Core can
+implement a SWAP with two native two-qubit gates and local rotations. If the
+available entanglers are limited to CX, CZ and `CP(π)`, bidirectional CX allows
+a SWAP with three alternating CX gates and no local rotations.
 
 Explicit coupling graphs keep source SWAPs before later interactions because
 they can help routing. The compiler elides terminal straight-line SWAPs and

@@ -135,8 +135,10 @@ public:
                                       Sites sites);
   std::optional<size_t> matrixCost(const Matrix4x4& matrix,
                                    const CompilerTarget& target, Sites sites);
+  /// Use the same single-entangler cost as a fused run for search distances.
   std::optional<size_t> swapCost(const CompilerTarget& target,
-                                 ArrayRef<CompilerTarget::SiteId> sites);
+                                 ArrayRef<CompilerTarget::SiteId> sites,
+                                 bool forSearch = false);
 
   /// Preserve individual lowering unless resynthesis strictly reduces count.
   size_t runCost(const Matrix4x4& matrix, size_t separateCost,

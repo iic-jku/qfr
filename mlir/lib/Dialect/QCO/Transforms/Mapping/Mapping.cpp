@@ -592,7 +592,8 @@ private:
         couplings = couplings.take_front(1);
       }
       for (const auto& [a, b] : couplings) {
-        const auto next = analysis.swapCost(target, std::array{a, b});
+        const auto next =
+            analysis.swapCost(target, std::array{a, b}, /*forSearch=*/true);
         if (!next || (nativeSwapCost && nativeSwapCost != next)) {
           nativeSwapCost = std::nullopt;
           break;

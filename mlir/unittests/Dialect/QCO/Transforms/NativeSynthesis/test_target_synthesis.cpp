@@ -2268,6 +2268,57 @@ TEST_F(TargetSynthesisTest,
   expectEquivalent(expected, synthesized);
 }
 
+TEST_F(TargetSynthesisTest, MixedSwapCostMatchesEmission) {
+  const auto forward = valid(SiteTuple::create({0, 1}));
+  const auto reverse = valid(SiteTuple::create({1, 0}));
+  const auto cx = valid(OperationCapability::create("cx", 2, 0));
+  const auto cz = valid(OperationCapability::create("cz", 2, 0, {reverse}));
+  const auto iswap =
+      valid(OperationCapability::create("iswap", 2, 0, {forward}));
+  const auto reverseCx =
+      valid(OperationCapability::create("cx", 2, 0, {reverse}));
+  const auto cp = valid(OperationCapability::create("cp", 2, 1, {reverse}));
+  auto expected = build([](QCOProgramBuilder& builder) {
+    builder.swap(builder.staticQubit(0), builder.staticQubit(1));
+    return llvm::SmallVector<Value>{};
+  });
+  auto swap =
+      *mainFunction(*expected).getOps<mlir::qco::UnitaryOpInterface>().begin();
+  for (const auto& [first, second, cost] : {
+           std::tuple{cx, cz, 3U},
+           std::tuple{iswap, cz, 2U},
+           std::tuple{iswap, cp, 2U},
+           std::tuple{iswap, reverseCx, 2U},
+       }) {
+    SCOPED_TRACE(testing::Message()
+                 << first.name().str() << " + " << second.name().str());
+    const auto target = valid(
+        Target::create(2, Connectivity::allToAll(),
+                       NativeOperations::fromOperations({
+                           valid(OperationCapability::create("u", 1, 3)),
+                           valid(OperationCapability::create("gphase", 0, 1)),
+                           first,
+                           second,
+                       })));
+    mlir::qco::NativeCostAnalysis analysis(2023);
+    const std::array<Target::SiteId, 2> sites{0, 1};
+    EXPECT_EQ(analysis.operationCost(swap, target, sites), cost);
+    EXPECT_EQ(analysis.swapCost(target, sites), cost);
+
+    const OwningOpRef<ModuleOp> actual = expected->clone();
+    ASSERT_TRUE(mlir::succeeded(runTargetPass(
+        *actual, target, mlir::qco::createTargetNativeSynthesis())));
+    ASSERT_TRUE(mlir::succeeded(
+        runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+    EXPECT_EQ(countOps<CtrlOp>(*actual) + countOps<mlir::qco::iSWAPOp>(*actual),
+              cost);
+    if (cost == 3) {
+      EXPECT_EQ(countOps<UOp>(*actual), 0U);
+    }
+    expectEquivalent(expected, actual);
+  }
+}
+
 TEST_F(TargetSynthesisTest, LowersSwapAccordingToLocalCxDirections) {
   const auto target = makeUCxLineTarget();
   for (const auto& [first, second, bidirectional] : {
