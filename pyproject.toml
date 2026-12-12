@@ -10,7 +10,7 @@
 build-backend = "scikit_build_core.build"
 requires = [
   "nanobind~=3.1.0",
-  "scikit-build-core>=1.1",
+  "scikit-build-core>=1.2",
 ]
 
 
@@ -173,7 +173,7 @@ docs = [
 build = [
   "cmake>=4.4.1",
   "nanobind~=3.1.0",
-  "scikit-build-core>=1.1",
+  "scikit-build-core>=1.2",
 ]
 catalyst = [ "mqt-core[catalyst]" ]
 cpp-lint = [
@@ -181,7 +181,7 @@ cpp-lint = [
   "nanobind~=3.1.0",
 ]
 test-base = [
-  "coverage>=7.10.6",
+  { include-group = "test-runner" },
   "networkx>=2.6.2",
   "numpy>=2.1; python_version>='3.13'",
   "numpy>=2.3.2; python_version>='3.14'",
@@ -189,11 +189,14 @@ test-base = [
   "packaging>=23.2",
   "pennylane>=0.45.1,<1",
   "pygraphviz>=2.0.2",
-  "pytest>=9.0.1",
   "pytest-console-scripts>=1.4.1",
+  "qiskit>=2.5,<3",
+]
+test-runner = [
+  "coverage>=7.10.6",
+  "pytest>=9.0.1",
   "pytest-cov>=7.1",
   "pytest-xdist>=3.8",
-  "qiskit>=2.5,<3",
 ]
 
 
@@ -303,10 +306,10 @@ mqt-core = { workspace = true }
 build = "cp3*"
 skip = [ "*-musllinux_*", "cp314t-*" ]
 archs = "auto64"
-build-frontend = "uv"
+build-frontend = { name = "uv", args = [ "--no-build-isolation-package", "mqt-core" ] }
 config-settings = { "cmake.define.ENABLE_IPO" = "ON" }
 environment = { DEPLOY = "ON" }
-before-all = 'cmake -E rm -rf "{package}/build/cibuildwheel-stamps"'
+before-build = 'uv pip install --project "{package}" --group build'
 test-command = "pytest test/python --maxprocesses=4"
 test-groups = [ "test" ]
 test-sources = [
@@ -324,7 +327,6 @@ repair-wheel-command = "delvewheel repair -w {dest_dir} {wheel} --namespace-pkg 
 
 [[tool.cibuildwheel.overrides]]
 select = "*-manylinux_*"
-build-frontend = { name = "uv", args = [ "--no-build-isolation-package", "mqt-core" ] }
 config-settings = { "cmake.define.MQT_CORE_USE_SDK_MOLD" = "ON" }
 environment = { CC = "clang", CXX = "clang++", PATH = "/opt/clang/bin:$PATH:/root/.local/bin" }
 before-all = [
@@ -332,12 +334,10 @@ before-all = [
   "uv tool install ninja",
   "uv tool install 'sccache>=0.10.0'",
 ]
-before-build = 'uv pip install --project "{package}" --group build'
 before-test = "uvx sccache --show-stats"
 # QIR-Runner's Linux wheels require a newer glibc than the manylinux_2_28
 # containers used to build and test MQT Core's broadly compatible wheels.
 test-groups = [ "test-base" ]
-inherit.before-all = "append"
 inherit.config-settings = "append"
 inherit.environment = "append"
 
@@ -439,7 +439,7 @@ separate_root_table = "\n\n"
 extend-ignore-re = [
   "(?Rm)^.*(#|//)\\s*spellchecker:disable-line$",                      # ignore line
   "(?s)(#|//)\\s*spellchecker:off.*?\\n\\s*(#|//)\\s*spellchecker:on", # ignore block
-  "FoMaC"
+  "FoMaC",
 ]
 
 [tool.typos.default.extend-identifiers]

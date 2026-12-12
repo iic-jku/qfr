@@ -29,12 +29,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <span>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace mqt::catalyst {
@@ -102,12 +99,14 @@ static uint64_t parseContext(const char* kwargs) {
   return id;
 }
 
-Context::Context(const qdmi::Device& device, JobParameters parameters,
+Context::Context(const qdmi::Device& device,
+                 runtime::CustomJobParameters parameters,
                  std::optional<QDMI_Program_Format> programFormat,
                  mlir::CompilationOptions options, std::optional<uint32_t> seed)
-    : runtime::Context(device, unwrap(mlir::targetEnvironmentFromDevice(
-                                   device, programFormat))),
-      parameters_(std::move(parameters)),
+    : runtime::Context(
+          device,
+          unwrap(mlir::targetEnvironmentFromDevice(device, programFormat)),
+          std::move(parameters)),
       qubits_(unwrap(device.getQubitsNum())), options_(std::move(options)) {
   if (seed) {
     nextSeed_.emplace(*seed);
@@ -121,11 +120,10 @@ std::optional<uint32_t> Context::reserveSeeds(size_t count) {
              : std::nullopt;
 }
 
-std::shared_ptr<Context>
-Context::create(const qdmi::Device& device, JobParameters parameters,
-                std::optional<QDMI_Program_Format> programFormat,
-                mlir::CompilationOptions options,
-                std::optional<uint32_t> seed) {
+std::shared_ptr<Context> Context::create(
+    const qdmi::Device& device, runtime::CustomJobParameters parameters,
+    std::optional<QDMI_Program_Format> programFormat,
+    mlir::CompilationOptions options, std::optional<uint32_t> seed) {
   auto context = std::shared_ptr<Context>(new Context(
       device, std::move(parameters), programFormat, std::move(options), seed));
   auto& entries = registry();
@@ -151,22 +149,7 @@ const mlir::CompilationOptions& Context::options() const noexcept {
 llvm::Expected<qdmi::Job> Context::submit(const mlir::CompiledProgram& program,
                                           size_t shots,
                                           std::optional<uint32_t> seed) const {
-  qdmi::JobParameters parameters{.shots = shots, .seed = seed};
-  for (size_t i = 0; i < parameters_.size(); ++i) {
-    if (parameters_[i]) {
-      parameters.custom[i] = std::visit(
-          [](const auto& value) -> qdmi::CustomJobParameter {
-            if constexpr (std::is_same_v<std::decay_t<decltype(value)>,
-                                         std::vector<std::byte>>) {
-              return std::span<const std::byte>(value);
-            } else {
-              return value;
-            }
-          },
-          *parameters_[i]);
-    }
-  }
-  auto job = trySubmit({&program}, parameters);
+  auto job = trySubmit({&program}, jobParameters(shots, seed));
   if (!job) {
     return job.takeError();
   }

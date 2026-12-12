@@ -58,6 +58,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/MathExtras.h"
@@ -305,8 +306,8 @@ struct WalkState {
   DenseSet<dd::Qubit>* deferredMeasuredWires = nullptr;
   size_t remainingWhileIterations;
   size_t maxQubits;
-  DenseSet<Operation*> activeCalls;
-  SymbolTableCollection symbols;
+  llvm::SmallPtrSet<Operation*, 4> activeCalls;
+  SymbolTableCollection& symbols;
 };
 
 using RuntimeValue = std::variant<dd::Qubit, TensorState, Attribute,
@@ -2279,6 +2280,7 @@ buildFunctionality(func::FuncOp func, dd::Package& dd,
   QubitMap qubits = std::move(prepared->qubits);
   TensorMap tensors = std::move(prepared->tensors);
   ClassicalEnv classical = std::move(prepared->classical);
+  SymbolTableCollection symbols;
   WalkState walkState{
       .qubits = &qubits,
       .tensors = &tensors,
@@ -2288,6 +2290,7 @@ buildFunctionality(func::FuncOp func, dd::Package& dd,
       .remainingWhileIterations = options.maxWhileIterations,
       .maxQubits =
           std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
+      .symbols = symbols,
   };
   walkState.activeCalls.insert(func.getOperation());
 
@@ -2302,7 +2305,7 @@ buildFunctionality(func::FuncOp func, dd::Package& dd,
 static FailureOr<dd::VectorDD>
 simulateImpl(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
              const PreparedState& prepared, std::mt19937_64* rng,
-             const DDExecutionOptions& options,
+             const DDExecutionOptions& options, SymbolTableCollection& symbols,
              const DenseSet<Operation*>* deferredMeasurements = nullptr,
              ClassicalEnv* finalClassical = nullptr,
              DenseSet<dd::Qubit>* deferredMeasuredWires = nullptr,
@@ -2338,6 +2341,7 @@ simulateImpl(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
       .remainingWhileIterations = options.maxWhileIterations,
       .maxQubits =
           std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
+      .symbols = symbols,
   };
   walkState.activeCalls.insert(func.getOperation());
 
@@ -2364,7 +2368,8 @@ FailureOr<dd::VectorDD> simulate(func::FuncOp func, const dd::VectorDD& in,
     dd.decRef(in);
     return failure();
   }
-  return simulateImpl(func, in, dd, *prepared, &rng, options);
+  SymbolTableCollection symbols;
+  return simulateImpl(func, in, dd, *prepared, &rng, options, symbols);
 }
 
 static bool mayMeasureOrReset(func::FuncOp func, DenseSet<Operation*>& active,
@@ -2476,8 +2481,9 @@ simulateStatevector(func::FuncOp func, dd::Package& dd,
   if (!initial) {
     return func.emitError(llvm::toString(initial.takeError()));
   }
+  SymbolTableCollection symbols;
   auto state =
-      simulateImpl(func, *initial, dd, *prepared, nullptr, options,
+      simulateImpl(func, *initial, dd, *prepared, nullptr, options, symbols,
                    &plan->deferredMeasurements, nullptr, &measuredWires,
                    &deferredMeasurementUse, /*validateQuantumReturn=*/false);
   if (failed(state) && deferredMeasurementUse != nullptr) {
@@ -2697,9 +2703,10 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       .count = shots,
   };
   Block& entry = func.getBody().front();
+  SymbolTableCollection symbols;
   GateCache gateCache(dd);
-  std::function<LogicalResult(Block::iterator, Group)> visit =
-      [&](Block::iterator current, Group group) -> LogicalResult {
+  const auto visit = [&](const auto& self, Block::iterator current,
+                         Group group) -> LogicalResult {
     const auto guard = llvm::scope_exit([&] { dd.decRef(group.state); });
     WalkState walk{
         .qubits = &group.qubits,
@@ -2711,6 +2718,7 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
         .remainingWhileIterations = group.remainingWhileIterations,
         .maxQubits =
             std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
+        .symbols = symbols,
     };
     walk.activeCalls.insert(func.getOperation());
     while (!group.frames.empty() ||
@@ -2890,10 +2898,9 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       }
       const auto oneCount = group.count - zeroCount;
       auto advance = std::next(current);
-      const auto collapse = [&](Group& branch, bool measuredZero,
-                                dd::fp probability) -> LogicalResult {
-        dd.performCollapsingMeasurement(branch.state, *q, probability,
-                                        measuredZero);
+      const auto collapse = [&](Group& branch, bool measuredZero) {
+        dd.performCollapsingMeasurement(
+            branch.state, *q, measuredZero ? pzero : pone, measuredZero);
         if (measure) {
           branch.classical.values[measure.getResult()] =
               BoolAttr::get(measure.getContext(), !measuredZero);
@@ -2906,23 +2913,13 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
           }
           branch.qubits.bind(reset.getQubitOut(), *q);
         }
-        branch.remainingWhileIterations = walk.remainingWhileIterations;
-        return success();
       };
-      if (zeroCount == 0) {
-        if (failed(collapse(group, false, pone))) {
-          return failure();
-        }
+      if (zeroCount == 0 || oneCount == 0) {
+        collapse(group, oneCount == 0);
         current = advance;
         continue;
       }
-      if (oneCount == 0) {
-        if (failed(collapse(group, true, pzero))) {
-          return failure();
-        }
-        current = advance;
-        continue;
-      }
+      group.remainingWhileIterations = walk.remainingWhileIterations;
       Group other{
           .state = group.state,
           .qubits = group.qubits,
@@ -2934,11 +2931,8 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       };
       dd.incRef(other.state);
       group.count = zeroCount;
-      if (failed(collapse(group, true, pzero)) ||
-          failed(collapse(other, false, pone))) {
-        dd.decRef(other.state);
-        return failure();
-      }
+      collapse(group, true);
+      collapse(other, false);
       // Equal nodes represent the same normalized state up to root phase.
       if (reset && group.state.p == other.state.p) {
         group.count += other.count;
@@ -2950,7 +2944,7 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       if (group.count < other.count) {
         std::swap(group, other);
       }
-      if (failed(visit(advance, std::move(other)))) {
+      if (failed(self(self, advance, std::move(other)))) {
         return failure();
       }
       current = advance;
@@ -2998,27 +2992,29 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
     }
     return success();
   };
-  if (failed(visit(entry.begin(), std::move(first)))) {
+  if (failed(visit(visit, entry.begin(), std::move(first)))) {
     return failure();
   }
   return counts;
 }
 
-static FailureOr<std::map<std::string, size_t>>
+static LogicalResult
 sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
            std::mt19937_64& rng, const PreparedState& prepared,
-           std::vector<std::string>* shotResults,
-           std::optional<dd::VectorDD>* retainedState, const SamplingPlan& plan,
-           const DDExecutionOptions& options, bool collectCounts,
-           bool forceDynamic = false, bool* adaptiveFallback = nullptr) {
+           std::vector<std::string>* shotResults, dd::VectorDD* retainedState,
+           const SamplingPlan& plan, const DDExecutionOptions& options,
+           std::map<std::string, size_t>* counts,
+           bool* adaptiveFallback = nullptr) {
+  assert((counts != nullptr || shotResults != nullptr) &&
+         "missing sample destination");
   auto initial = dd::makeZeroState(prepared.qubits.numQubits, dd);
   if (!initial) {
     return func.emitError(llvm::toString(initial.takeError()));
   }
   const auto in = *initial;
   const auto inputGuard = llvm::scope_exit([&] { dd.decRef(in); });
+  SymbolTableCollection symbols;
   GateCache gateCache(dd);
-  std::map<std::string, size_t> counts;
   const auto record = [&](const ClassicalEnv& classical,
                           std::string basis) -> LogicalResult {
     auto outcome = encodeOutcome(plan.outputs, classical, std::move(basis),
@@ -3026,8 +3022,8 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
     if (failed(outcome)) {
       return failure();
     }
-    if (collectCounts) {
-      ++counts[*outcome];
+    if (counts != nullptr) {
+      ++(*counts)[*outcome];
     }
     if (shotResults != nullptr) {
       shotResults->push_back(std::move(*outcome));
@@ -3035,25 +3031,27 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
     return success();
   };
 
-  if (!plan.dynamic && !forceDynamic) {
+  // Only the terminal trial can request fallback to adaptive execution.
+  if (adaptiveFallback != nullptr) {
     // Entry-block gates execute only once during a terminal trial.
     gateCache.uncachedBlock = &func.getBody().front();
     ClassicalEnv classical;
     DenseSet<dd::Qubit> measuredWires;
     Operation* deferredMeasurementUse = nullptr;
     dd.incRef(in);
-    auto state = simulateImpl(
-        func, in, dd, prepared, nullptr, options, &plan.deferredMeasurements,
-        &classical, &measuredWires, &deferredMeasurementUse, true, &gateCache);
+    auto state =
+        simulateImpl(func, in, dd, prepared, nullptr, options, symbols,
+                     &plan.deferredMeasurements, &classical, &measuredWires,
+                     &deferredMeasurementUse, true, &gateCache);
     if (succeeded(state)) {
       const auto guard = llvm::scope_exit([&] { dd.decRef(*state); });
-      if (shotResults == nullptr && collectCounts) {
+      if (shotResults == nullptr) {
         auto sampled =
             sampleTerminalCounts(func, *state, plan, classical, shots, rng);
         if (failed(sampled)) {
           return failure();
         }
-        counts = std::move(*sampled);
+        *counts = std::move(*sampled);
       } else {
         for (size_t i = 0; i < shots; ++i) {
           auto outcome = dd.measureAll(*state, false, rng);
@@ -3069,23 +3067,21 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
         *retainedState = *state;
         dd.incRef(*state);
       }
-      return counts;
+      return success();
     }
     if (deferredMeasurementUse == nullptr) {
       return failure();
     }
-    if (adaptiveFallback != nullptr) {
-      *adaptiveFallback = true;
-      return counts;
-    }
+    *adaptiveFallback = true;
+    return success();
   }
 
-  gateCache.uncachedBlock = nullptr;
   for (size_t i = 0; i < shots; ++i) {
     ClassicalEnv classical;
     dd.incRef(in);
-    auto state = simulateImpl(func, in, dd, prepared, &rng, options, nullptr,
-                              &classical, nullptr, nullptr, true, &gateCache);
+    auto state =
+        simulateImpl(func, in, dd, prepared, &rng, options, symbols, nullptr,
+                     &classical, nullptr, nullptr, true, &gateCache);
     if (failed(state)) {
       return failure();
     }
@@ -3102,7 +3098,7 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
       return failure();
     }
   }
-  return counts;
+  return success();
 }
 
 static FailureOr<std::map<std::string, size_t>>
@@ -3142,19 +3138,21 @@ sampleProgram(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
   if (shotResults != nullptr) {
     shotResults->reserve(shots);
   }
+  std::map<std::string, size_t> counts;
+  auto* histogram = collectCounts ? &counts : nullptr;
   if (!plan->dynamic) {
     bool adaptive = false;
-    std::optional<dd::VectorDD> state;
-    auto result =
-        sampleImpl(func, *dd, shots, rng, *prepared, shotResults,
-                   retainedState != nullptr ? &state : nullptr, *plan, options,
-                   collectCounts, /*forceDynamic=*/false, &adaptive);
-    if (failed(result) || !adaptive) {
-      if (succeeded(result) && state && retainedState != nullptr) {
-        retainedState->state = *state;
+    if (failed(sampleImpl(func, *dd, shots, rng, *prepared, shotResults,
+                          retainedState != nullptr ? &retainedState->state
+                                                   : nullptr,
+                          *plan, options, histogram, &adaptive))) {
+      return failure();
+    }
+    if (!adaptive) {
+      if (retainedState != nullptr) {
         retainedState->dd = std::move(dd);
       }
-      return result;
+      return counts;
     }
   }
   if (auto regions = collectBranchingOps(func)) {
@@ -3182,77 +3180,65 @@ sampleProgram(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
   }
   const size_t streamCount = seed ? requestedWorkers : workers;
   if (streamCount == 1) {
-    return sampleImpl(func, *dd, shots, rng, *prepared, shotResults, nullptr,
-                      *plan, options, collectCounts, /*forceDynamic=*/true);
+    if (failed(sampleImpl(func, *dd, shots, rng, *prepared, shotResults,
+                          nullptr, *plan, options, histogram))) {
+      return failure();
+    }
+    return counts;
   }
-  struct Worker {
-    std::unique_ptr<dd::Package> dd;
-    PreparedState prepared;
-  };
-  std::vector<Worker> work;
-  work.reserve(workers);
-  work.push_back({
-      .dd = std::move(dd),
-      .prepared = std::move(*prepared),
-  });
+  SmallVector<std::unique_ptr<dd::Package>, 8> packages;
+  packages.reserve(workers);
+  packages.push_back(std::move(dd));
   for (size_t i = 1; i < workers; ++i) {
-    auto created = dd::Package::create(0);
+    auto created = dd::Package::create(prepared->qubits.numQubits);
     if (!created) {
       return func.emitError(llvm::toString(created.takeError()));
     }
-    auto package = std::move(*created);
-    auto next = prepare(func, *package, argumentBindings, options.maxQubits);
-    if (failed(next)) {
-      return failure();
-    }
-    work.push_back({
-        .dd = std::move(package),
-        .prepared = std::move(*next),
-    });
+    packages.push_back(std::move(*created));
   }
   const auto streams = dd::makeShotStreams(shots, streamCount, baseSeed);
-  SmallVector<std::map<std::string, size_t>, 8> parts(streamCount);
+  SmallVector<std::map<std::string, size_t>, 8> parts(
+      collectCounts ? workers - 1 : 0);
   SmallVector<std::vector<std::string>, 8> samples(
       shotResults != nullptr ? streamCount : 0);
-  const auto run = [&](size_t index) {
-    auto& worker = work[index];
+  const auto run = [&](size_t index, std::map<std::string, size_t>* part) {
     for (size_t i = index; i < streamCount; i += workers) {
       std::mt19937_64 streamRng(streams[i].seed);
       if (shotResults != nullptr) {
         samples[i].reserve(streams[i].shots);
       }
-      auto part = sampleImpl(func, *worker.dd, streams[i].shots, streamRng,
-                             worker.prepared,
-                             shotResults != nullptr ? &samples[i] : nullptr,
-                             nullptr, *plan, options, collectCounts,
-                             /*forceDynamic=*/true);
-      if (failed(part)) {
+      if (failed(sampleImpl(func, *packages[index], streams[i].shots, streamRng,
+                            *prepared,
+                            shotResults != nullptr ? &samples[i] : nullptr,
+                            nullptr, *plan, options, part))) {
         return failure();
       }
-      parts[i] = std::move(*part);
     }
     return success();
   };
   SmallVector<std::future<LogicalResult>, 8> tasks;
   for (size_t i = 1; i < workers; ++i) {
-    tasks.push_back(std::async(std::launch::async, run, i));
+    tasks.push_back(std::async(std::launch::async, run, i,
+                               collectCounts ? &parts[i - 1] : nullptr));
   }
-  bool allSucceeded = succeeded(run(0));
+  bool allSucceeded = succeeded(run(0, histogram));
   for (auto& task : tasks) {
     allSucceeded &= succeeded(task.get());
   }
   if (!allSucceeded) {
     return failure();
   }
-  std::map<std::string, size_t> counts;
-  for (size_t i = 0; i < streamCount; ++i) {
-    for (const auto& [outcome, count] : parts[i]) {
-      counts[outcome] += count;
-    }
-    if (shotResults != nullptr) {
-      shotResults->insert(shotResults->end(),
-                          std::make_move_iterator(samples[i].begin()),
-                          std::make_move_iterator(samples[i].end()));
+  for (auto& sample : samples) {
+    shotResults->insert(shotResults->end(),
+                        std::make_move_iterator(sample.begin()),
+                        std::make_move_iterator(sample.end()));
+  }
+  for (auto& part : parts) {
+    while (!part.empty()) {
+      auto entry = counts.insert(part.extract(part.begin()));
+      if (!entry.inserted) {
+        entry.position->second += entry.node.mapped();
+      }
     }
   }
   return counts;

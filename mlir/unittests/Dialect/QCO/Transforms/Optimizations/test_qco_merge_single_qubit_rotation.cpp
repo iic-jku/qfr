@@ -816,7 +816,8 @@ TEST_F(MergeSingleQubitRotationGatesTest,
           // Phase normalization may lift a P gate onto the control wire.
           if (op.isSingleQubit() && op->getParentOfType<CtrlOp>()) {
             ++gateCount;
-            EXPECT_TRUE(decomposition::isSingleQubitBasisGate(op, basis));
+            EXPECT_TRUE(decomposition::isSingleQubitBasisGate(
+                op, {.singleQubit = basis}));
           }
         });
         EXPECT_GT(gateCount, 0U);

@@ -13,6 +13,7 @@
 #include "qdmi/QDMI.hpp"
 
 #include "Driver.hpp"
+#include "QDMIContext.h"
 #include "QDMIDevice.h"
 #include "QDMIReadout.h"
 
@@ -43,7 +44,6 @@ namespace {
 
 using mqt::catalyst::Context;
 using mqt::catalyst::createDevice;
-using mqt::catalyst::JobParameters;
 using mqt::catalyst::QDMIDevice;
 using mqt::runtime::decodeSamples;
 using mqt::runtime::marginalCounts;
@@ -124,9 +124,13 @@ TEST(CatalystQDMI, ValidatesProviderResultsAndRetainsBinaryParameters) {
       std::byte{255},
   };
   auto context = [&] {
-    JobParameters parameters;
-    parameters[4] = expected;
-    return Context::create(device, std::move(parameters), std::nullopt, {}, 42);
+    auto input = expected;
+    mqt::runtime::CustomJobParameters parameters;
+    parameters[4] = std::span<const std::byte>(input);
+    auto context =
+        Context::create(device, std::move(parameters), std::nullopt, {}, 42);
+    std::ranges::fill(input, std::byte{1});
+    return context;
   }();
   QDMIDevice recorder(context);
   const auto wires = recorder.AllocateQubits(3);

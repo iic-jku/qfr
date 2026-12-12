@@ -22,6 +22,10 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     in order. Canonicalize or unroll modifiers outside this normal form before
     conversion.
 
+    The pass decomposes gates with more than 255 controls for binary export.
+    It reports an error if an oversized control count remains or the
+    decomposition is incompatible with the attached target.
+
     Fixed-size contiguous classical stack arrays become flat jeff arrays in
     row-major order. Views and copies are normalized before conversion;
     residual runtime safety assertions are rejected. Array lengths must fit
@@ -38,5 +42,6 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
                            "mlir::affine::AffineDialect",
                            "mlir::linalg::LinalgDialect",
                            "mlir::memref::MemRefDialect",
-                           "mlir::scf::SCFDialect"];
+                           "mlir::scf::SCFDialect", "mlir::qco::QCODialect",
+                           "mlir::qtensor::QTensorDialect"];
 }

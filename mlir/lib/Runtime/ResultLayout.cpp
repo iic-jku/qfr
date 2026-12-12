@@ -61,22 +61,31 @@ ResultLayout::decodeBits(llvm::StringRef raw, Endianness endianness) const {
   return result;
 }
 
+static llvm::Error validateSample(llvm::StringRef bits,
+                                  std::optional<size_t>& width) {
+  if (!width) {
+    width = bits.size();
+  }
+  if (bits.size() != *width ||
+      bits.find_first_not_of("01") != llvm::StringRef::npos) {
+    return llvm::createStringError("Invalid QDMI sample width or binary digit");
+  }
+  return llvm::Error::success();
+}
+
 static llvm::Expected<std::string>
 decodeSample(std::string raw, std::optional<size_t>& width,
              const std::optional<ResultLayout>& layout, Endianness endianness) {
   std::erase(raw, ' ');
-  const auto resultWidth = layout ? layout->bits.size() : raw.size();
-  if (!width) {
-    width = resultWidth;
-  }
-  if (resultWidth != *width) {
-    return llvm::createStringError("Invalid QDMI sample width or binary digit");
-  }
   if (layout) {
+    if (width && *width != layout->bits.size()) {
+      return llvm::createStringError(
+          "Invalid QDMI sample width or binary digit");
+    }
     return layout->decodeBits(raw, endianness);
   }
-  if (raw.find_first_not_of("01") != std::string::npos) {
-    return llvm::createStringError("Invalid QDMI sample width or binary digit");
+  if (auto error = validateSample(raw, width)) {
+    return error;
   }
   if (endianness == Endianness::LSB) {
     std::ranges::reverse(raw);
@@ -87,20 +96,34 @@ decodeSample(std::string raw, std::optional<size_t>& width,
 llvm::Expected<std::map<std::string, size_t>>
 decodeCounts(std::map<std::string, size_t> counts, std::optional<size_t> width,
              size_t shots, const std::optional<ResultLayout>& layout) {
+  // Keep the provider's ordered nodes when every key is already logical.
+  const bool rekey = layout || llvm::any_of(counts, [](const auto& entry) {
+                       return entry.first.find(' ') != std::string::npos;
+                     });
   std::map<std::string, size_t> result;
   size_t total = 0;
-  while (!counts.empty()) {
-    auto entry = counts.extract(counts.begin());
+  for (auto it = counts.begin(); it != counts.end();) {
+    const auto current = it++;
+    const auto count = current->second;
+    if (count > shots - total) {
+      return llvm::createStringError("Invalid QDMI histogram: too many shots");
+    }
+    total += count;
+    if (!rekey) {
+      if (auto error = validateSample(current->first, width)) {
+        return error;
+      }
+      if (count == 0) {
+        counts.erase(current);
+      }
+      continue;
+    }
+    auto entry = counts.extract(current);
     auto decoded =
         decodeSample(std::move(entry.key()), width, layout, Endianness::MSB);
     if (!decoded) {
       return decoded.takeError();
     }
-    const auto count = entry.mapped();
-    if (count > shots - total) {
-      return llvm::createStringError("Invalid QDMI histogram: too many shots");
-    }
-    total += count;
     if (count != 0) {
       entry.key() = std::move(*decoded);
       auto inserted = result.insert(result.end(), std::move(entry));
@@ -114,7 +137,7 @@ decodeCounts(std::map<std::string, size_t> counts, std::optional<size_t> width,
     return llvm::createStringError(
         "Invalid QDMI histogram: incorrect shot total");
   }
-  return result;
+  return rekey ? std::move(result) : std::move(counts);
 }
 
 llvm::Expected<std::vector<std::string>>

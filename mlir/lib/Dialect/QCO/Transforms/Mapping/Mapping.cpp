@@ -15,10 +15,12 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/Transforms/Mapping/Placement.h"
 #include "mqt/Dialect/QCO/Transforms/NativeSynthesis/NativeCost.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/Drivers.h"
@@ -59,12 +61,14 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/Hashing.h"
+#include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/PriorityQueue.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/iterator_range.h"
 
 #include <algorithm>
 #include <array>
@@ -568,18 +572,26 @@ private:
     std::optional<size_t> nativeSwapCost;
     DenseSet<Operation*> routingMeasurements;
 
-    void prepareNativeCosts(Operation* root) {
+    [[nodiscard]] bool canScoreNative() const {
       const auto& basis = target.synthesisBasis();
-      if (!basis || !basis->entangler ||
-          target.nativeOperationsKind() !=
-              CompilerTarget::NativeOperations::Kind::Explicit) {
+      return basis && basis->entangler &&
+             target.nativeOperationsKind() ==
+                 CompilerTarget::NativeOperations::Kind::Explicit;
+    }
+
+    void prepareNativeCosts(Operation* root) {
+      if (!canScoreNative()) {
         return;
       }
       nativeCosts = NativeCostTable::precompute(root, seed);
 
       // Uniform SWAP costs keep the distance heuristic in native-gate units.
       NativeCostAnalysis analysis(seed, nativeCosts.get());
-      for (const auto& [a, b] : target.couplings()) {
+      auto couplings = target.couplings();
+      if (target.hasUniformOperationSupport()) {
+        couplings = couplings.take_front(1);
+      }
+      for (const auto& [a, b] : couplings) {
         const auto next = analysis.swapCost(target, std::array{a, b});
         if (!next || (nativeSwapCost && nativeSwapCost != next)) {
           nativeSwapCost = std::nullopt;
@@ -783,19 +795,21 @@ private:
   /// A deduplicated priority queue for A* search nodes.
   class SearchFrontier {
   public:
-    /// Check without retaining the candidate or its address.
-    [[nodiscard]] bool improves(Node* node) const {
-      const auto* incumbent = best.lookup(node);
-      return incumbent == nullptr || node->cost < incumbent->cost;
-    }
+    explicit SearchFrontier(Node* root) { best.try_emplace(root, root); }
 
-    /// Push a node onto the frontier.
-    void push(Node* node) {
+    /// Retain a candidate only if it improves the cost of its layout.
+    [[nodiscard]] bool push(Node* node, size_t standalone,
+                            ArrayRef<QubitIndexPair> window,
+                            const DistanceMatrix& distances,
+                            const Parameters& params) {
       auto*& incumbent = best[node];
-      if (incumbent == nullptr || node->cost < incumbent->cost) {
-        incumbent = node;
-        queue.push(node);
+      if (incumbent != nullptr && node->cost >= incumbent->cost) {
+        return false;
       }
+      incumbent = node;
+      node->updatePriority(standalone, window, distances, params);
+      queue.push(node);
+      return true;
     }
 
     /// Pop a node from the frontier.
@@ -904,21 +918,24 @@ private:
   /// Describes the graph F of arXiv:1602.05150v3.
   struct TokenSwapGraph {
     explicit TokenSwapGraph(const CompilerTarget& target)
-        : f_(llvm::to_vector(llvm::seq(target.numSites()))),
-          target_(&target) {};
+        : f_(llvm::to_vector(llvm::seq(target.numSites()))), target_(target),
+          distances_(target) {}
 
-    /// Build F-graph: Add edges to F for each edge in the coupling graph.
-    ///
-    /// Note that this assumes that the coupling graph is directed, but
-    /// symmetric (essentially: undirected).
+    /// Rebuild F with moves that bring a token closer to its destination.
     void construct(const Layout<QubitIndex>& from,
                    const Layout<QubitIndex>& to) {
-      for (size_t u = 0; u < target_->numSites(); ++u) {
-        target_->forEachNeighbour(u, [&](const auto v) {
-          if (shouldAddEdge(u, v, from, to)) {
+      f_.clearEdges();
+      for (size_t u = 0; u < target_.numSites(); ++u) {
+        const auto dest = to.getHardwareIndex(from.getProgramIndex(u));
+        if (u == dest) {
+          continue;
+        }
+        const auto distance = distances_(u, dest);
+        for (const auto v : target_.explicitNeighbours(u)) {
+          if (distances_(v, dest) < distance) {
             f_.addEdge(u, v);
           }
-        });
+        }
       }
     }
 
@@ -960,22 +977,10 @@ private:
       return std::nullopt;
     }
 
-    /// Reset the F graph for rebuilding.
-    void reset() { f_.clearEdges(); }
-
   private:
-    /// Return true, if moving the program qubit on hardware qubit u to hardware
-    /// qubit v brings it closer to its destination hardware qubit.
-    [[nodiscard]] bool shouldAddEdge(const QubitIndex u, const QubitIndex v,
-                                     const Layout<QubitIndex>& from,
-                                     const Layout<QubitIndex>& to) const {
-      const auto dest = to.getHardwareIndex(from.getProgramIndex(u));
-      return target_->distanceBetween(v, dest) <
-             target_->distanceBetween(u, dest);
-    }
-
     Graph f_;
-    const CompilerTarget* target_;
+    const CompilerTarget& target_;
+    DistanceMatrix distances_;
   };
 
   /// A stateful iterator over routing boundaries in a block.
@@ -1304,7 +1309,8 @@ private:
   static bool
   collectInteractionWeights(Wires wires,
                             DenseMap<QubitIndexPair, size_t>& weights,
-                            size_t repetitions, size_t maximumWeight) {
+                            size_t repetitions, size_t maximumWeight,
+                            std::optional<llvm::IntEqClasses>& forest) {
     bool supported = true;
     walkProgramGraph<WireDirection::Forward>(
         MutableArrayRef(wires.data(), wires.size()),
@@ -1323,13 +1329,16 @@ private:
                 auto argument = loop.getRegionIterArgs()[position];
                 children[index] = WireIterator(argument);
               }
+              if (!tripCount->isOne()) {
+                forest.reset();
+              }
               const size_t iterations =
                   tripCount->getLimitedValue(maximumWeight);
               const size_t weight = repetitions > maximumWeight / iterations
                                         ? maximumWeight
                                         : repetitions * iterations;
               if (!collectInteractionWeights(std::move(children), weights,
-                                             weight, maximumWeight)) {
+                                             weight, maximumWeight, forest)) {
                 supported = false;
                 return WalkResult::interrupt();
               }
@@ -1340,6 +1349,23 @@ private:
             }
             if (indices.size() == 2 && !isa<BarrierOp>(op) &&
                 isa<UnitaryOpInterface>(op)) {
+              // One controlled Pauli joining two independent components needs
+              // one native entangler. A repeated edge or a cycle loses this
+              // bound.
+              if (forest) {
+                auto ctrl = dyn_cast<CtrlOp>(op);
+                auto inner = ctrl ? mqt::getSoleBodyUnitary<UnitaryOpInterface>(
+                                        *ctrl.getBody())
+                                  : UnitaryOpInterface{};
+                if (!inner || ctrl.getControlsIn().size() != 1 ||
+                    !isa<XOp, YOp, ZOp>(inner.getOperation()) ||
+                    forest->findLeader(indices[0]) ==
+                        forest->findLeader(indices[1])) {
+                  forest.reset();
+                } else {
+                  forest->join(indices[0], indices[1]);
+                }
+              }
               auto& weight = weights[std::minmax(indices[0], indices[1])];
               weight += std::min(repetitions, maximumWeight - weight);
             }
@@ -1350,33 +1376,77 @@ private:
     return supported;
   }
 
-  /// Return an initial layout and whether it is known to need no routing.
-  ///
-  /// Counted scalar loops contribute weighted interactions. Other regions use
-  /// identity and random starts.
-  [[nodiscard]] std::optional<std::pair<Layout<QubitIndex>, bool>>
-  generateGreedyLayout(const Wires& wires, const Environment& env,
-                       std::optional<Layout<QubitIndex>>& alternative) const {
+  struct Trial {
+    Layout<QubitIndex> layout;
+    bool adjacent = false;
+    // Use (native gate count, depth) or (max, swaps) without synthesis.
+    Score score;
+  };
+
+  struct InitialLayouts {
+    std::optional<Trial> primary;
+    std::optional<Trial> alternative;
+    bool rankAdjacent = false;
+  };
+
+  /// Try the full graph first and, if requested, omit its lightest edges.
+  [[nodiscard]] static std::optional<Trial>
+  embedInteractions(ArrayRef<SmallVector<Interaction>> graph,
+                    const CompilerTarget& target, size_t cutoff) {
+    constexpr size_t budget = 100'000;
+    const size_t reserved = cutoff == 0 ? 0 : budget / 2;
+    size_t remaining = budget - reserved;
+    auto vertices = findTopologyLayout(graph, target, remaining);
+    const bool adjacent = vertices.has_value();
+    if (!vertices && cutoff != 0) {
+      remaining += reserved;
+      vertices = findTopologyLayout(graph, target, remaining, cutoff);
+    }
+    if (!vertices) {
+      return std::nullopt;
+    }
+    SmallVector<QubitIndex> mapping(vertices->begin(), vertices->end());
+    return Trial{Layout<QubitIndex>::fromMapping(mapping), adjacent};
+  }
+
+  /// Generate at most two structured starts for the routing trials.
+  [[nodiscard]] InitialLayouts generateInitialLayouts(const Wires& wires,
+                                                      const Environment& env) {
+    bool rankAdjacent = env.canScoreNative();
     DenseMap<QubitIndexPair, size_t> weights;
     // Bound both sums over neighbors and their distance-weighted costs.
     const size_t maximumWeight = std::numeric_limits<size_t>::max() /
                                  std::max(wires.size(), size_t{1}) /
                                  env.target.numSites();
-    if (!collectInteractionWeights(wires, weights, 1, maximumWeight)) {
-      return std::nullopt;
+    std::optional<llvm::IntEqClasses> forest;
+    const auto& basis = env.target.synthesisBasis();
+    if (rankAdjacent && env.target.hasUniformOperationSupport() &&
+        (basis->entangler->gate == CompilerTarget::GateKind::CZ ||
+         basis->entangler->gate == CompilerTarget::GateKind::CX)) {
+      forest.emplace(static_cast<unsigned>(wires.size()));
     }
+    if (!collectInteractionWeights(wires, weights, 1, maximumWeight, forest)) {
+      return {};
+    }
+    rankAdjacent = rankAdjacent && !forest;
 
     if (llvm::all_of(weights, [&](const auto& interaction) {
           const auto [a, b] = interaction.first;
           return env.target.areAdjacent(a, b);
         })) {
-      return std::pair{Layout<QubitIndex>::identity(env.target.numSites()),
-                       true};
+      return {
+          Trial{Layout<QubitIndex>::identity(env.target.numSites()), true},
+          std::nullopt,
+          rankAdjacent,
+      };
     }
 
     const size_t nprogram = wires.size();
     const size_t nhardware = env.target.numSites();
-    SmallVector<SmallVector<std::pair<size_t, size_t>>> neighbours(nprogram);
+    SmallVector<SmallVector<Interaction>> neighbours(nprogram);
+    size_t minimum = std::numeric_limits<size_t>::max();
+    size_t totalWeight = 0;
+    size_t lightWeight = 0;
     SmallVector<size_t> degree(nprogram, 0);
     SmallVector<size_t> attached(nprogram, 0);
     for (const auto& [pair, weight] : weights) {
@@ -1385,6 +1455,14 @@ private:
       neighbours[b].emplace_back(a, weight);
       degree[a] += weight;
       degree[b] += weight;
+      totalWeight += weight;
+      if (weight < minimum) {
+        minimum = weight;
+        lightWeight = 0;
+      }
+      if (weight == minimum) {
+        lightWeight += weight;
+      }
     }
 
     // Embed disjoint logical paths along one path through the target sites.
@@ -1404,9 +1482,9 @@ private:
           order.push_back(current);
           visited[current] = true;
           size_t next = nprogram;
-          for (const auto& [partner, weight] : neighbours[current]) {
-            if (!visited[partner]) {
-              next = partner;
+          for (const auto& edge : neighbours[current]) {
+            if (!visited[edge.neighbor]) {
+              next = edge.neighbor;
             }
           }
           current = next;
@@ -1416,7 +1494,7 @@ private:
         SmallVector<size_t> remaining(nhardware, 0);
         SmallVector<bool> usedHardware(nhardware, false);
         for (size_t hw = 0; hw < nhardware; ++hw) {
-          env.target.forEachNeighbour(hw, [&](size_t) { ++remaining[hw]; });
+          remaining[hw] = env.target.explicitNeighbours(hw).size();
         }
         auto current = static_cast<size_t>(
             std::distance(remaining.begin(), llvm::min_element(remaining)));
@@ -1426,10 +1504,9 @@ private:
         while (current != nhardware && placed < nprogram) {
           mapping[order[placed++]] = static_cast<QubitIndex>(current);
           usedHardware[current] = true;
-          env.target.forEachNeighbour(
-              current, [&](size_t neighbour) { --remaining[neighbour]; });
           size_t next = nhardware;
-          env.target.forEachNeighbour(current, [&](size_t neighbour) {
+          for (const auto neighbour : env.target.explicitNeighbours(current)) {
+            --remaining[neighbour];
             if (!usedHardware[neighbour] &&
                 (remaining[neighbour] != 0 || placed + 1 == nprogram) &&
                 (next == nhardware ||
@@ -1437,7 +1514,7 @@ private:
                      std::tie(remaining[next], next))) {
               next = neighbour;
             }
-          });
+          }
           current = next;
         }
         if (placed == nprogram) {
@@ -1446,19 +1523,35 @@ private:
               mapping[placed++] = static_cast<QubitIndex>(hw);
             }
           }
-          return std::pair{Layout<QubitIndex>::fromMapping(mapping), true};
+          return {
+              Trial{Layout<QubitIndex>::fromMapping(mapping), true},
+              std::nullopt,
+              rankAdjacent,
+          };
         }
       }
     }
 
-    const DistanceMatrix distances(env.target);
-    SmallVector<size_t> centrality(nhardware, 0);
-    SmallVector<size_t> hardwareDegree(nhardware, 0);
-    for (size_t hw = 0; hw < nhardware; ++hw) {
-      for (size_t other = 0; other < nhardware; ++other) {
-        centrality[hw] += distances(hw, other);
+    std::optional<Trial> alternative;
+    if (!rankAdjacent || ntrials >= 3) {
+      const bool tryRepeated = ntrials >= 3 && lightWeight <= totalWeight / 5;
+      alternative =
+          embedInteractions(neighbours, env.target, tryRepeated ? minimum : 0);
+      if (alternative && alternative->adjacent && !rankAdjacent) {
+        return {std::move(alternative), std::nullopt, false};
       }
-      env.target.forEachNeighbour(hw, [&](size_t) { ++hardwareDegree[hw]; });
+    }
+
+    const DistanceMatrix distances(env.target);
+    SmallVector<std::pair<size_t, size_t>> siteRank;
+    siteRank.reserve(nhardware);
+    for (size_t hw = 0; hw < nhardware; ++hw) {
+      size_t centrality = 0;
+      for (size_t other = 0; other < nhardware; ++other) {
+        centrality += distances(hw, other);
+      }
+      siteRank.emplace_back(
+          centrality, nhardware - env.target.explicitNeighbours(hw).size());
     }
 
     // The out-of-range hardware index marks an unplaced program qubit.
@@ -1489,9 +1582,7 @@ private:
           }
         }
         if (best == nhardware ||
-            std::tuple(cost, centrality[hw], nhardware - hardwareDegree[hw]) <
-                std::tuple(bestCost, centrality[best],
-                           nhardware - hardwareDegree[best])) {
+            std::tie(cost, siteRank[hw]) < std::tie(bestCost, siteRank[best])) {
           best = hw;
           bestCost = cost;
         }
@@ -1511,7 +1602,7 @@ private:
       }
     }
     auto greedy = Layout<QubitIndex>::fromMapping(mapping);
-    if (ntrials >= 3) {
+    if (ntrials >= 3 && !alternative) {
       // A sweep visits every pair containing a program qubit and scans each
       // endpoint's neighbors once per possible partner, including unused sites.
       const auto pairs = nprogram * (2ULL * nhardware - nprogram - 1) / 2;
@@ -1552,10 +1643,10 @@ private:
         std::swap(mapping[best.first], mapping[best.second]);
       }
       if (exchanges != 0) {
-        alternative = Layout<QubitIndex>::fromMapping(mapping);
+        alternative = Trial{Layout<QubitIndex>::fromMapping(mapping)};
       }
     }
-    return std::pair{std::move(greedy), false};
+    return {Trial{std::move(greedy)}, std::move(alternative), rankAdjacent};
   }
 
   /// Refine greedy, identity, and random starts with forward/backward routing.
@@ -1565,22 +1656,11 @@ private:
   std::pair<Layout<QubitIndex>, std::optional<Score>>
   generateLayout(ArrayRef<WireIterator> wires, func::FuncOp func,
                  Environment& env) {
-    std::optional<Layout<QubitIndex>> alternative;
-    auto greedy = generateGreedyLayout(Wires(wires), env, alternative);
-    if (greedy && greedy->second) {
-      return {std::move(greedy->first), std::nullopt};
+    auto [primary, alternative, rankAdjacent] =
+        generateInitialLayouts(Wires(wires), env);
+    if (primary && primary->adjacent && !rankAdjacent) {
+      return {std::move(primary->layout), std::nullopt};
     }
-
-    env.prepareNativeCosts(func);
-
-    struct Trial {
-      Layout<QubitIndex> layout;
-      /// Synthesis available: (native-count, depth).
-      ///
-      /// Otherwise, (max(), swaps).
-      Score score;
-    };
-
     // Avoid embedding a layout in the vector object.
     SmallVector<Trial, 0> trials;
     trials.reserve(ntrials);
@@ -1588,34 +1668,40 @@ private:
     {
       // The reserved trial slots keep these borrowed permutations stable.
       DenseSet<ArrayRef<QubitIndex>> starts;
-      const auto addStart = [&](Layout<QubitIndex> layout) {
-        auto& trial = trials.emplace_back(std::move(layout));
+      const auto addStart = [&](Trial start) {
+        auto& trial = trials.emplace_back(std::move(start));
         if (!starts.insert(trial.layout.getProgramToHardware()).second) {
           trials.pop_back();
         }
       };
-      if (greedy) {
-        addStart(std::move(greedy->first));
+      if (primary) {
+        addStart(std::move(*primary));
       }
       if (trials.size() < ntrials) {
         const size_t firstRandom = trials.size() + 1;
-        addStart(Layout<QubitIndex>::identity(env.target.numSites()));
+        addStart({Layout<QubitIndex>::identity(env.target.numSites())});
         const auto randomBegin = trials.size();
         auto rng = makeMt19937(env.seed);
         for (size_t i = firstRandom; i < ntrials; ++i) {
-          addStart(Layout<QubitIndex>::random(env.target.numSites(),
-                                              env.target.numSites(), rng()));
+          auto random = Layout<QubitIndex>::random(
+              env.target.numSites(), env.target.numSites(), rng());
+          addStart({std::move(random)});
         }
         if (alternative && trials.size() > randomBegin &&
-            !starts.contains(alternative->getProgramToHardware())) {
+            !starts.contains(alternative->layout.getProgramToHardware())) {
           // Replace the last distinct random start, preserving the trial budget
           // and the precedence of the other layouts on ties.
           starts.clear();
-          trials.back().layout = std::move(*alternative);
+          trials.back() = std::move(*alternative);
         }
       }
     }
 
+    // A sole complete embedding needs neither ranking nor SWAP guidance.
+    if (trials.size() == 1 && trials.front().adjacent) {
+      return {std::move(trials.front().layout), std::nullopt};
+    }
+    env.prepareNativeCosts(func);
     if (trials.size() == 1 && niterations == 0) {
       return {std::move(trials.front().layout), std::nullopt};
     }
@@ -1624,30 +1710,28 @@ private:
     parallelForEach(&getContext(), trials, [&, this](Trial& t) {
       Arena arena(env.target.numSites(), searchMemoryLimit);
       std::optional<Trial> best;
-      const auto retain = [&](const Layout<QubitIndex>& layout,
-                              RoutingState& state, const Statistics& stats) {
-        const auto score =
-            (state.costs ? state.costs->score() : std::nullopt)
-                .value_or(
-                    Score{std::numeric_limits<size_t>::max(), stats.nswaps});
-        if (!best || score <= best->score) {
-          best = Trial{layout, score};
-        }
+      const auto scoreForward = [&](RoutingState& state) {
+        const auto stats =
+            route<WireDirection::Forward>(block, state, arena, env);
+        return (state.costs ? state.costs->score() : std::nullopt)
+            .value_or(Score{std::numeric_limits<size_t>::max(), stats.nswaps});
       };
 
-      {
+      if (!t.adjacent && niterations != 0) {
         auto state = RoutingState::fromLayout(wires, t.layout, env);
         for (size_t i = 0; i < niterations; ++i) {
-          const auto start = state.layout;
+          auto start = state.layout;
           const bool canRefineAgain = i + 1 < niterations;
           const auto startWires = canRefineAgain ? state.wires : Wires{};
-          const auto stats =
-              route<WireDirection::Forward>(block, state, arena, env);
-          retain(start, state, stats);
+          const auto score = scoreForward(state);
           route<WireDirection::Backward>(block, state, arena, env);
           // Another deterministic round from the same state cannot improve it.
-          if (canRefineAgain && state.layout == start &&
-              state.wires == startWires) {
+          const bool converged = canRefineAgain && state.layout == start &&
+                                 state.wires == startWires;
+          if (!best || score <= best->score) {
+            best = Trial{std::move(start), false, score};
+          }
+          if (converged) {
             break;
           }
         }
@@ -1658,17 +1742,17 @@ private:
       // preserving only the initial layout selected for final placement.
       auto state = RoutingState::fromLayout(wires, t.layout, env);
 
-      const auto score =
-          route<WireDirection::Forward>(block, state, arena, env);
-      retain(t.layout, state, score);
-      t = std::move(*best);
+      t.score = scoreForward(state);
+      if (best && best->score < t.score) {
+        t = std::move(*best);
+      }
     });
 
     Trial* const best = min_element(trials, [](const Trial& a, const Trial& b) {
       return a.score < b.score;
     });
 
-    return {best->layout, best->score};
+    return {std::move(best->layout), best->score};
   }
 
   /// Route the leading interaction with bounded A* node storage.
@@ -1688,16 +1772,10 @@ private:
     }
 
     const DistanceMatrix distances(env.target);
-    SearchFrontier frontier;
-    frontier.push(root);
-
-    Node* curr = frontier.pop();
-    for (; curr != nullptr; curr = frontier.pop()) {
-
-      // If the currently visited node is a goal node, reconstruct the
-      // sequence of SWAPs from this node to the root.
-
-      if (curr->isGoal(window.front(), env.target)) {
+    SearchFrontier frontier(root);
+    const auto standalone = env.nativeSwapCost.value_or(1L);
+    for (Node* curr = root; curr != nullptr; curr = frontier.pop()) {
+      if (!curr->isRoot() && curr->isGoal(window.front(), env.target)) {
         return curr->swaps();
       }
       if (arena.full()) {
@@ -1714,7 +1792,6 @@ private:
           }
 
           const QubitIndexPair indices(std::minmax(hw0, hw1));
-          const auto standalone = env.nativeSwapCost.value_or(1L);
           const auto prefix =
               curr->isRoot() && state.costs && env.nativeSwapCost.has_value()
                   ? state.costs->swapCostAdjustment(indices.first,
@@ -1726,12 +1803,9 @@ private:
               .prefix = prefix,
           };
           child->initializeChild(curr, candidate);
-          if (!frontier.improves(child)) {
+          if (!frontier.push(child, standalone, window, distances, params)) {
             arena.discardLast();
-            return;
           }
-          child->updatePriority(standalone, window, distances, params);
-          frontier.push(child);
         });
       }
     }
@@ -1766,7 +1840,6 @@ private:
     SmallVector<QubitIndexPair> swaps;
 
     while (true) {
-      f.reset();
       f.construct(curr, to);
 
       if (const auto happy = f.findHappySWAPChain()) {
@@ -1821,7 +1894,6 @@ private:
       for (; i < 2; ++i) {
         TokenSwapGraph& f = graphs[i];
 
-        f.reset();
         f.construct(layouts[i], layouts[(i + 1) % 2]);
 
         if (const auto happy = f.findHappySWAPChain()) {
@@ -1858,37 +1930,28 @@ private:
     return {layouts[0], std::move(swaps[0]), std::move(swaps[1])};
   }
 
-  /// Compute a routing-friendly layout compromise between a range of layouts.
-  ///
-  /// Using the first layout of the range as an anchor, the function repeatedly
-  /// nudges the current layout towards the next one using happy SWAP chains.
-  /// Inspired by SABRE and to reduce ordering bias, the function performs an
-  /// additional backward pass.
-  template <typename Range>
-  Layout<QubitIndex> driveby(Range layouts, const Environment& env,
-                             const size_t niterations = 1) {
-    assert(!layouts.empty() && "expected at least one layout");
+  /// Reconcile switch branches with one forward and one backward sweep of
+  /// happy SWAP chains, starting from the first branch's layout.
+  static Layout<QubitIndex> driveby(ArrayRef<RoutingState> children,
+                                    const Environment& env) {
+    Layout curr(children.front().layout);
+    if (llvm::all_of(children.drop_front(), [&](const RoutingState& child) {
+          return child.layout == curr;
+        })) {
+      return curr;
+    }
 
     TokenSwapGraph f(env.target);
-    Layout curr(*layouts.begin());
-
-    // Nudge curr towards target by applying a happy SWAP chain.
-    const auto merge = [&](const Layout<QubitIndex>& target) {
-      f.reset();
-      f.construct(curr, target);
+    const auto merge = [&](const RoutingState& child) {
+      f.construct(curr, child.layout);
       if (const auto happy = f.findHappySWAPChain()) {
         for (const auto& swap : *happy) {
           curr.swap(swap.first, swap.second);
         }
       }
     };
-
-    // Perform multiple rounds of forward and backward drive-by's.
-    for (size_t i = 0; i < niterations; ++i) {
-      for_each(drop_begin(layouts), merge);
-      for_each(drop_begin(reverse(layouts)), merge);
-    }
-
+    llvm::for_each(children.drop_front(), merge);
+    llvm::for_each(llvm::reverse(children.drop_back()), merge);
     return curr;
   }
 
@@ -1983,7 +2046,23 @@ private:
   static DenseSet<Operation*> findRoutingMeasurements(func::FuncOp func) {
     DenseSet<Operation*> measurements;
     func.walk([&](Block* block) {
-      if (block->getOps<MeasureOp>().empty()) {
+      auto first = llvm::find_if(
+          *block, [](Operation& op) { return isa<MeasureOp>(op); });
+      if (first == block->end()) {
+        return;
+      }
+
+      // SSA and effect dependencies run forward in the input block. Only
+      // quantum work after the first measurement can depend on readout.
+      SetVector<Operation*> required;
+      for (Operation& op : llvm::make_range(std::next(first), block->end())) {
+        if (!isa<MeasureOp, SinkOp, qtensor::InsertOp>(op) &&
+            any_of(op.getOperandTypes(),
+                   [](Type type) { return isa<QubitType>(type); })) {
+          required.insert(&op);
+        }
+      }
+      if (required.empty()) {
         return;
       }
 
@@ -1992,15 +2071,6 @@ private:
                                 [&](Operation* before, Operation* after) {
                                   predecessors[after].push_back(before);
                                 });
-
-      SetVector<Operation*> required;
-      for (Operation& op : *block) {
-        if (!isa<MeasureOp, SinkOp, qtensor::InsertOp>(op) &&
-            any_of(op.getOperandTypes(),
-                   [](Type type) { return isa<QubitType>(type); })) {
-          required.insert(&op);
-        }
-      }
       for (size_t cursor = 0; cursor < required.size(); ++cursor) {
         Operation* op = required[cursor];
         if (isa<MeasureOp>(op)) {
@@ -2059,10 +2129,12 @@ private:
     // Keep the earliest ready region in block order. Hot placement threads
     // every wire through it, so later regions must wait for its exit layout.
 
+    size_t blocked = 0;
     walkProgramGraph<Direction>(wires, [&](const Frontier& frontier,
                                            SmallVectorImpl<Operation*>&
                                                released) {
-      for (const auto& [op, indices] : frontier) {
+      for (const auto& [op, indices] :
+           frontier.getArrayRef().drop_front(blocked)) {
         if (boundary.operation() != nullptr &&
             precedes<Direction>(boundary.operation(), op)) {
           continue;
@@ -2120,6 +2192,11 @@ private:
         return WalkResult::interrupt();
       }
 
+      // Blocked gates stay at the front until routing changes the layout.
+      // A region can become executable when another wire advances.
+      if (boundary.operation() == nullptr) {
+        blocked = frontier.size() - released.size();
+      }
       return WalkResult::advance();
     });
 
@@ -2300,12 +2377,7 @@ private:
               return layout;
             })
             .Case([&](IndexSwitchOp) {
-              auto layout = driveby(map_range(children,
-                                              [](const RoutingState& child)
-                                                  -> const Layout<QubitIndex>& {
-                                                return child.layout;
-                                              }),
-                                    env);
+              auto layout = driveby(children, env);
               for (auto& child : children) {
                 insertSWAPs<Mode>(restore(child.layout, layout, env), child,
                                   totalStats, rewriter);

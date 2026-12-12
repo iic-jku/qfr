@@ -7,9 +7,6 @@ on:
     paths:
       - ".github/workflows/upstream.yml"
       - "noxfile.py"
-      - "python/mqt/core/plugins/cudaq.py"
-      - "test/python/plugins/test_cudaq.py"
-      - "vendor/cudaq/**"
       - "scripts/catalyst_abi_check.py"
       - "test/python/test_catalyst_abi_check.py"
       - "vendor/catalyst/**"
@@ -31,25 +28,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --no-project --with 'pytest>=9.0.1' pytest -o addopts= -q -m catalyst_abi test/python/test_catalyst_abi_check.py
       - run: uv run scripts/catalyst_abi_check.py
 
   cudaq-upstream-tests:
-    name: CUDA-Q development
-    runs-on: ubuntu-26.04
-    container:
-      image: nvcr.io/nvidia/nightly/cuda-quantum:cu12-latest
-      options: --user 0
+    if: github.event_name != 'pull_request'
+    uses: $/.github/workflows/upstream-cudaq.yml
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The image installs its nightly CUDA-Q extension in the system Python.
-      - run: apt-get update -qq && apt-get install -y --no-install-recommends g++ python3-dev xz-utils
-      - run: uvx nox -s cudaq-dev
 
   catalyst-upstream-tests:
     name: 🐍⚛️ Catalyst development
@@ -70,7 +57,6 @@ jobs:
     uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-qiskit-upstream-tests.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
     with:
       runs-on: ${{ matrix.runs-on }}
-      setup-z3: true
     permissions:
       contents: read
 
@@ -89,7 +75,7 @@ jobs:
   report-cudaq-failure:
     name: Report CUDA-Q failure
     needs: cudaq-upstream-tests
-    if: ${{ always() }}
+    if: failure()
     uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
     with:
       tests-result: ${{ needs.cudaq-upstream-tests.result }}

@@ -12,9 +12,8 @@
 #include "bench/MagicStateDistillation.hpp"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
-#include "mqt/Dialect/QC/IR/QCOps.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
-#include "mqt/bench/Generate.h"
 
 #include "TestUtils.h"
 #include "support/TestSupport.hpp"
@@ -23,12 +22,11 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
 #include <array>
@@ -37,30 +35,32 @@
 #include <cstdint>
 #include <string>
 #include <utility>
-#include <variant>
 
 namespace mqt::bench {
 
 using namespace mlir;
+using ::mqt::test::value;
 
-static void expectDistillationCounts(QCProgram program,
+static QCOProgram distillation(size_t levels) {
+  const auto benchmark =
+      value(MagicStateDistillation::create({.levels = levels}));
+  return value(test::generateQCO(benchmark));
+}
+
+static void expectDistillationCounts(const QCOProgram& program,
                                      const std::string& expected,
                                      size_t shots = 4) {
-  auto compiled =
-      runDefaultPipeline(CompilerInput{std::move(program)}, ProgramFormat::QCO);
-  MQT_ASSERT_SUCCESS(compiled);
-  auto& qcoProgram = std::get<QCOProgram>(*compiled);
   auto counts =
-      qco::sample(mlir::mqt::getEntryPoint(qcoProgram.module()), shots, 17);
+      qco::sample(mlir::mqt::getEntryPoint(program.module()), shots, 17);
   ASSERT_TRUE(succeeded(counts));
   EXPECT_EQ(*counts, (Counts{{expected, shots}}));
 }
 
-static void expectDistillationFaults(QCProgram program, uint32_t errors,
+static void expectDistillationFaults(QCOProgram program, uint32_t errors,
                                      const std::string& expected) {
   auto entryPoint = mlir::mqt::getEntryPoint(program.module());
-  SmallVector<qc::TOp> rotations;
-  program.module().walk([&](qc::TOp op) {
+  SmallVector<qco::TOp> rotations;
+  program.module().walk([&](qco::TOp op) {
     if (op->getParentOfType<func::FuncOp>() != entryPoint) {
       rotations.push_back(op);
     }
@@ -75,40 +75,28 @@ static void expectDistillationFaults(QCProgram program, uint32_t errors,
     auto op = rotations[i];
     OpBuilder builder(op);
     builder.setInsertionPointAfter(op);
-    qc::ZOp::create(builder, op.getLoc(), op.getQubit(0));
+    auto out = op.getQubitOut();
+    auto fault = qco::ZOp::create(builder, op.getLoc(), out);
+    out.replaceAllUsesExcept(fault.getQubitOut(), fault);
   }
-  expectDistillationCounts(std::move(program), expected);
+  expectDistillationCounts(program, expected);
 }
 
 TEST(GenerateProgramTest, SamplesMagicStateDistillation) {
   for (const size_t levels : {1U, 2U}) {
     SCOPED_TRACE(levels);
-    auto program = generate(
-        llvm::cantFail(MagicStateDistillation::create({.levels = levels})));
-    ASSERT_TRUE(mlir::succeeded(program));
-    expectDistillationCounts(std::move(*program), "00", 16);
+    expectDistillationCounts(distillation(levels), "00", 16);
   }
 }
 
 TEST(GenerateProgramTest, KeepsConcatenatedMagicStateDistillationCompact) {
   for (const size_t levels : {2U, 8U}) {
     SCOPED_TRACE(levels);
-    auto program = generate(
-        llvm::cantFail(MagicStateDistillation::create({.levels = levels})));
-    ASSERT_TRUE(mlir::succeeded(program));
-    auto moduleOp = program->module();
-    EXPECT_EQ(test::countOps<memref::AllocOp>(moduleOp), 1U);
-    moduleOp.walk([&](memref::AllocOp op) {
-      EXPECT_EQ(op.getType().getNumElements(),
-                static_cast<int64_t>(5 * levels));
-    });
-    auto compiled = runDefaultPipeline(CompilerInput{std::move(*program)},
-                                       ProgramFormat::QCO);
-    MQT_ASSERT_SUCCESS(compiled);
-    auto& qcoProgram = std::get<QCOProgram>(*compiled);
-    EXPECT_LT(test::countOperations(qcoProgram.module()), 500U * levels);
+    auto program = distillation(levels);
+    EXPECT_EQ(program.inspect().numQubits, 5 * levels);
+    EXPECT_LT(test::countOperations(program.module()), 500U * levels);
 
-    auto jeff = std::move(qcoProgram).intoJeff();
+    auto jeff = std::move(program).intoJeff();
     ASSERT_TRUE(mlir::succeeded(jeff));
     const auto bytes = jeff->toBytes();
     ASSERT_FALSE(bytes.empty());
@@ -116,6 +104,13 @@ TEST(GenerateProgramTest, KeepsConcatenatedMagicStateDistillationCompact) {
     MQT_ASSERT_SUCCESS(restored);
     EXPECT_EQ(restored->toBytes(), bytes);
   }
+
+  // The metadata can describe more qubits than the compiler can represent.
+  const auto maxQubits = SmallVector<Value>().max_size();
+  auto oversized =
+      MagicStateDistillation::create({.levels = maxQubits / 5 + 1});
+  MQT_ASSERT_SUCCESS(oversized);
+  EXPECT_TRUE(failed(generate(*oversized)));
 }
 
 TEST(GenerateProgramTest,
@@ -125,9 +120,7 @@ TEST(GenerateProgramTest,
   constexpr std::array<uint32_t, 15> columns{
       2, 4, 8, 16, 14, 7, 11, 13, 25, 19, 21, 31, 28, 26, 22,
   };
-  auto program =
-      generate(llvm::cantFail(MagicStateDistillation::create({.levels = 1})));
-  ASSERT_TRUE(mlir::succeeded(program));
+  auto program = distillation(1);
   size_t undetectedTriples = 0;
   for (uint32_t errors = 0; errors < (1U << 15U); ++errors) {
     const auto weight = std::popcount(errors);
@@ -150,7 +143,7 @@ TEST(GenerateProgramTest,
         syndrome == 0 ? '0' : '1',
         (pauliError & 1U) == 0 ? '0' : '1',
     };
-    expectDistillationFaults(program->copy(), errors, expected);
+    expectDistillationFaults(program.copy(), errors, expected);
   }
   EXPECT_EQ(undetectedTriples, 35U);
 }
@@ -158,12 +151,10 @@ TEST(GenerateProgramTest,
 TEST(GenerateProgramTest, ConcatenatedDistillationConsumesRetainedStates) {
   // Reject only the first child, retaining its ideal output state, as with a
   // check-only fault. Subsequent accepting children must not clear rejection.
-  auto program =
-      generate(llvm::cantFail(MagicStateDistillation::create({.levels = 2})));
-  ASSERT_TRUE(mlir::succeeded(program));
-  auto faultyProgram = program->copy();
-  auto entryPoint = mlir::mqt::getEntryPoint(program->module());
-  const auto injected = program->module().walk([&](func::CallOp op) {
+  auto program = distillation(2);
+  auto faultyProgram = program.copy();
+  auto entryPoint = mlir::mqt::getEntryPoint(program.module());
+  const auto injected = program.module().walk([&](func::CallOp op) {
     if (op->getParentOfType<func::FuncOp>() == entryPoint) {
       return WalkResult::advance();
     }
@@ -173,7 +164,7 @@ TEST(GenerateProgramTest, ConcatenatedDistillationConsumesRetainedStates) {
     return WalkResult::interrupt();
   });
   ASSERT_TRUE(injected.wasInterrupted());
-  expectDistillationCounts(std::move(*program), "10");
+  expectDistillationCounts(program, "10");
 
   // The undetected triple at rotations 5, 11, 14 flips every lower output.
   // The resulting 15 faulty higher-level rotations also leave a root Z error.

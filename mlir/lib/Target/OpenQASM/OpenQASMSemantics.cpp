@@ -1079,15 +1079,19 @@ private:
 
   [[nodiscard]] FailureOr<StatementId> addStatement(SMLoc location,
                                                     StatementData data) {
+    return addStatement(
+        {.data = std::move(data), .location = getSourceLocation(location)});
+  }
+
+  [[nodiscard]] FailureOr<StatementId> addStatement(Statement statement) {
     if (program.statements.size() >= TYPED_STATEMENT_LIMIT) {
-      return fail(location,
+      return fail(std::move(statement.location),
                   Twine("typed OpenQASM program exceeds the "
                         "statement limit of ") +
                       Twine(static_cast<unsigned>(TYPED_STATEMENT_LIMIT)));
     }
     const auto id = static_cast<StatementId>(program.statements.size());
-    program.statements.push_back(
-        {.data = std::move(data), .location = getSourceLocation(location)});
+    program.statements.push_back(std::move(statement));
     return id;
   }
 
@@ -2563,10 +2567,8 @@ private:
             expression.location,
             "bit-vector expression requires a bit register, not scalar bit");
       }
-      if (!activeGate_.empty()) {
-        return fail(expression.location,
-                    "gate definitions cannot capture outer bit register '" +
-                        expression.identifier + "'");
+      if (failed(checkBitRegisterScope(reg, expression.location))) {
+        return failure();
       }
       auto width = program.registers[reg].width;
       std::vector<frontend::BitReference> selection;
@@ -2589,7 +2591,7 @@ private:
             return failure();
           }
         }
-      } else if (!initializedBits[registerStateSlots_[reg]]->all()) {
+      } else if (!ensureBitsInitialized(reg)) {
         return fail(expression.location,
                     "classical condition bit has not been initialized");
       }
@@ -4592,18 +4594,18 @@ private:
                       isQubit ? std::numeric_limits<int64_t>::max()
                               : IntegerType::kMaxWidth));
     const auto id = static_cast<RegisterId>(program.registers.size());
+    const bool zeroInitialize = !isQubit && program.openQASM2;
     program.registers.push_back({
         .kind = isQubit ? RegisterKind::Qubit : RegisterKind::Bit,
         .name = identifier.str(),
         .width = width,
         .isScalar = !size.has_value(),
         .location = getSourceLocation(location),
+        .zeroInitialize = zeroInitialize,
     });
-    // OpenQASM 2 classical bits are zero-initialized; OpenQASM 3 bits are not.
-    const bool initiallyInitialized = !isQubit && program.openQASM2;
     registerStateSlots_.push_back(initializedBits.size());
     initializedBits.push_back(std::make_shared<BitInitialization>(
-        isQubit ? 0 : width, initiallyInitialized));
+        isQubit ? 0 : width, zeroInitialize));
     if (failed(declare(location, identifier,
                        {
                            .kind = SymbolKind::Register,
@@ -5994,9 +5996,11 @@ private:
       }
       if (directRegisterComparison) {
         const auto regId = static_cast<RegisterId>(registerSymbol->id);
+        if (failed(checkBitRegisterScope(regId, condition.location))) {
+          return failure();
+        }
         const auto width = program.registers[regId].width;
-        if (!program.openQASM2 &&
-            !initializedBits[registerStateSlots_[regId]]->all()) {
+        if (!ensureBitsInitialized(regId)) {
           return fail(condition.location,
                       "classical condition bit has not been initialized");
         }
@@ -6320,14 +6324,15 @@ private:
       emittedOperandCount = addedControls + activeBaseOperands;
     }
 
-    std::vector<std::vector<QubitReference>> selections;
+    SmallVector<std::vector<QubitReference>, 3> selections;
     std::optional<size_t> registerWidth;
     for (const auto& operand : call.operands) {
       MQT_OQ3_TRY_ASSIGN(selection, resolveQubitOperand(operand));
-      const auto* symbol = lookup(operand.identifier);
-      const bool registerOperand = !operand.index && symbol != nullptr &&
-                                   symbol->kind == SymbolKind::Register &&
-                                   !program.registers[symbol->id].isScalar;
+      // Registers and slices are nonempty, even when they have only one lane.
+      const auto& first = selection.front();
+      const bool registerOperand = !operand.index &&
+                                   first.kind == QubitReferenceKind::Register &&
+                                   !program.registers[first.symbol].isScalar;
       if (registerOperand) {
         if (registerWidth && *registerWidth != selection.size()) {
           return fail(call.location,
@@ -6339,31 +6344,40 @@ private:
     }
 
     const auto broadcastWidth = registerWidth.value_or(1);
-    const GateCallee resolved =
-        standard != nullptr ? GateCallee{standard} : GateCallee{custom->second};
+    Statement statement{
+        .data =
+            GateApplication{
+                .callee = standard != nullptr ? GateCallee{standard}
+                                              : GateCallee{custom->second},
+                .parameters = std::move(parameters),
+                .qubits = {},
+                .modifiers = std::move(modifiers),
+            },
+        .location = getSourceLocation(call.location),
+    };
+    auto& qubits = std::get<GateApplication>(statement.data).qubits;
+    qubits.reserve(emittedOperandCount);
     size_t affineComparisons = 0;
     for (size_t index = 0; index < broadcastWidth; ++index) {
-      GateApplication application{
-          .callee = resolved,
-          .parameters = parameters,
-          .qubits = {},
-          .modifiers = modifiers,
-      };
-      application.qubits.reserve(emittedOperandCount);
+      qubits.clear();
       for (const auto& selection :
            ArrayRef(selections).take_front(emittedOperandCount)) {
-        application.qubits.push_back(
-            selection[selection.size() == 1 ? 0 : index]);
+        qubits.push_back(selection[selection.size() == 1 ? 0 : index]);
       }
-      if (!gateOperandsAreDistinct(application.qubits, affineComparisons)) {
+      if (!gateOperandsAreDistinct(qubits, affineComparisons)) {
         return fail(
             call.location,
             "cannot prove that gate operands reference distinct qubits");
       }
-      MQT_OQ3_TRY_ASSIGN(id,
-                         addStatement(call.location, std::move(application)));
+      // Only intermediate lanes need a copy. Move the final lane below.
+      if (index + 1 == broadcastWidth) {
+        break;
+      }
+      MQT_OQ3_TRY_ASSIGN(id, addStatement(statement));
       destination.push_back(id);
     }
+    MQT_OQ3_TRY_ASSIGN(last, addStatement(std::move(statement)));
+    destination.push_back(last);
     return success();
   }
 
@@ -6521,6 +6535,16 @@ private:
     return std::vector<QubitReference>{makeReference(*normalized)};
   }
 
+  [[nodiscard]] LogicalResult checkBitRegisterScope(RegisterId reg,
+                                                    SMLoc location) const {
+    if (!activeGate_.empty()) {
+      return fail(location,
+                  "gate definitions cannot capture outer bit register '" +
+                      program.registers[reg].name + "'");
+    }
+    return success();
+  }
+
   [[nodiscard]] FailureOr<std::vector<frontend::BitReference>>
   resolveBits(const BitReference& reference,
               bool collapseWholeRegisterSlice = false) {
@@ -6534,6 +6558,9 @@ private:
                   "unknown classical register '" + reference.identifier + "'");
     }
     const auto reg = static_cast<RegisterId>(symbol->id);
+    if (failed(checkBitRegisterScope(reg, reference.location))) {
+      return failure();
+    }
     const auto width = program.registers[reg].width;
     if (reference.slice && program.registers[reg].isScalar) {
       return fail(reference.location, "cannot slice a scalar bit");
@@ -6596,17 +6623,30 @@ private:
     };
   }
 
+  [[nodiscard]] bool
+  ensureBitsInitialized(RegisterId reg,
+                        std::optional<uint64_t> index = std::nullopt) {
+    auto& declaration = program.registers[reg];
+    const auto& written = *initializedBits[registerStateSlots_[reg]];
+    if (declaration.zeroInitialize ||
+        (index ? written[*index] : written.all())) {
+      return true;
+    }
+    // Materialize the compatibility default only if an unwritten bit is read.
+    declaration.zeroInitialize = gatePolicy == GatePolicy::MQTCompatibility;
+    return declaration.zeroInitialize;
+  }
+
   [[nodiscard]] LogicalResult
-  ensureBitInitialized(const frontend::BitReference& bit,
-                       SMLoc location) const {
+  ensureBitInitialized(const frontend::BitReference& bit, SMLoc location) {
     if (bit.dynamicIndex) {
-      if (initializedBits[registerStateSlots_[bit.reg]]->all()) {
+      if (ensureBitsInitialized(bit.reg)) {
         return success();
       }
       return fail(location,
                   "dynamic classical index may read an uninitialized bit");
     }
-    if (!(*initializedBits[registerStateSlots_[bit.reg]])[bit.index]) {
+    if (!ensureBitsInitialized(bit.reg, bit.index)) {
       return fail(location, "classical condition bit has not been initialized");
     }
     return success();
@@ -6625,7 +6665,7 @@ private:
         continue;
       }
       const auto reg = static_cast<RegisterId>(output.symbol);
-      if (!initializedBits[registerStateSlots_[reg]]->all()) {
+      if (!ensureBitsInitialized(reg)) {
         return fail(program.registers[reg].location,
                     "Output register '" + program.registers[reg].name +
                         "' is not fully initialized.");

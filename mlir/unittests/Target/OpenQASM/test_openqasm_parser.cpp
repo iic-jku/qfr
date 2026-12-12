@@ -102,7 +102,8 @@ TEST(OpenQASMFrontendTest, LocatesVersionAndOutputDiagnosticsPrecisely) {
           "OPENQASM 3.1;\nqubit q;\noutput bit result;\n",
           "incomplete-output.qasm"),
       llvm::SMLoc());
-  auto output = openqasm::frontend::analyzeOpenQASM(outputSources);
+  auto output = openqasm::frontend::analyzeOpenQASM(
+      outputSources, openqasm::frontend::GatePolicy::Strict);
   ASSERT_FALSE(output);
   ASSERT_FALSE(output.diagnostics.empty());
   EXPECT_EQ(output.diagnostics.front().location.filename,
@@ -186,15 +187,18 @@ int result = outer + nested;
       llvm::MemoryBuffer::getMemBufferCopy(R"qasm(
 int outer = 1;
 include "nested.inc";
+qubit q; h q;
 int after = nested;
 )qasm",
                                            "outer.inc"),
       llvm::SMLoc());
   sourceMgr.AddNewSourceBuffer(
-      llvm::MemoryBuffer::getMemBufferCopy("int nested = 2;\n", "nested.inc"),
+      llvm::MemoryBuffer::getMemBufferCopy(
+          "include \"stdgates.inc\"; int nested = 2;\n", "nested.inc"),
       llvm::SMLoc());
 
-  auto analyzed = openqasm::frontend::analyzeOpenQASM(sourceMgr);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(
+      sourceMgr, openqasm::frontend::GatePolicy::Strict);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   ASSERT_EQ(analyzed.program->scalars.size(), 4);
   EXPECT_EQ(analyzed.program->scalars[0].name, "outer");

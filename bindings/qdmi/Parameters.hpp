@@ -13,9 +13,11 @@
 #include "qdmi/common/Common.hpp"
 
 #include "nanobind/nanobind.h"
+#include "qdmi/client.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -25,12 +27,11 @@
 namespace mqt::bindings {
 using PythonCustomJobParameter =
     std::variant<std::string, bool, int, double, nanobind::bytes>;
+using SessionParameterMap = std::map<QDMI_Session_Parameter, std::string>;
+using JobParameterMap = std::map<QDMI_Job_Parameter, PythonCustomJobParameter>;
 
-[[nodiscard]] inline std::optional<qdmi::CustomJobParameter>
-toCustomJobParameter(const std::optional<PythonCustomJobParameter>& parameter) {
-  if (!parameter) {
-    return std::nullopt;
-  }
+[[nodiscard]] inline qdmi::CustomJobParameter
+toCustomJobParameter(const PythonCustomJobParameter& parameter) {
   return std::visit(
       [](const auto& value) -> qdmi::CustomJobParameter {
         if constexpr (std::is_same_v<std::decay_t<decltype(value)>,
@@ -40,28 +41,29 @@ toCustomJobParameter(const std::optional<PythonCustomJobParameter>& parameter) {
           return value;
         }
       },
-      *parameter);
+      parameter);
 }
 
-/// Collect Python job keywords; byte values borrow the Python objects.
+/// Byte spans borrow the Python objects in the converted mapping.
+[[nodiscard]] inline auto
+toCustomJobParameters(const std::optional<JobParameterMap>& parameters) {
+  decltype(qdmi::JobParameters::custom) result{};
+  if (parameters) {
+    for (const auto& [slot, value] : *parameters) {
+      result.at(slot - QDMI_JOB_PARAMETER_CUSTOM1) =
+          toCustomJobParameter(value);
+    }
+  }
+  return result;
+}
+
 [[nodiscard]] inline qdmi::JobParameters
-toJobParameters(const std::optional<size_t> shots, std::optional<uint32_t> seed,
-                const std::optional<PythonCustomJobParameter>& custom1,
-                const std::optional<PythonCustomJobParameter>& custom2,
-                const std::optional<PythonCustomJobParameter>& custom3,
-                const std::optional<PythonCustomJobParameter>& custom4,
-                const std::optional<PythonCustomJobParameter>& custom5) {
+toJobParameters(std::optional<size_t> shots, std::optional<uint32_t> seed,
+                const std::optional<JobParameterMap>& parameters) {
   return {
       .shots = shots,
       .seed = seed,
-      .custom =
-          {
-              toCustomJobParameter(custom1),
-              toCustomJobParameter(custom2),
-              toCustomJobParameter(custom3),
-              toCustomJobParameter(custom4),
-              toCustomJobParameter(custom5),
-          },
+      .custom = toCustomJobParameters(parameters),
   };
 }
 

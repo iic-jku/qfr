@@ -39,7 +39,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -86,9 +85,6 @@ auto Runtime::reset() -> void {
   currentMaxQubitId = 0;
   currentMaxResultAddress = MIN_DYN_RESULT_ADDRESS;
   qState.reset();
-  if (qState.dd && staticQubits_ && *staticQubits_ != 0) {
-    llvm::cantFail(enlargeState(*staticQubits_ - 1));
-  }
 }
 
 Error Runtime::configureStaticResources(std::optional<size_t> qubits,
@@ -326,45 +322,36 @@ Expected<bool> Runtime::measureQubit(dd::Qubit target) {
 
 auto Runtime::sampleMeasurements(
     std::span<const uintptr_t> qubits, size_t shots,
-    llvm::function_ref<void(std::string&&)> emitOwned,
-    llvm::function_ref<void(std::string_view)> emitBorrowed) -> Error {
+    llvm::function_ref<void(std::string_view)> emit) -> Error {
   measurements.clear();
   if (qubits.empty()) {
     for (size_t i = 0; i < shots; ++i) {
-      emitBorrowed({});
+      emit({});
     }
     return Error::success();
   }
-  bool ascending = qubits.size() == qState.numQubits;
-  for (size_t i = 0; ascending && i < qubits.size(); ++i) {
-    ascending = qubitPermutation[qubits[i]] == i;
+  const auto width = qState.edge.minWidth();
+  llvm::SmallVector<dd::Qubit> positions;
+  positions.reserve(qubits.size());
+  bool ascending = width == qubits.size();
+  for (auto qubit : qubits) {
+    const auto wire = qubitPermutation[qubit];
+    ascending = ascending && wire == positions.size();
+    positions.push_back(static_cast<dd::Qubit>(width - 1 - wire));
   }
-  if (ascending) {
-    for (size_t i = 0; i < shots; ++i) {
-      auto basis = qState.dd->measureAll(qState.edge, false, mt);
-      if (!basis) {
-        return basis.takeError();
-      }
-      std::ranges::reverse(*basis);
-      if (i + 1 == shots) {
-        measurements = *basis;
-      }
-      emitOwned(std::move(*basis));
-    }
-    return Error::success();
-  }
-  measurements.reserve(qubits.size());
+  std::string basis;
+  measurements.resize(positions.size());
   for (size_t i = 0; i < shots; ++i) {
-    auto basis = qState.dd->measureAll(qState.edge, false, mt);
-    if (!basis) {
-      return basis.takeError();
+    if (auto error = dd::Package::sampleBasis(qState.edge, basis, mt)) {
+      return error;
     }
-    measurements.clear();
-    for (const auto qubit : qubits) {
-      measurements.push_back(
-          (*basis)[basis->size() - 1 - qubitPermutation[qubit]]);
+    if (ascending) {
+      std::ranges::reverse_copy(basis, measurements.begin());
+    } else {
+      std::ranges::transform(positions, measurements.begin(),
+                             [&](dd::Qubit index) { return basis[index]; });
     }
-    emitBorrowed(measurements);
+    emit(measurements);
   }
   return Error::success();
 }
@@ -460,7 +447,7 @@ auto Runtime::qAlloc() -> Expected<Qubit*> {
     }
     freeQubits_.pop_back();
   }
-  qRegister.emplace(qubit, id);
+  qRegister.try_emplace(qubit, id);
   if (extractState_) {
     if (auto error = enlargeState(id)) {
       return error;

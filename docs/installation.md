@@ -124,13 +124,11 @@ directories are missing. `--include-dir` selects the native headers and
 `--cmake-dir` locates the CMake package root, including bundled dependencies,
 for `find_package(mqt-core)`.
 
-`simulate` accepts OpenQASM (`.qasm`), QC MLIR (`.mlir`), and `jeff` (`.jeff`)
-files, plus Base or Adaptive QIR in LLVM text or bitcode form (`.ll` or `.bc`).
-It runs DDSIM in a separate worker process and prints counts JSON to standard
-output. Use `--shots` to set the number of samples (default: 1024) and `--seed`
-for reproducible sampling. QIR must contain one entry point with a Base or
-Adaptive profile. Use `mqt-core simulate circuit.qasm` to compile and simulate
-OpenQASM directly. See the
+`mqt-core simulate circuit.qasm` compiles the source and runs DDSIM in a
+separate worker process. Use `--shots` to set the number of samples (default
+1024). You can also simulate QC MLIR (`.mlir`), Quake (`.qke`), and `jeff`
+(`.jeff`) sources or submit QIR text (`.ll`) and bitcode (`.bc`) with one Base
+or Adaptive entry point. See the
 [benchmark workflow](benchmarks.md#run-the-command-line-workflow) for
 generation, compilation, simulation, and evaluation.
 
@@ -152,19 +150,17 @@ export IQM_TOKEN='<your token>'
 uvx --with iqm-qdmi mqt-core run circuit.qasm --qdmi-device=iqm.emerald --shots=1024
 ```
 
-`run` compiles OpenQASM, QC MLIR, and `jeff` sources for the selected device. It
-submits QIR (`.ll`, `.bc`), IQM JSON (`.json`), and QPY (`.qpy`) files as
-serialized device programs. The device must support the submitted format. Both
-commands print counts JSON and require compiled sources to return at least one
-classical output bit. To sample the final qubits of an OpenQASM source without
-classical outputs, use {py:func}`mqt.core.mlir.sample`. Both commands accept
-`--seed` for reproducible sampling on devices that support the QDMI seed
-parameter.
+`run` and `simulate` print counts as JSON. Both accept `--seed` for reproducible
+sampling on devices that support the QDMI seed parameter.
 
-Source execution reconstructs logical readout using the compiler's result
-layout. Submitting serialized programs returns raw device counts: the program
-file does not retain that mapping. Run the source directly to preserve its
-logical output order and repeated measurements.
+For OpenQASM, QC MLIR, Quake (`.qke`), and `jeff` sources, the compiler restores
+logical output order and repeated measurements through the result layout. Return
+at least one classical bit to obtain counts. To sample the final qubits of an
+OpenQASM source without classical outputs, use {py:func}`mqt.core.mlir.sample`.
+
+QIR (`.ll`, `.bc`), IQM JSON (`.json`), and QPY (`.qpy`) files go directly to
+the device, which must support the format. These files omit the compiler's
+result layout, so the commands return raw device counts.
 
 To keep the compiled IQM circuit for inspection or repeated submission:
 
@@ -241,11 +237,10 @@ pip install mqt.core --no-binary mqt.core
 
 ::::
 
-This requires a C++20-capable
-[C++ compiler](https://en.wikipedia.org/wiki/List_of_compilers#C++_compilers)
-and [CMake](https://cmake.org/) 3.29 or newer. CMake downloads a compatible
-LLVM/MLIR SDK when none is available; see {ref}`setting-up-mlir` for supported
-platforms and offline builds.
+You need a C++20 compiler and [CMake](https://cmake.org/) 3.29 or newer. The
+contributing guide lists the {ref}`compilers we test <tested-compilers>`. CMake
+downloads a compatible LLVM/MLIR SDK when none is available. See
+{ref}`setting-up-mlir` for supported platforms and offline builds.
 
 Local Release source builds default to `DEPLOY=OFF`, which enables native CPU
 tuning and LTO when the compiler supports them. To use mold from the SDK with
@@ -618,19 +613,17 @@ installation or a custom LLVM/MLIR build, follow the [`setup-mlir`] or
 
 ### Making MLIR Available to the Build
 
-To select an installed SDK, point the build system to it by setting the CMake
-variable {code}`MLIR_DIR` to the **CMake configuration directory** of the
-installation:
+Set `MLIR_DIR` to the directory that contains `MLIRConfig.cmake`. For a portable
+SDK, you can also set `LLVM_DIR` to the adjacent `llvm` directory. MQT Core uses
+the SDK already loaded by an embedding CMake project.
 
 ```console
 cmake -S . -B build -DMLIR_DIR=/path/to/installation/lib/cmake/mlir
 ```
 
-Replace `/path/to/installation` with the actual path to the MLIR installation.
-
-Alternatively, you can set the {code}`MLIR_DIR` environment variable to the same
-path before running CMake. A repository-local `.env` file can supply `MLIR_DIR`
-when neither CMake nor the environment selects an SDK.
+You can also set `MLIR_DIR` in the environment before running CMake. A
+repository-local `.env` file can supply `MLIR_DIR` when neither CMake nor the
+environment selects an SDK.
 
 ::::{tab-set}
 

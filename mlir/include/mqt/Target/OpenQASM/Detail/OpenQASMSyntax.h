@@ -398,8 +398,6 @@ public:
   [[nodiscard]] LogicalResult error(SMLoc location, const Twine& message);
   [[nodiscard]] LogicalResult version(SMLoc location, Version value);
   [[nodiscard]] LogicalResult include(SMLoc location, StringRef filename);
-  [[nodiscard]] SyntaxStatementId
-  standardLibraryInclude(SMLoc location, StandardLibraryKind kind);
   [[nodiscard]] LogicalResult
   scalarDecl(SMLoc location, ScalarKind kind, StringRef identifier,
              std::optional<SyntaxExpressionId> size,

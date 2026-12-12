@@ -189,12 +189,11 @@ perfect. We will guide you through the process.
 Check out our {ref}`installation guide for developers <development-setup>` for
 instructions on how to set up your development environment.
 
+(tested-compilers)=
 ## Working on the C++ Library
 
-Building the project requires a C++20-capable
-[C++ compiler](https://en.wikipedia.org/wiki/List_of_compilers#C++_compilers)
-and [CMake](https://cmake.org/) 3.29 or newer. As of November 2026, our CI
-pipeline on GitHub continuously tests the library across the following matrix of
+Building MQT Core requires a C++20 compiler and [CMake](https://cmake.org/) 3.29
+or newer. As of November 2026, our CI tests the library with the following
 systems and compilers:
 
 - {code}`ubuntu-26.04`: {code}`Debug` build with coverage using {code}`gcc`
@@ -397,7 +396,7 @@ refactor.
 For some tips on how to write good Doxygen comments, see the
 [Doxygen Manual](https://www.doxygen.nl/manual/docblocks.html).
 
-The C++ API reference uses native Doxygen HTML linked from Sphinx.
+The C and C++ API reference uses native Doxygen HTML linked from Sphinx.
 
 See {ref}`working-on-documentation` for more information on how to build the
 documentation.
@@ -632,11 +631,13 @@ These documents are maintained during
 {ref}`release preparation <releasing-new-version>`. You do not need to update
 them manually in feature or fix PRs. Include user-facing effects, limitations,
 and migration instructions in your PR description so maintainers can collect
-that information during release preparation. For noteworthy changes, use the PR
-template's "Proposed changelog entry" section to propose text starting with an
-appropriate gitmoji and using imperative mood, or write
-`Associate with <PR link>` to include the change in that PR's existing entry.
-Remove the section when no changelog entry is needed. See the
+that information during release preparation.
+
+In the PR template's "Proposed changelog entries" section, write a separate list
+item for each noteworthy change. Start each item with `-`, a gitmoji, and an
+imperative verb. Each entry should make sense on its own. To include a change in
+another PR's entry, write `Associate with <PR link>` instead. Remove the section
+when no changelog entry is needed. See the
 [release documentation policy](development.md#release-documentation) for
 details, and apply the relevant labels for Release Drafter.
 

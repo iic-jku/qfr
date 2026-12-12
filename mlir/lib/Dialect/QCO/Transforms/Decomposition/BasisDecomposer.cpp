@@ -27,7 +27,6 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
-#include <limits>
 #include <numbers>
 #include <optional>
 #include <utility>
@@ -49,26 +48,6 @@ static constexpr Matrix2x2 K22_L =
     Matrix2x2::fromElements(INV_SQRT2, -INV_SQRT2, INV_SQRT2, INV_SQRT2);
 static constexpr Matrix2x2 K22_R = Matrix2x2::fromElements(0, 1, -1, 0);
 
-static bool relativeEq(double lhs, double rhs, double epsilon,
-                       double maxRelative) {
-  if (lhs == rhs) {
-    return true;
-  }
-  if (std::isinf(lhs) || std::isinf(rhs)) {
-    return false;
-  }
-  const auto absDiff = std::abs(lhs - rhs);
-  if (absDiff <= epsilon) {
-    return true;
-  }
-  const auto absLhs = std::abs(lhs);
-  const auto absRhs = std::abs(rhs);
-  if (absRhs > absLhs) {
-    return absDiff <= absRhs * maxRelative;
-  }
-  return absDiff <= absLhs * maxRelative;
-}
-
 //===----------------------------------------------------------------------===//
 // TwoQubitBasisDecomposer
 //===----------------------------------------------------------------------===//
@@ -84,18 +63,15 @@ TwoQubitBasisDecomposer::create(const Matrix4x4& basisMatrix,
         basisFidelity));
   }
 
-  const auto basisWeyl =
-      TwoQubitWeylDecomposition::create(basisMatrix, WEYL_DEFAULT_FIDELITY);
+  const auto basisWeyl = TwoQubitWeylDecomposition::create(basisMatrix, 1.);
   if (!basisWeyl) {
     llvm::reportFatalInternalError(
         "TwoQubitBasisDecomposer: basis decomposition failed");
   }
   const auto isSuperControlled =
-      relativeEq(basisWeyl->a(), BASIS_PI_OVER_4,
-                 WEYL_DIAGONALIZATION_TOLERANCE,
-                 WEYL_SUPER_CONTROLLED_MAX_RELATIVE) &&
-      relativeEq(basisWeyl->c(), 0.0, WEYL_DIAGONALIZATION_TOLERANCE,
-                 WEYL_SUPER_CONTROLLED_MAX_RELATIVE);
+      std::abs(basisWeyl->a() - BASIS_PI_OVER_4) <=
+          WEYL_DIAGONALIZATION_TOLERANCE &&
+      std::abs(basisWeyl->c()) <= WEYL_DIAGONALIZATION_TOLERANCE;
 
   TwoQubitBasisDecomposer decomposer;
   decomposer.basisFidelity = basisFidelity;
@@ -178,26 +154,53 @@ TwoQubitBasisDecomposer::decomposeTarget(
     const Matrix4x4& targetUnitary,
     std::optional<std::uint8_t> numBasisGateUses, uint64_t seed) const {
   const auto targetWeyl = TwoQubitWeylDecomposition::create(
-      targetUnitary, WEYL_DEFAULT_FIDELITY, seed);
+      targetUnitary, basisFidelity == 1. ? 1. : WEYL_DEFAULT_FIDELITY, seed);
   if (!targetWeyl) {
     return std::nullopt;
   }
   return twoQubitDecompose(*targetWeyl, numBasisGateUses);
 }
 
+/// Squared sine of a Weyl angle, up to diagonalization precision.
+static double sineSquared(double angle) {
+  if (std::abs(angle) <= WEYL_DIAGONALIZATION_TOLERANCE) {
+    return 0.;
+  }
+  const auto sine = std::sin(angle);
+  return sine * sine;
+}
+
+/// Average gate infidelity between canonical gates with these angle
+/// differences.
+static double interactionInfidelity(double a, double b, double c) {
+  const auto x = sineSquared(a);
+  const auto y = sineSquared(b);
+  const auto z = sineSquared(c);
+  // 1 - |Tr / 4|² = 1 - (1-x)(1-y)(1-z) - xyz. Expand before
+  // subtracting to retain errors too small to distinguish fidelity from one.
+  return 0.8 * (x * (1. - y) + y * (1. - z) + z * (1. - x));
+}
+
 uint8_t TwoQubitBasisDecomposer::numBasisGates(
     std::array<double, 3> coordinates) const {
-  const auto traceValues = traces(coordinates);
+  const auto [a, b, c] = coordinates;
+  const std::array infidelities{
+      interactionInfidelity(a, b, c),
+      interactionInfidelity(a - basisWeyl.a(), b - basisWeyl.b(),
+                            c - basisWeyl.c()),
+      0.8 * sineSquared(c),
+      0.,
+  };
   const uint8_t maxBasisUses = isSuperControlled ? 3 : 1;
   uint8_t bestNbasis = 0;
-  auto bestValue = std::numeric_limits<double>::lowest();
-  double fidelityPower = 1.0;
-  for (uint8_t i = 0; i <= maxBasisUses; ++i) {
-    const auto value = traceToFidelity(traceValues[i]) * fidelityPower;
+  auto bestError = infidelities[0];
+  double fidelityPower = 1.;
+  for (uint8_t i = 1; i <= maxBasisUses; ++i) {
     fidelityPower *= basisFidelity;
-    if (value > bestValue) {
+    const auto error = (1. - fidelityPower) + fidelityPower * infidelities[i];
+    if (error < bestError) {
       bestNbasis = i;
-      bestValue = value;
+      bestError = error;
     }
   }
   return bestNbasis;
@@ -339,22 +342,6 @@ SmallVector<Value, 2> TwoQubitBasisDecomposer::emitCartan(
   }
   emitGPhaseIfNeeded(rewriter, loc, phase);
   return {wires[0], wires[1]};
-}
-
-std::array<std::complex<double>, 4>
-TwoQubitBasisDecomposer::traces(std::array<double, 3> coordinates) const {
-  const auto [a, b, c] = coordinates;
-  const auto da = a - basisWeyl.a();
-  const auto db = b - basisWeyl.b();
-  const auto dc = c - basisWeyl.c();
-  return {
-      4. * std::complex<double>{std::cos(a) * std::cos(b) * std::cos(c),
-                                std::sin(a) * std::sin(b) * std::sin(c)},
-      4. * std::complex<double>{std::cos(da) * std::cos(db) * std::cos(dc),
-                                std::sin(da) * std::sin(db) * std::sin(dc)},
-      std::complex<double>{4. * std::cos(c), 0.},
-      std::complex<double>{4., 0.},
-  };
 }
 
 std::optional<TwoQubitNativeDecomposition>

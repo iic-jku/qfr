@@ -8,6 +8,7 @@
 
 add_mlir_library(
   MLIRQIRProgramBuilder
+  EXCLUDE_FROM_LIBMLIR
   QIRProgramBuilder.cpp
   LINK_LIBS
   PUBLIC
@@ -15,7 +16,10 @@ add_mlir_library(
   MLIRMQTUtils
   MLIRQIRUtils
   MLIRIR
-  MLIRSupport)
+  MLIRSupport
+  PRIVATE
+  MLIRQIRTransforms
+  MLIRSupportMQT)
 
 mqt_mlir_target_use_project_options(MLIRQIRProgramBuilder)
 

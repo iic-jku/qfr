@@ -42,22 +42,19 @@ LogicalResult SyntaxBuilder::version(SMLoc location, const Version value) {
 }
 
 LogicalResult SyntaxBuilder::include(SMLoc location, StringRef filename) {
-  program.includes.push_back({
-      .location = location,
-      .filename = filename,
-      .bodyOffset = program.body.size(),
-  });
-  sawConstruct = true;
+  if (filename == "stdgates.inc" || filename == "qelib1.inc") {
+    const auto kind = filename == "stdgates.inc" ? StandardLibraryKind::StdGates
+                                                 : StandardLibraryKind::QELib1;
+    std::ignore = addStatement(location, SyntaxStandardLibraryInclude{kind});
+  } else {
+    program.includes.push_back({
+        .location = location,
+        .filename = filename,
+        .bodyOffset = program.body.size(),
+    });
+    sawConstruct = true;
+  }
   return success();
-}
-
-SyntaxStatementId
-SyntaxBuilder::standardLibraryInclude(SMLoc location,
-                                      const StandardLibraryKind kind) {
-  const auto id = static_cast<SyntaxStatementId>(program.statements.size());
-  program.statements.push_back(
-      {.location = location, .data = SyntaxStandardLibraryInclude{kind}});
-  return id;
 }
 
 void SyntaxBuilder::replaceBody(
