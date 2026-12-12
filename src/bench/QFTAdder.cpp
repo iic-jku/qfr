@@ -12,6 +12,7 @@
 
 #include "bench/Evaluation.hpp"
 
+#include "AdderUtils.hpp"
 #include "EvaluationUtils.hpp"
 
 #include "llvm/Support/Error.h"
@@ -27,26 +28,6 @@
 #include <utility>
 
 namespace mqt::bench {
-namespace {
-
-[[nodiscard]] std::string sumBits(const std::string_view addend,
-                                  const std::string_view accumulator,
-                                  const QFTAdderOverflow overflow) {
-  const auto offset = overflow == QFTAdderOverflow::Carry ? 1U : 0U;
-  auto result = std::string(addend.size() + offset, '0');
-  auto carry = 0;
-  for (size_t i = addend.size(); i > 0; --i) {
-    const auto sum = (addend[i - 1] - '0') + (accumulator[i - 1] - '0') + carry;
-    result[i - 1 + offset] = static_cast<char>('0' + (sum % 2));
-    carry = sum / 2;
-  }
-  if (offset != 0) {
-    result[0] = static_cast<char>('0' + carry);
-  }
-  return result;
-}
-
-} // namespace
 
 QFTAdder::QFTAdder(QFTAdderOptions options)
     : options_(std::move(options)), output_{.name = "result", .width = 0} {}
@@ -86,8 +67,8 @@ llvm::Expected<QFTAdder> QFTAdder::create(QFTAdderOptions options) {
   if (benchmark.options_.addend.find('+') == std::string::npos) {
     benchmark.expectedResult_ =
         (isRegister ? benchmark.options_.addend : std::string{}) +
-        sumBits(benchmark.options_.addend, benchmark.options_.accumulator,
-                benchmark.options_.overflow);
+        detail::sumBits(benchmark.options_.addend,
+                        benchmark.options_.accumulator, carry);
   }
   return benchmark;
 }
@@ -113,7 +94,8 @@ double QFTAdder::probability(const std::string_view outcome) const {
     }
   }
   if (outcome.substr(addend.size()) !=
-      sumBits(addend, options_.accumulator, options_.overflow)) {
+      detail::sumBits(addend, options_.accumulator,
+                      options_.overflow == QFTAdderOverflow::Carry)) {
     return 0.;
   }
   return std::ldexp(

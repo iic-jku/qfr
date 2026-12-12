@@ -28,6 +28,7 @@ from mqt.core.bench import (
     qft_adder,
     qpe,
     repeat_until_success,
+    ripple_carry_adder,
     teleportation,
     w_state,
 )
@@ -47,6 +48,7 @@ ReferenceBenchmark = (
     | qft_adder.QFTAdder
     | qpe.QPE
     | repeat_until_success.RepeatUntilSuccess
+    | ripple_carry_adder.RippleCarryAdder
     | teleportation.Teleportation
     | w_state.WState
 )
@@ -82,6 +84,14 @@ ReferenceBenchmark = (
         ),
         pytest.param(qpe.QPE(qpe.Options(precision=2, phase=Fraction(1, 8), method=qpe.Method.ITERATIVE)), id="qpe"),
         pytest.param(repeat_until_success.RepeatUntilSuccess(), id="repeat-until-success"),
+        pytest.param(
+            ripple_carry_adder.RippleCarryAdder(
+                ripple_carry_adder.Options(
+                    addend="101011", accumulator="010101", method=ripple_carry_adder.Method.VBE, carry_in=True
+                )
+            ),
+            id="ripple-carry-adder",
+        ),
         pytest.param(teleportation.Teleportation(), id="teleportation"),
         pytest.param(w_state.WState(w_state.Options(qubits=3)), id="w-state"),
     ],

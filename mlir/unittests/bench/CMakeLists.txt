@@ -23,6 +23,7 @@ add_executable(
   test_benchmark_generate_qft_adder.cpp
   test_benchmark_generate_qpe.cpp
   test_benchmark_generate_repeat_until_success.cpp
+  test_benchmark_generate_ripple_carry_adder.cpp
   test_benchmark_generate_shor.cpp
   test_benchmark_generate_teleportation.cpp
   test_benchmark_generate_w_state.cpp)
@@ -45,4 +46,9 @@ add_test(
     ${CMAKE_COMMAND} "-DCLI=$<TARGET_FILE:mqt-core>"
     "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli-output-$<CONFIG>" -P
     "${CMAKE_CURRENT_SOURCE_DIR}/test_benchmark_cli.cmake")
-set_tests_properties(mqt-core-mlir-benchmark-cli PROPERTIES LABELS mqt-mlir-unittests)
+set_tests_properties(
+  mqt-core-mlir-benchmark-cli
+  PROPERTIES
+    LABELS mqt-mlir-unittests ENVIRONMENT
+    [[MQT_CORE_QDMI_CONFIG_JSON={"schema-version":1,"qdmi":{"devices":[{"id":"mqt.ddsim.default","session":{"custom1":"46"}}]}}]]
+)

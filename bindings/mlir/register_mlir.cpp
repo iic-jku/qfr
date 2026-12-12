@@ -22,6 +22,7 @@
 #include "bench/QFTAdder.hpp"
 #include "bench/QPE.hpp"
 #include "bench/RepeatUntilSuccess.hpp"
+#include "bench/RippleCarryAdder.hpp"
 #include "bench/Shor.hpp"
 #include "bench/Teleportation.hpp"
 #include "bench/WState.hpp"

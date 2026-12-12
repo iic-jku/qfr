@@ -27,6 +27,7 @@ add_library(
     QPE.cpp
     QPEUtils.cpp
     RepeatUntilSuccess.cpp
+    RippleCarryAdder.cpp
     Shor.cpp
     Teleportation.cpp
     WState.cpp)

@@ -22,6 +22,7 @@ set(BENCH_SOURCES
     register_qft_adder.cpp
     register_qpe.cpp
     register_repeat_until_success.cpp
+    register_ripple_carry_adder.cpp
     register_shor.cpp
     register_teleportation.cpp
     register_w_state.cpp)
