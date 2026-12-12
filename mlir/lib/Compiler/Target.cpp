@@ -1739,11 +1739,11 @@ bool CompilerTarget::supportsImpl(::mlir::Operation* operation,
       const auto parameterAt = [&](size_t index) {
         return mqt::valueToConstantDouble(body.getParameter(index));
       };
-      if (controlled.getNumControls() == 1 && controlled.getNumTargets() == 1 &&
-          nativeOperationsKind() == NativeOperations::Kind::Explicit &&
+      if (nativeOperationsKind() == NativeOperations::Kind::Explicit &&
           isStandardGate(body)) {
-        return findOperation(body.getBaseSymbol(), 2, body.getNumParams(),
-                             parameterAt, sites, 1)
+        return findOperation(body.getBaseSymbol(), controlled.getNumQubits(),
+                             body.getNumParams(), parameterAt, sites,
+                             controlled.getNumControls())
                    .capability != nullptr;
       }
       return supports(body.getBaseSymbol(), controlled.getNumQubits(),

@@ -170,6 +170,11 @@ explicit trial count. Sampling uses a separate seed. See `place-and-route` for
 routing costs and search limits, and `target-native-synthesis` for supported
 gates and runtime parameters. Both passes are documented in {doc}`QCO`.
 
+On all-to-all targets, MQT Core can keep named controlled gates such as `ccx`,
+`ccz` and `cswap` at supported placements. For example, declare `ccx` with arity
+three and zero parameters. On explicit coupling graphs, MQT Core decomposes
+these gates before routing unplaced program qubits.
+
 Controlled-gate decomposition can borrow other allocated qubits as ancilla
 qubits when this reduces estimated entangling cost. It restores their states and
 correlations and allocates no additional qubits. See
