@@ -696,11 +696,11 @@ std::optional<std::array<double, 3>> NativeCostAnalysis::coordinates(
   return lastCoordinates_->coordinates;
 }
 
-SmallVector<NativeCostAnalysis::Selection, 9> NativeCostAnalysis::candidates(
+NativeCostAnalysis::Candidates NativeCostAnalysis::candidates(
     const Matrix4x4& matrix, const CompilerTarget& target, Sites sites,
     MutableArrayRef<std::optional<decomposition::TwoQubitWeylDecomposition>>
         computed) {
-  SmallVector<Selection, 9> result;
+  Candidates result;
   for (const auto entangler : target.synthesisEntanglers()) {
     const auto reverse = entanglerOrientation(target, entangler, sites);
     if (!reverse) {
@@ -1103,9 +1103,11 @@ int64_t NativeCostTracker::swapCostAdjustment(size_t first, size_t second,
 
 static bool canLowerSwapToCX(const CompilerTarget& target,
                              NativeCostAnalysis::Sites sites) {
+  using Gate = CompilerTarget::GateKind;
   auto entanglers = target.synthesisEntanglers();
-  if (entanglers.size() != 1 ||
-      entanglers.front().gate != CompilerTarget::GateKind::CX) {
+  if (entanglers.empty() || entanglers.front().gate != Gate::CX ||
+      llvm::any_of(entanglers.drop_front(),
+                   [](auto other) { return other.gate != Gate::CP; })) {
     return false;
   }
   const auto cx = entanglers.front();

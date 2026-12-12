@@ -82,6 +82,7 @@ constexpr std::array GATE_SPECIFICATIONS{
     GateSpecification{GateKind::CZ, qc::StandardGate::Z, 1},
     GateSpecification{GateKind::CX, qc::StandardGate::X, 1},
     GateSpecification{GateKind::ECR, qc::StandardGate::ECR},
+    GateSpecification{GateKind::CP, qc::StandardGate::P, 1},
 };
 
 } // namespace
@@ -110,6 +111,9 @@ static std::optional<double> synthesisParameter(GateKind gate,
   if (gate == GateKind::RXX || gate == GateKind::RYY || gate == GateKind::RZX ||
       gate == GateKind::RZZ) {
     return std::numbers::pi / 2.;
+  }
+  if (gate == GateKind::CP) {
+    return std::numbers::pi;
   }
   if (gate == GateKind::SQRTISWAP) {
     return nativeGateAlias("sqrt_iswap")->parameters[parameter];
@@ -1129,9 +1133,9 @@ CompilerTarget::Storage::resolveSynthesisBasis() {
   };
 
   constexpr std::array entanglerPreference{
-      GateKind::RXX, GateKind::RYY,   GateKind::RZX,
-      GateKind::RZZ, GateKind::ISWAP, GateKind::CZ,
-      GateKind::CX,  GateKind::ECR,   GateKind::SQRTISWAP,
+      GateKind::RXX,       GateKind::RYY, GateKind::RZX, GateKind::RZZ,
+      GateKind::ISWAP,     GateKind::CZ,  GateKind::CX,  GateKind::ECR,
+      GateKind::SQRTISWAP, GateKind::CP,
   };
   const auto addEntangler = [&](GateKind gate, AngleSupport angles) {
     if (!llvm::any_of(entanglers,

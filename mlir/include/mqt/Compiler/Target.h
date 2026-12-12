@@ -339,6 +339,7 @@ public:
     CX,
     ECR,
     SQRTISWAP,
+    CP, ///< Controlled phase at π for CZ synthesis.
   };
 
   /// Recognized globally usable single-qubit synthesis basis.

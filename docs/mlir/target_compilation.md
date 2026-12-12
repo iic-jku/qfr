@@ -301,10 +301,11 @@ The compiler can use a native two-qubit gate directly at a supported placement.
 To decompose a two-qubit operation, it needs a common entangling gate. On a
 sparse device, that gate must support the required angles in at least one
 direction on every routing edge. For example, CZ on every neighboring pair of a
-ring can serve as the common entangler. Native calls respect the operand order
-advertised for each pair. When CX is the only synthesis entangler and a pair
-supports it in both directions, native synthesis can lower a SWAP to three
-alternating CX gates.
+ring can serve as the common entangler. A controlled phase gate can implement CZ
+when it supports π radians. Synthesis uses `CP(π)` for CZ and preserves native
+controlled phase gates at other supported angles. Native calls respect the
+operand order advertised for each pair. On a pair that supports CX in both
+directions, native synthesis can lower a SWAP to three alternating CX gates.
 
 Explicit coupling graphs keep source SWAPs before later interactions because
 they can help routing. The compiler elides terminal straight-line SWAPs and
