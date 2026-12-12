@@ -121,7 +121,7 @@ after the declaration. Every element must be initialized on every path to the
 end of the program. An empty array already meets this requirement. Ordinary
 global arrays stay local even when there are no explicit outputs.
 
-```qasm
+```openqasm3
 OPENQASM 3.0;
 array[int, 2] row = {4, 7};
 output array[int, 2, 2] values;
