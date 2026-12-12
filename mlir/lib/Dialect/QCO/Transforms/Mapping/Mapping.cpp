@@ -68,6 +68,7 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/iterator_range.h"
 
 #include <algorithm>
 #include <array>
@@ -2066,7 +2067,23 @@ private:
   static DenseSet<Operation*> findRoutingMeasurements(func::FuncOp func) {
     DenseSet<Operation*> measurements;
     func.walk([&](Block* block) {
-      if (block->getOps<MeasureOp>().empty()) {
+      auto first = llvm::find_if(
+          *block, [](Operation& op) { return isa<MeasureOp>(op); });
+      if (first == block->end()) {
+        return;
+      }
+
+      // SSA and effect dependencies run forward in the input block. Only
+      // quantum work after the first measurement can depend on readout.
+      SetVector<Operation*> required;
+      for (Operation& op : llvm::make_range(std::next(first), block->end())) {
+        if (!isa<MeasureOp, SinkOp, qtensor::InsertOp>(op) &&
+            any_of(op.getOperandTypes(),
+                   [](Type type) { return isa<QubitType>(type); })) {
+          required.insert(&op);
+        }
+      }
+      if (required.empty()) {
         return;
       }
 
@@ -2075,15 +2092,6 @@ private:
                                 [&](Operation* before, Operation* after) {
                                   predecessors[after].push_back(before);
                                 });
-
-      SetVector<Operation*> required;
-      for (Operation& op : *block) {
-        if (!isa<MeasureOp, SinkOp, qtensor::InsertOp>(op) &&
-            any_of(op.getOperandTypes(),
-                   [](Type type) { return isa<QubitType>(type); })) {
-          required.insert(&op);
-        }
-      }
       for (size_t cursor = 0; cursor < required.size(); ++cursor) {
         Operation* op = required[cursor];
         if (isa<MeasureOp>(op)) {
