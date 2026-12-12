@@ -17,12 +17,22 @@
 #include "llvm/Support/JSON.h"
 
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace mqt::bindings::qiskit {
+
+uint64_t closedControlState(const uint64_t controls) {
+  if (controls == 0U || controls > std::numeric_limits<uint64_t>::digits) {
+    throw std::runtime_error(
+        "Qiskit control modifiers require between 1 and 64 controls");
+  }
+  return std::numeric_limits<uint64_t>::max() >>
+         (std::numeric_limits<uint64_t>::digits - controls);
+}
 
 llvm::StringRef controlFlowCapability(ControlFlowKind kind) {
   using Capability = mlir::ProgramCapability;

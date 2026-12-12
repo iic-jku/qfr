@@ -39,6 +39,8 @@ namespace mqt::bindings::qiskit {
 
 namespace nb = nanobind;
 
+[[nodiscard]] uint64_t closedControlState(uint64_t controls);
+
 enum class OperationKind : uint8_t {
   Gate,
   Barrier,
@@ -476,13 +478,8 @@ public:
   [[nodiscard]] virtual std::unique_ptr<CircuitReader>
   openCircuit(nb::handle circuit) const = 0;
   [[nodiscard]] virtual bool supportsGate(StandardGateMapping gate) const = 0;
-  [[nodiscard]] virtual mlir::CompilerTarget
-  importTarget(nb::handle target, nb::handle operationNames,
-               const std::optional<std::string>& name, bool strict) const = 0;
-  [[nodiscard]] virtual mlir::CompilerTarget::NativeOperations
-  importNativeOperations(nb::handle target, nb::handle operationNames,
-                         bool strict,
-                         std::optional<size_t> nativeWidth) const = 0;
+  [[nodiscard]] virtual std::optional<std::string>
+  nativeGateName(nb::handle operation, bool selectNamedControls) const = 0;
   [[nodiscard]] virtual mlir::PayloadSpecification
   payloadSpecification(nb::handle target) const = 0;
   [[nodiscard]] virtual std::unique_ptr<CircuitWriter>
