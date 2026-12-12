@@ -703,9 +703,8 @@ void addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
       continue;
     }
     auto* operation = std::get<Operation*>(output);
-    if (const auto it = state.cregIndices.find(operation);
-        it != state.cregIndices.end()) {
-      const auto& reg = state.cregs[it->second];
+    if (auto* const it = state.cregs.find(operation); it != state.cregs.end()) {
+      const auto& reg = it->second;
       outputs.push_back({.label = reg.label, .value = &reg});
     } else {
       outputs.push_back(state.measuredResults.at(operation));
@@ -1007,6 +1006,24 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       hasInvalidMemory = true;
     }
 
+    if (auto alloc = dyn_cast<memref::AllocOp>(operation);
+        alloc && isa<QubitType>(alloc.getType().getElementType()) &&
+        alloc.getType().getRank() != 1 &&
+        alloc->getParentOfType<func::FuncOp>() == funcOp) {
+      alloc.emitError(
+          "QIR conversion only supports one-dimensional qc.qubit registers");
+      hasInvalidMemory = true;
+    }
+    if (auto alloc = dyn_cast<cbit::AllocOp>(operation)) {
+      auto& reg = state.cregs[operation];
+      reg.record = false;
+      reg.size = alloc.getType().getWidth();
+      if (auto name = alloc->getAttrOfType<StringAttr>(
+              mqt::MQTDialect::RegisterNameAttrHelper::getNameStr())) {
+        reg.label = name.str();
+      }
+    }
+
     // Quantum registers lower to pointers. Passing one to an operation
     // lowered separately can request an incompatible memref descriptor.
     if (auto function = dyn_cast<func::FuncOp>(operation);
@@ -1075,30 +1092,6 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   DominanceInfo dominance(funcOp);
   IRRewriter rewriter(moduleOp->getContext());
 
-  funcOp.walk([&](memref::AllocOp allocOp) {
-    const auto type = allocOp.getType();
-    if (isa<QubitType>(type.getElementType()) && type.getRank() != 1) {
-      allocOp.emitError(
-          "QIR conversion only supports one-dimensional qc.qubit registers");
-      hasInvalidMemory = true;
-    }
-  });
-
-  funcOp.walk([&](cbit::AllocOp allocOp) {
-    state.cregIndices[allocOp.getOperation()] = state.cregs.size();
-    auto& reg = state.cregs.emplace_back();
-    reg.record = false;
-    if (const auto name = allocOp->getAttrOfType<StringAttr>(
-            mqt::MQTDialect::RegisterNameAttrHelper::getNameStr())) {
-      reg.label = name.str();
-    }
-    const auto size = allocOp.getResult().getType().getWidth();
-    reg.size = size;
-  });
-
-  if (hasInvalidMemory) {
-    return failure();
-  }
   size_t registerCount = 0;
   SmallVector<Value> scalarOutputs;
   for (auto operand : returnOp.getOperands()) {
@@ -1111,9 +1104,9 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
                           .value = Value{},
                       });
       state.returnedOutputs.push_back(definition);
-    } else if (const auto it = state.cregIndices.find(definition);
-               it != state.cregIndices.end()) {
-      auto& reg = state.cregs[it->second];
+    } else if (auto* const it = state.cregs.find(definition);
+               it != state.cregs.end()) {
+      auto& reg = it->second;
       if (!reg.record) {
         if (reg.label.empty()) {
           reg.label = "c" + std::to_string(registerCount);
@@ -1136,7 +1129,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
 
   std::optional<llvm::EquivalenceClasses<Value>> aliases;
   const auto useBooleanStorage = [&](Value reg) {
-    auto& output = state.cregs[state.cregIndices.at(reg.getDefiningOp())];
+    auto& output = state.lookupRegister(reg.getDefiningOp());
     if (output.booleanStorage) {
       return;
     }
@@ -1155,16 +1148,16 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       });
     }
     for (Value alias : aliases->members(reg)) {
-      if (auto it = state.cregIndices.find(alias.getDefiningOp());
-          it != state.cregIndices.end() && state.cregs[it->second].record) {
-        state.cregs[it->second].booleanStorage = true;
+      if (auto* const it = state.cregs.find(alias.getDefiningOp());
+          it != state.cregs.end() && it->second.record) {
+        it->second.booleanStorage = true;
       }
     }
   };
 
   if (allowComputedOutputs && !state.useWritableResults) {
-    for (const auto& [alloc, index] : state.cregIndices) {
-      if (!state.cregs[index].record || state.cregs[index].booleanStorage) {
+    for (const auto& [alloc, reg] : state.cregs) {
+      if (!reg.record || reg.booleanStorage) {
         continue;
       }
       const bool hasComputedStore =
@@ -1204,9 +1197,8 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       hasInvalidMemory = true;
       return;
     }
-    const auto registerIndex = state.cregIndices.at(allocOp.getOperation());
-    if (!state.cregs[registerIndex].record ||
-        state.cregs[registerIndex].booleanStorage) {
+    const auto& reg = state.lookupRegister(allocOp);
+    if (!reg.record || reg.booleanStorage) {
       return;
     }
     auto measureOp = storeOp.getValue().getDefiningOp<MeasureOp>();
@@ -1315,8 +1307,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   }
 
   llvm::erase_if(consumedStores, [&](cbit::StoreOp store) {
-    return state.cregs[state.cregIndices.at(store.getReg().getDefiningOp())]
-        .booleanStorage;
+    return state.lookupRegister(store.getReg().getDefiningOp()).booleanStorage;
   });
 
   OpBuilder builder(returnOp);
@@ -1336,12 +1327,13 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     storeOp->setAttr(QIR_FUSED_STORE_ATTR, rewriter.getUnitAttr());
   }
   if (state.useWritableResults) {
-    funcOp.walk([&](cbit::AllocOp alloc) {
-      if (state.cregs[state.cregIndices.at(alloc)].record &&
+    for (const auto& [operation, reg] : state.cregs) {
+      auto alloc = cast<cbit::AllocOp>(operation);
+      if (reg.record &&
           alloc.getInitialization() == cbit::Initialization::Zero) {
         initializeWritableRegister(alloc, builder);
       }
-    });
+    }
   }
   return success();
 }
