@@ -1082,9 +1082,15 @@ def test_native_controlled_gate_preserves_name_and_phase(gate: Gate, name: str) 
     target = CompilerTarget.from_qiskit(source, operation_names=list(source.operation_names))
     basis = target.synthesis_basis
     assert basis is not None
-    assert basis.entangler is None
+    if isinstance(gate, CU1Gate):
+        assert basis.entangler is not None
+        assert basis.entangler.gate == CompilerTarget.GateKind.CP
+        operands = [1, 0]
+    else:
+        assert basis.entangler is None
+        operands = [0, 1]
     circuit = QuantumCircuit(2)
-    circuit.append(gate, [1, 0] if isinstance(gate, CU1Gate) else [0, 1])
+    circuit.append(gate, operands)
     exported = compile_program(circuit, target=target)
     assert [item.operation.name for item in exported.data] == [name]
     assert [exported.find_bit(bit).index for bit in exported.data[0].qubits] == [0, 1]
