@@ -52,6 +52,13 @@ mlir::Value advancePhaseCorrection(mlir::qc::QCProgramBuilder& builder,
                                    mlir::Value correction, mlir::Value inputBit,
                                    mlir::Value half, mlir::Value firstAngle);
 
+/// Measure a semiclassical Fourier transform, recycling the query qubit.
+/// Prepare |+⟩ in the first prefix rounds and call prepare for the rest.
+void measurePhaseRounds(mlir::qc::QCProgramBuilder& builder, mlir::Value query,
+                        mlir::Value result, int64_t prefix, int64_t precision,
+                        double firstAngle,
+                        mlir::function_ref<void(mlir::Value round)> prepare);
+
 /// Apply the exact no-swap QFT or its inverse.
 void qft(mlir::qc::QCProgramBuilder& builder, mlir::Value qubitRegister,
          int64_t qubits, bool inverse = false);

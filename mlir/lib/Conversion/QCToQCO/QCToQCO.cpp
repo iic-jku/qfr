@@ -48,9 +48,11 @@
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 #include <cassert>
@@ -82,7 +84,7 @@ struct RegisterAccess {
 
 /// Indices already used for one register by a quantum operation.
 struct SeenRegisterIndices {
-  DenseSet<int64_t> constants;
+  llvm::SmallDenseSet<int64_t, 4> constants;
   SmallVector<Value, 4> dynamicValues;
 };
 
@@ -148,7 +150,7 @@ struct LoweringState {
   /// Immutable qubit reference buffers, in slot order.
   DenseMap<Value, SmallVector<Value>> referenceBuffers;
   /// Local tensors released at function return, in allocation order.
-  DenseMap<Region*, SmallVector<RegisterId>> localReferenceRegisters;
+  DenseMap<Region*, SmallVector<RegisterId>> registersToRelease;
 
   /// Original QC capture order for source and converted structured operations.
   DenseMap<Operation*, StructuredValues> structuredValues;
@@ -390,7 +392,12 @@ static LoweringState::OpenSlot& getOrOpenSlot(LoweringState& state,
 namespace {
 struct MaterializedQubits {
   SmallVector<Value> values;
-  SmallVector<std::optional<RegisterAccess>> accesses;
+  // Register bindings stay fixed between materialization and commit.
+  struct Target {
+    const RegisterAccess* access = nullptr;
+    std::optional<int64_t> slot;
+  };
+  SmallVector<Target, 4> targets;
 };
 } // namespace
 
@@ -400,37 +407,33 @@ materializeQubits(LoweringState& state, Operation* anchor, ValueRange qcQubits,
                   PatternRewriter& rewriter) {
   MaterializedQubits materialized;
   materialized.values.reserve(qcQubits.size());
-  materialized.accesses.reserve(qcQubits.size());
+  materialized.targets.resize(qcQubits.size());
 
-  // A dynamic index may alias any open slot, so close those registers before
-  // this operation claims constant slots of the same register.
-  for (auto qcQubit : qcQubits) {
-    if (const auto access = state.registerAccesses.find(qcQubit);
-        access != state.registerAccesses.end() &&
-        !getConstantIntValue(access->second.index)) {
-      std::ignore = flushTensor(state, anchor, access->second.reg, rewriter);
+  // A dynamic index can alias any open slot. Flush those registers before
+  // claiming any constant slots for this operation.
+  for (auto [qubit, target] : llvm::zip_equal(qcQubits, materialized.targets)) {
+    if (auto it = state.registerAccesses.find(qubit);
+        it != state.registerAccesses.end()) {
+      target.access = &it->second;
+      target.slot = getConstantIntValue(it->second.index);
+      if (!target.slot) {
+        std::ignore = flushTensor(state, anchor, it->second.reg, rewriter);
+      }
     }
   }
-
-  for (auto qcQubit : qcQubits) {
-    const auto accessIt = state.registerAccesses.find(qcQubit);
-    if (accessIt == state.registerAccesses.end()) {
-      materialized.values.push_back(lookupMappedQubit(state, anchor, qcQubit));
-      materialized.accesses.emplace_back();
+  for (auto [qubit, target] : llvm::zip_equal(qcQubits, materialized.targets)) {
+    auto [access, slot] = target;
+    if (access == nullptr) {
+      materialized.values.push_back(lookupMappedQubit(state, anchor, qubit));
       continue;
     }
-
-    const auto access = accessIt->second;
-    const auto constant = getConstantIntValue(access.index);
-    auto qubit = constant ? getOrOpenSlot(state, anchor, access.reg, *constant,
-                                          access.index, rewriter)
-                                .qubit
-                          : extractQubit(state, anchor, access.reg,
-                                         access.index, rewriter);
-    materialized.values.push_back(qubit);
-    materialized.accesses.emplace_back(access);
+    materialized.values.push_back(
+        slot ? getOrOpenSlot(state, anchor, access->reg, *slot, access->index,
+                             rewriter)
+                   .qubit
+             : extractQubit(state, anchor, access->reg, access->index,
+                            rewriter));
   }
-
   return materialized;
 }
 
@@ -440,17 +443,17 @@ static void commitQubits(LoweringState& state, Operation* anchor,
                          const MaterializedQubits& materialized,
                          PatternRewriter& rewriter) {
   assert(qcQubits.size() == qcoQubits.size());
-  assert(qcQubits.size() == materialized.accesses.size());
+  assert(qcQubits.size() == materialized.targets.size());
 
   for (std::size_t i = qcQubits.size(); i > 0; --i) {
     const auto position = i - 1;
-    const auto& access = materialized.accesses[position];
-    if (!access) {
+    auto [access, constant] = materialized.targets[position];
+    if (access == nullptr) {
       assignMappedQubit(state, anchor, qcQubits[position], qcoQubits[position]);
       continue;
     }
 
-    if (const auto constant = getConstantIntValue(access->index)) {
+    if (constant) {
       state.openSlots[{tensorRegion(state, anchor), access->reg}][*constant]
           .qubit = qcoQubits[position];
       continue;
@@ -718,18 +721,35 @@ static bool isOwnedBufferElement(Value qubit) {
   if (lhs == rhs) {
     return true;
   }
-  auto* lhsOp = lhs.getDefiningOp();
-  auto* rhsOp = rhs.getDefiningOp();
-  return lhsOp != nullptr && rhsOp != nullptr &&
-         cast<OpResult>(lhs).getResultNumber() ==
-             cast<OpResult>(rhs).getResultNumber() &&
-         isMemoryEffectFree(lhsOp) && isMemoryEffectFree(rhsOp) &&
-         OperationEquivalence::isEquivalentTo(
-             lhsOp, rhsOp,
-             [](Value a, Value b) {
-               return success(sameIndexComputation(a, b));
-             },
-             nullptr, OperationEquivalence::IgnoreLocations);
+  if (isa<BlockArgument>(lhs) || isa<BlockArgument>(rhs)) {
+    return false;
+  }
+  // Compare each pair of SSA producers once, even when both operands of an
+  // expression reuse the same subexpression.
+  llvm::SmallSetVector<std::pair<Value, Value>, 8> pending;
+  pending.insert({lhs, rhs});
+  for (size_t i = 0; i < pending.size(); ++i) {
+    auto [a, b] = pending[i];
+    if (a == b) {
+      continue;
+    }
+    auto* aOp = a.getDefiningOp();
+    auto* bOp = b.getDefiningOp();
+    if (aOp == nullptr || bOp == nullptr ||
+        cast<OpResult>(a).getResultNumber() !=
+            cast<OpResult>(b).getResultNumber() ||
+        !isMemoryEffectFree(aOp) || !isMemoryEffectFree(bOp) ||
+        !OperationEquivalence::isEquivalentTo(
+            aOp, bOp,
+            [&](Value x, Value y) {
+              pending.insert({x, y});
+              return success();
+            },
+            nullptr, OperationEquivalence::IgnoreLocations)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /// Validates a static reference buffer and records its slots.
@@ -843,7 +863,7 @@ checkDistinctOperands(Operation* operation, const LoweringState& state) {
   if (failed(qc::verifyDistinctQubitOperands(operation, operands))) {
     return failure();
   }
-  DenseMap<RegisterId, SeenRegisterIndices> registerIndices;
+  llvm::SmallDenseMap<RegisterId, SeenRegisterIndices, 4> registerIndices;
   for (auto qubit : operands) {
     if (!isa<qc::QubitType>(qubit.getType())) {
       continue;
@@ -1184,11 +1204,11 @@ struct ConvertFuncReturnOp final : LoweringPattern<func::ReturnOp> {
         SinkOp::create(rewriter, op.getLoc(), qcoQubit);
       }
     }
-    for (auto reg : state.localReferenceRegisters[funcRegion]) {
+    for (auto reg : state.registersToRelease[funcRegion]) {
       qtensor::DeallocOp::create(rewriter, op.getLoc(),
                                  flushTensor(state, op, reg, rewriter));
     }
-    state.localReferenceRegisters.erase(funcRegion);
+    state.registersToRelease.erase(funcRegion);
     state.qubitMap.erase(funcRegion);
     state.tensorMap.erase(funcRegion);
     state.functionQubitArguments.erase(function);
@@ -1390,8 +1410,13 @@ struct ConvertMemRefAllocOp final : LoweringPattern<memref::AllocOp> {
 
     auto& state = getState();
     auto memref = op.getResult();
-    state.tensorMap[op->getParentRegion()][lookupRegisterId(state, memref)] =
-        alloc.getResult();
+    const auto reg = lookupRegisterId(state, memref);
+    auto* region = op->getParentRegion();
+    state.tensorMap[region][reg] = alloc.getResult();
+    // Entry-block storage can live until return. Its QTensor still needs a use.
+    if (isa<func::FuncOp>(op->getParentOp()) && !qc::hasLocalRelease(op)) {
+      state.registersToRelease[region].push_back(reg);
+    }
     // Source identity retained until all QC users are lowered.
 
     return success();
@@ -1431,7 +1456,7 @@ struct ConvertMemRefAllocaOp final : LoweringPattern<memref::AllocaOp> {
         qtensor::FromElementsOp::create(rewriter, op.getLoc(), qubits);
     tensor->setDiscardableAttrs(op->getDiscardableAttrDictionary());
     assignMappedTensor(state, op, reg, tensor.getResult());
-    state.localReferenceRegisters[op->getParentRegion()].push_back(reg);
+    state.registersToRelease[op->getParentRegion()].push_back(reg);
     // Source identity retained until all QC users are lowered.
     return success();
   }
@@ -1478,24 +1503,16 @@ struct ConvertQCDeallocOp final : LoweringPattern<DeallocOp> {
   LogicalResult matchAndRewrite(DeallocOp op,
                                 PatternRewriter& rewriter) const override {
     auto& state = getState();
-    auto& qubitMap = state.qubitMap[op->getParentRegion()];
-    auto* operation = op.getOperation();
-
-    auto qcQubit = op.getQubit();
-    if (mqt::preservesProgramQubits(op) &&
-        state.registerAccesses.contains(qcQubit)) {
-      // Program allocations share the reference buffer's function lifetime.
+    auto qubit = op.getQubit();
+    if (state.registerAccesses.contains(qubit)) {
+      // Release-order verification permits individual releases only through
+      // reference buffers. The tensor consumes these slots together at return.
       rewriter.eraseOp(op);
       return success();
     }
-    const SmallVector<Value, 1> qcQubits{qcQubit};
-    auto materialized = materializeQubits(state, operation, qcQubits, rewriter);
-
-    rewriter.replaceOpWithNewOp<SinkOp>(op, materialized.values.front());
-
-    // Retain the slot so deallocation does not shift the ordered map.
-    qubitMap[qcQubit] = nullptr;
-
+    auto& current = state.qubitMap[op->getParentRegion()][qubit];
+    rewriter.replaceOpWithNewOp<SinkOp>(op, current);
+    current = nullptr;
     return success();
   }
 };
@@ -1568,37 +1585,34 @@ struct ConvertQCResetOp final : LoweringPattern<qc::ResetOp> {
   }
 };
 
-template <typename QCOpType, typename QCOOpType, std::size_t NumTargets,
-          std::size_t NumParams>
-struct ConvertQCGateToQCO final : LoweringPattern<QCOpType> {
-  using LoweringPattern<QCOpType>::LoweringPattern;
+/// Standard gates take their targets first, followed by classical parameters.
+/// QCO returns one updated qubit per target in the same order.
+class ConvertQCGateToQCO final : public RewritePattern {
+public:
+  ConvertQCGateToQCO(MLIRContext* context, LoweringState& state,
+                     StringRef source, StringRef destination, unsigned targets)
+      : RewritePattern(source, 1, context), state_(state),
+        destination_(destination, context), targets_(targets) {}
 
-  template <std::size_t... TargetIndices, std::size_t... ParamIndices>
-  auto createGate(PatternRewriter& rewriter, QCOpType op, ValueRange qcoTargets,
-                  std::index_sequence<TargetIndices...> /*targets*/,
-                  std::index_sequence<ParamIndices...> /*params*/) const {
-    auto params = op.getParameters();
-    return QCOOpType::create(rewriter, op.getLoc(),
-                             qcoTargets[TargetIndices]...,
-                             params[ParamIndices]...);
-  }
-
-  LogicalResult matchAndRewrite(QCOpType op,
+  LogicalResult matchAndRewrite(Operation* op,
                                 PatternRewriter& rewriter) const override {
-    auto& state = this->getState();
-    auto qcTargets = op.getTargets();
-    auto materialized = materializeQubits(state, op, qcTargets, rewriter);
-    auto qcoOp = createGate(rewriter, op, materialized.values,
-                            std::make_index_sequence<NumTargets>{},
-                            std::make_index_sequence<NumParams>{});
-
-    commitQubits(state, op, qcTargets, qcoOp.getOutputTargets(), materialized,
+    auto targets = op->getOperands().take_front(targets_);
+    auto materialized = materializeQubits(state_, op, targets, rewriter);
+    auto& operands = materialized.values;
+    llvm::append_range(operands, op->getOperands().drop_front(targets_));
+    auto* gate = rewriter.create(
+        OperationState(op->getLoc(), destination_, operands,
+                       ValueRange(operands).take_front(targets_).getTypes()));
+    commitQubits(state_, op, targets, gate->getResults(), materialized,
                  rewriter);
-
     rewriter.eraseOp(op);
-
     return success();
   }
+
+private:
+  LoweringState& state_;
+  OperationName destination_;
+  unsigned targets_;
 };
 
 /// Converts a variadic dense qc.unitary to its value-semantics form.
@@ -2035,12 +2049,12 @@ static LogicalResult lowerToQCO(ModuleOp moduleOp) {
            ConvertFuncReturnOp, ConvertMemRefAllocOp, ConvertMemRefAllocaOp,
            ConvertMemRefStoreOp, ConvertMemRefDeallocOp, ConvertFuncOp,
            ConvertFuncCallOp, ConvertQCCallOp>(ctx, &state);
-  patterns.add<ConvertQCGateToQCO<qc::GPhaseOp, qco::GPhaseOp, 0, 1>>(ctx,
-                                                                      &state);
+  patterns.add<ConvertQCGateToQCO>(ctx, state, qc::GPhaseOp::getOperationName(),
+                                   qco::GPhaseOp::getOperationName(), 0);
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  patterns.add<                                                                \
-      ConvertQCGateToQCO<qc::KEY##Op, qco::KEY##Op, (TARGETS), (PARAMS)>>(     \
-      ctx, &state);
+  patterns.add<ConvertQCGateToQCO>(ctx, state,                                 \
+                                   qc::KEY##Op::getOperationName(),            \
+                                   qco::KEY##Op::getOperationName(), TARGETS);
 #include "mqt/Conversion/GateTable.def"
   FrozenRewritePatternSet frozen(std::move(patterns));
   PatternApplicator applicator(frozen);
@@ -2101,7 +2115,7 @@ static LogicalResult lowerToQCO(ModuleOp moduleOp) {
       required = llvm::any_of(operation->getOperandTypes(), isQCType) ||
                  state.functionQubitArguments.contains(
                      operation->getParentOfType<func::FuncOp>()) ||
-                 state.localReferenceRegisters.contains(region) ||
+                 state.registersToRelease.contains(region) ||
                  (it != state.qubitMap.end() && !it->second.empty());
     }
     if (operation->getDialect() == memrefDialect) {

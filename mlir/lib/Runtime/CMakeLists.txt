@@ -6,8 +6,14 @@
 #
 # Licensed under the MIT License
 
-add_mlir_library(MQTResultReadout PARTIAL_SOURCES_INTENDED ResultLayout.cpp LINK_LIBS PUBLIC
-                 LLVMSupport)
+add_mlir_library(
+  MQTResultReadout
+  EXCLUDE_FROM_LIBMLIR
+  PARTIAL_SOURCES_INTENDED
+  ResultLayout.cpp
+  LINK_LIBS
+  PUBLIC
+  LLVMSupport)
 mqt_mlir_target_use_project_options(MQTResultReadout)
 target_include_directories(MQTResultReadout PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>")
 target_sources(

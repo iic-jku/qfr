@@ -396,6 +396,10 @@ TEST(BasisDecomposerTest, Random) {
       TWO_QUBIT_CONTROLLED_X01,
       TWO_QUBIT_CONTROLLED_X10,
   };
+  const std::array decomposers{
+      TwoQubitBasisDecomposer::create(basisMatrices[0], 1.0),
+      TwoQubitBasisDecomposer::create(basisMatrices[1], 1.0),
+  };
   std::uniform_int_distribution<std::size_t> distBasisGate{0, 1};
 
   for (int i = 0; i < 2000; ++i) {
@@ -403,12 +407,11 @@ TEST(BasisDecomposerTest, Random) {
     const auto targetDecomposition = TwoQubitWeylDecomposition::create(
         originalMatrix, std::optional<double>{1.0});
     ASSERT_TRUE(targetDecomposition.has_value());
-    const Matrix4x4 basisMatrix = basisMatrices[distBasisGate(rng)];
-    const auto decomposer = TwoQubitBasisDecomposer::create(basisMatrix, 1.0);
-    const auto decomposed =
-        decomposer.twoQubitDecompose(*targetDecomposition, std::nullopt);
+    const auto basis = distBasisGate(rng);
+    const auto decomposed = decomposers[basis].twoQubitDecompose(
+        *targetDecomposition, std::nullopt);
     ASSERT_TRUE(decomposed.has_value());
-    EXPECT_TRUE(unitaryMatrix(*decomposed, basisMatrix)
+    EXPECT_TRUE(unitaryMatrix(*decomposed, basisMatrices[basis])
                     .isApprox(originalMatrix, WEYL_TOLERANCE));
   }
 }

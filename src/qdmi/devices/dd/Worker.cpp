@@ -191,13 +191,13 @@ bool Worker::execute(const WorkerRequest& request, WorkerResponse& response,
         return false;
       }
     }
-    if (decode(bytes, response)) {
+    if (decode(bytes, request, response)) {
       return true;
     }
   }
 
   qdmi::diagnostics::error(
-      "DDSIM worker exited or returned an incomplete response.");
+      "DDSIM worker exited or returned an invalid response.");
   return false;
 }
 WorkerPool::~WorkerPool() { shutdown(); }

@@ -8,6 +8,7 @@
 
 add_mlir_conversion_library(
   MLIRCBitToMemRef
+  EXCLUDE_FROM_LIBMLIR
   CBitToMemRef.cpp
   DEPENDS
   CBitToMemRefIncGen

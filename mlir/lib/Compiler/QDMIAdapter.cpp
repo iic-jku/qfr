@@ -1068,7 +1068,10 @@ CompiledProgram::serializeAttached(QCProgram program,
   // Native cleanup preserves physical site IDs and their recorded layout.
   const auto prepare = [&](OpPassManager& pm) {
     if (output) {
-      populateExportPreparationPipeline(pm, *output, &environment, *context);
+      // Drop phase-only computations before checking payload control flow
+      // and terminal readout, even when QIR conversion follows later.
+      populateExportPreparationPipeline(
+          pm, *output, environment.dropsGlobalPhases(), *context);
     }
     if (openQASM) {
       // OpenQASM preparation owns memory promotion and phase handling.
@@ -1306,7 +1309,7 @@ trySubmitPrograms(const qdmi::Device& device,
     return prepared.takeError();
   }
   const auto format = programs.front()->programFormat();
-  std::vector<std::span<const std::byte>> payloads;
+  SmallVector<std::span<const std::byte>, 1> payloads;
   payloads.reserve(programs.size());
   for (const auto* program : programs) {
     auto bytes = qdmi::detail::programBytes(program->payload(), format);

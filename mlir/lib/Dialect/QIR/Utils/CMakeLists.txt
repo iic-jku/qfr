@@ -8,6 +8,7 @@
 
 add_mlir_library(
   MLIRQIRUtils
+  EXCLUDE_FROM_LIBMLIR
   BaseProfile.cpp
   QIRUtils.cpp
   LINK_LIBS

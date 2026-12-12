@@ -18,19 +18,31 @@
 #include "llvm/ADT/ArrayRef.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace mqt::runtime {
 
-/// Own a provider session and its target snapshot.
+using CustomJobParameters = decltype(qdmi::JobParameters::custom);
+
+/// Own a provider session, its target snapshot, and its default job parameters.
 class Context {
 public:
-  Context(qdmi::Device device, mlir::TargetEnvironment environment);
+  Context(qdmi::Device device, mlir::TargetEnvironment environment,
+          CustomJobParameters defaults = {});
+  /// Reuse an open session and target snapshot with a new set of job
+  /// parameters.
+  Context(const Context& source, CustomJobParameters parameters);
+  virtual ~Context() = default;
   Context(const Context&) = delete;
   Context& operator=(const Context&) = delete;
   [[nodiscard]] const mlir::TargetEnvironment& environment() const noexcept {
     return environment_;
   }
+  /// Build a submission's parameters. Byte spans borrow this context's storage.
+  [[nodiscard]] qdmi::JobParameters
+  jobParameters(size_t shots, std::optional<uint32_t> seed) const;
   /// Validate one format group, taking a fresh snapshot for foreign programs.
   ///
   /// Programs compiled for this context's environment or a copy reuse it.
@@ -50,6 +62,8 @@ public:
 private:
   qdmi::Device device_;
   mlir::TargetEnvironment environment_;
+  CustomJobParameters defaults_;
+  std::vector<std::vector<std::byte>> parameterBytes_;
 };
 
 } // namespace mqt::runtime

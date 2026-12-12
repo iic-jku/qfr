@@ -9,6 +9,7 @@
  */
 
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
 #include "mqt/Dialect/MQT/Utils/DenseUnitary.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -82,6 +83,11 @@ protected:
       qc::InvOp::getLoweringPatterns(patterns, &getContext());
     } else if (dialect == "qco") {
       qco::PowOp::getLoweringPatterns(patterns, &getContext());
+      // Inlining can expose a phase alongside a rotation. Distribute integer
+      // powers over disjoint operations while the resulting powers can fold.
+      patterns.add(+[](qco::PowOp op, PatternRewriter& rewriter) {
+        return unrollModifier(op, rewriter);
+      });
       qco::CtrlOp::getOptimizationPatterns(patterns, &getContext());
       qco::InvOp::getLoweringPatterns(patterns, &getContext());
       qco::DCXOp::getOptimizationPatterns(patterns, &getContext());

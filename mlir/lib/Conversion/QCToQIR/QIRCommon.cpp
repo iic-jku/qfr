@@ -74,6 +74,7 @@
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
@@ -702,9 +703,8 @@ void addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
       continue;
     }
     auto* operation = std::get<Operation*>(output);
-    if (const auto it = state.cregIndices.find(operation);
-        it != state.cregIndices.end()) {
-      const auto& reg = state.cregs[it->second];
+    if (auto* const it = state.cregs.find(operation); it != state.cregs.end()) {
+      const auto& reg = it->second;
       outputs.push_back({.label = reg.label, .value = &reg});
     } else {
       outputs.push_back(state.measuredResults.at(operation));
@@ -824,15 +824,12 @@ nameOpaqueQIRGates(ModuleOp moduleOp,
   if (opaque.empty()) {
     return success();
   }
-  // One walk serves the native-name checks of every opaque function.
-  DenseMap<StringAttr, SmallVector<func::CallOp>> calls;
-  if (target) {
-    moduleOp.walk([&](func::CallOp call) {
-      calls[call.getCalleeAttr().getAttr()].push_back(call);
-    });
-  }
+  struct GateName {
+    StringAttr source;
+    StringAttr symbol;
+  };
   DenseSet<Operation*> named;
-  DenseMap<StringAttr, StringAttr> renames;
+  DenseMap<StringAttr, GateName> renames;
   for (auto function : opaque) {
     auto source = function->getAttrOfType<StringAttr>(
         mqt::MQTDialect::SourceNameAttrHelper::getNameStr());
@@ -865,29 +862,6 @@ nameOpaqueQIRGates(ModuleOp moduleOp,
       return function.emitError("unsupported opaque QIR gate signature: ")
              << name;
     }
-    for (auto call : calls.lookup(function.getSymNameAttr())) {
-      SmallVector<CompilerTarget::SiteId> sites;
-      SmallVector<std::optional<double>> values;
-      for (auto operand : call.getOperands()) {
-        if (operand.getType().isF64()) {
-          values.push_back(mqt::valueToDouble(operand));
-        } else if (auto site = operand.getDefiningOp<qc::StaticOp>()) {
-          sites.push_back(static_cast<CompilerTarget::SiteId>(site.getIndex()));
-        } else {
-          return call.emitError("native QIR gates require static target sites");
-        }
-      }
-      const auto* capability =
-          target->findNativeCall(name, sites.size(), values, sites);
-      if (capability == nullptr) {
-        return call.emitError("external gate is not native for the target: ")
-               << name;
-      }
-      call->setAttr(qir::QIR_NATIVE_NAME_ATTR,
-                    StringAttr::get(ctx, (Twine("__quantum__qis__") +
-                                          capability->name() + "__body")
-                                             .str()));
-    }
     auto* existing = moduleOp.lookupSymbol(symbol);
     if (existing != nullptr && existing != function) {
       auto declaration = dyn_cast<func::FuncOp>(existing);
@@ -899,7 +873,10 @@ nameOpaqueQIRGates(ModuleOp moduleOp,
       }
     }
     const auto symbolAttr = StringAttr::get(ctx, symbol);
-    renames[function.getSymNameAttr()] = symbolAttr;
+    renames[function.getSymNameAttr()] = {
+        source ? source : function.getSymNameAttr(),
+        symbolAttr,
+    };
     if (existing != nullptr && existing != function) {
       function.erase();
       continue;
@@ -910,19 +887,54 @@ nameOpaqueQIRGates(ModuleOp moduleOp,
     }
     named.insert(function);
   }
-  // Rename all uses in one walk instead of one module walk per function.
+  const auto nameNativeCall = [&](func::CallOp call,
+                                  StringRef name) -> LogicalResult {
+    SmallVector<CompilerTarget::SiteId> sites;
+    SmallVector<std::optional<double>> values;
+    for (auto operand : call.getOperands()) {
+      if (operand.getType().isF64()) {
+        values.push_back(mqt::valueToDouble(operand));
+      } else if (auto site = operand.getDefiningOp<qc::StaticOp>()) {
+        sites.push_back(static_cast<CompilerTarget::SiteId>(site.getIndex()));
+      } else {
+        return call.emitError("native QIR gates require static target sites");
+      }
+    }
+    const auto* capability =
+        target->findNativeCall(name, sites.size(), values, sites);
+    if (capability == nullptr) {
+      return call.emitError("external gate is not native for the target: ")
+             << name;
+    }
+    call->setAttr(
+        qir::QIR_NATIVE_NAME_ATTR,
+        StringAttr::get(
+            ctx,
+            (Twine("__quantum__qis__") + capability->name() + "__body").str()));
+
+    return success();
+  };
+
+  // Validate calls by their source name before rewriting all symbol uses.
   AttrTypeReplacer replacer;
   replacer.addReplacement(
       [&](FlatSymbolRefAttr reference) -> std::optional<Attribute> {
-        if (auto renamed = renames.lookup(reference.getAttr())) {
+        if (auto renamed = renames.lookup(reference.getAttr()).symbol) {
           return FlatSymbolRefAttr::get(renamed);
         }
         return std::nullopt;
       });
-  replacer.recursivelyReplaceElementsIn(moduleOp, /*replaceAttrs=*/true,
-                                        /*replaceLocs=*/false,
-                                        /*replaceTypes=*/false);
-  return success();
+  auto walk = moduleOp.walk([&](Operation* op) {
+    if (auto call = dyn_cast<func::CallOp>(op); target && call) {
+      if (auto source = renames.lookup(call.getCalleeAttr().getAttr()).source;
+          source && failed(nameNativeCall(call, source.getValue()))) {
+        return WalkResult::interrupt();
+      }
+    }
+    replacer.replaceElementsIn(op);
+    return WalkResult::advance();
+  });
+  return failure(walk.wasInterrupted());
 }
 
 SmallVector<cbit::StoreOp> getFusedStores(qc::MeasureOp measure) {
@@ -940,17 +952,9 @@ SmallVector<cbit::StoreOp> getFusedStores(qc::MeasureOp measure) {
 /// Static QIR result IDs have no specified initial value.
 static void initializeWritableRegister(cbit::AllocOp alloc,
                                        OpBuilder& builder) {
-  DenseSet<int64_t> assigned;
-  for (auto* user : alloc->getUsers()) {
-    auto store = dyn_cast<cbit::StoreOp>(user);
-    if (!store || store->getBlock() != alloc->getBlock()) {
-      // A read or forwarded handle may observe the register before a store.
-      assigned.clear();
-      break;
-    }
-    if (auto index = getConstantIntValue(store.getIndex())) {
-      assigned.insert(*index);
-    }
+  llvm::SmallDenseSet<int64_t> assigned;
+  if (!cbit::mayObserveInitialZero(alloc, &assigned)) {
+    return;
   }
   builder.setInsertionPointAfter(alloc);
   Value zero;
@@ -965,6 +969,38 @@ static void initializeWritableRegister(cbit::AllocOp alloc,
   }
 }
 
+void visitForwardedCBitRegisters(Operation* op,
+                                 function_ref<void(Value, Value)> visit) {
+  if (auto select = dyn_cast<arith::SelectOp>(op)) {
+    if (isa<cbit::RegisterType>(select.getType())) {
+      visit(select.getTrueValue(), select.getResult());
+      visit(select.getFalseValue(), select.getResult());
+    }
+  } else if (auto branch = dyn_cast<BranchOpInterface>(op)) {
+    for (auto [i, successor] : llvm::enumerate(op->getSuccessors())) {
+      auto operands = branch.getSuccessorOperands(i);
+      auto args = successor->getArguments().drop_front(
+          operands.getProducedOperandCount());
+      for (auto [source, dest] :
+           llvm::zip_equal(operands.getForwardedOperands(), args)) {
+        if (isa<cbit::RegisterType>(dest.getType())) {
+          visit(source, dest);
+        }
+      }
+    }
+  } else if (auto regions = dyn_cast<RegionBranchOpInterface>(op)) {
+    RegionBranchSuccessorMapping mapping;
+    regions.getSuccessorOperandInputMapping(mapping);
+    for (const auto& [operand, inputs] : mapping) {
+      if (isa<cbit::RegisterType>(operand->get().getType())) {
+        for (Value input : inputs) {
+          visit(operand->get(), input);
+        }
+      }
+    }
+  }
+}
+
 LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
                                       bool allowComputedOutputs) {
   auto funcOp = mqt::getEntryPoint(cast<ModuleOp>(moduleOp));
@@ -974,12 +1010,35 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     return memref && isa<QubitType>(memref.getElementType());
   };
   moduleOp->walk([&](Operation* operation) {
-    operation->removeAttr(qir::QIR_NATIVE_NAME_ATTR);
+    if (operation->getDiscardableAttr(qir::QIR_NATIVE_NAME_ATTR)) {
+      operation->removeDiscardableAttr(qir::QIR_NATIVE_NAME_ATTR);
+    }
+    if (operation->getDiscardableAttr(QIR_FUSED_STORE_ATTR)) {
+      operation->removeDiscardableAttr(QIR_FUSED_STORE_ATTR);
+    }
     if (isa<cbit::AllocOp, MeasureOp>(operation) &&
         operation->getParentOfType<func::FuncOp>() != funcOp) {
       operation->emitError("QIR conversion requires measurements and CBit "
                            "allocations in the entry function");
       hasInvalidMemory = true;
+    }
+
+    if (auto alloc = dyn_cast<memref::AllocOp>(operation);
+        alloc && isa<QubitType>(alloc.getType().getElementType()) &&
+        alloc.getType().getRank() != 1 &&
+        alloc->getParentOfType<func::FuncOp>() == funcOp) {
+      alloc.emitError(
+          "QIR conversion only supports one-dimensional qc.qubit registers");
+      hasInvalidMemory = true;
+    }
+    if (auto alloc = dyn_cast<cbit::AllocOp>(operation)) {
+      auto& reg = state.cregs[operation];
+      reg.record = false;
+      reg.size = alloc.getType().getWidth();
+      if (auto name = alloc->getAttrOfType<StringAttr>(
+              mqt::MQTDialect::RegisterNameAttrHelper::getNameStr())) {
+        reg.label = name.str();
+      }
     }
 
     // Quantum registers lower to pointers. Passing one to an operation
@@ -1050,30 +1109,6 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   DominanceInfo dominance(funcOp);
   IRRewriter rewriter(moduleOp->getContext());
 
-  funcOp.walk([&](memref::AllocOp allocOp) {
-    const auto type = allocOp.getType();
-    if (isa<QubitType>(type.getElementType()) && type.getRank() != 1) {
-      allocOp.emitError(
-          "QIR conversion only supports one-dimensional qc.qubit registers");
-      hasInvalidMemory = true;
-    }
-  });
-
-  funcOp.walk([&](cbit::AllocOp allocOp) {
-    state.cregIndices[allocOp.getOperation()] = state.cregs.size();
-    auto& reg = state.cregs.emplace_back();
-    reg.record = false;
-    if (const auto name = allocOp->getAttrOfType<StringAttr>(
-            mqt::MQTDialect::RegisterNameAttrHelper::getNameStr())) {
-      reg.label = name.str();
-    }
-    const auto size = allocOp.getResult().getType().getWidth();
-    reg.size = size;
-  });
-
-  if (hasInvalidMemory) {
-    return failure();
-  }
   size_t registerCount = 0;
   SmallVector<Value> scalarOutputs;
   for (auto operand : returnOp.getOperands()) {
@@ -1086,9 +1121,9 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
                           .value = Value{},
                       });
       state.returnedOutputs.push_back(definition);
-    } else if (const auto it = state.cregIndices.find(definition);
-               it != state.cregIndices.end()) {
-      auto& reg = state.cregs[it->second];
+    } else if (auto* const it = state.cregs.find(definition);
+               it != state.cregs.end()) {
+      auto& reg = it->second;
       if (!reg.record) {
         if (reg.label.empty()) {
           reg.label = "c" + std::to_string(registerCount);
@@ -1109,28 +1144,63 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     }
   }
 
-  if (allowComputedOutputs && !state.useWritableResults) {
-    funcOp.walk([&](cbit::StoreOp storeOp) {
-      auto allocOp = storeOp.getReg().getDefiningOp<cbit::AllocOp>();
-      if (allocOp && !storeOp.getValue().getDefiningOp<MeasureOp>()) {
-        auto& reg = state.cregs[state.cregIndices.at(allocOp.getOperation())];
-        reg.booleanStorage = reg.record;
+  std::optional<llvm::EquivalenceClasses<Value>> aliases;
+  const auto useBooleanStorage = [&](Value reg) {
+    auto& output = state.lookupRegister(reg.getDefiningOp());
+    if (output.booleanStorage) {
+      return;
+    }
+    output.booleanStorage = true;
+    if (llvm::all_of(reg.getUsers(), [](Operation* user) {
+          return isa<cbit::StoreOp, cbit::LoadOp, func::ReturnOp>(user);
+        })) {
+      return;
+    }
+    if (!aliases) {
+      aliases.emplace();
+      funcOp.walk([&](Operation* op) {
+        visitForwardedCBitRegisters(op, [&](Value source, Value dest) {
+          aliases->unionSets(source, dest);
+        });
+      });
+    }
+    for (Value alias : aliases->members(reg)) {
+      if (auto* const it = state.cregs.find(alias.getDefiningOp());
+          it != state.cregs.end() && it->second.record) {
+        it->second.booleanStorage = true;
       }
-    });
+    }
+  };
+
+  if (allowComputedOutputs && !state.useWritableResults) {
+    for (const auto& [alloc, reg] : state.cregs) {
+      if (!reg.record || reg.booleanStorage) {
+        continue;
+      }
+      const bool hasComputedStore =
+          llvm::any_of(alloc->getUsers(), [](Operation* user) {
+            auto store = dyn_cast<cbit::StoreOp>(user);
+            return store && !store.getValue().getDefiningOp<MeasureOp>();
+          });
+      if (hasComputedStore ||
+          cbit::mayObserveInitialZero(cast<cbit::AllocOp>(alloc))) {
+        useBooleanStorage(alloc->getResult(0));
+      }
+    }
   }
 
-  const auto preserveStore = [&](size_t registerIndex) {
+  const auto preserveStore = [&](Value reg) {
     if (!allowComputedOutputs) {
       return false;
     }
     if (!state.useWritableResults) {
-      state.cregs[registerIndex].booleanStorage = true;
+      useBooleanStorage(reg);
     }
     return true;
   };
 
   // Destination register and index of each fused measurement.
-  DenseMap<Operation*, std::pair<size_t, Value>> destinations;
+  DenseMap<Operation*, std::pair<Value, Value>> destinations;
   DenseMap<Block*, DenseSet<Operation*>> fusionCandidates;
   funcOp.walk([&](cbit::StoreOp storeOp) {
     auto allocOp = storeOp.getReg().getDefiningOp<cbit::AllocOp>();
@@ -1144,9 +1214,8 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       hasInvalidMemory = true;
       return;
     }
-    const auto registerIndex = state.cregIndices.at(allocOp.getOperation());
-    if (!state.cregs[registerIndex].record ||
-        state.cregs[registerIndex].booleanStorage) {
+    const auto& reg = state.lookupRegister(allocOp);
+    if (!reg.record || reg.booleanStorage) {
       return;
     }
     auto measureOp = storeOp.getValue().getDefiningOp<MeasureOp>();
@@ -1178,7 +1247,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
                                                measureOp, dominance));
     }
     if (!canFuse) {
-      if (preserveStore(registerIndex)) {
+      if (preserveStore(storeOp.getReg())) {
         return;
       }
       storeOp.emitError("QIR output cannot fuse this measurement/store pair: "
@@ -1189,11 +1258,11 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       return;
     }
     const auto destination =
-        std::pair<size_t, Value>{registerIndex, storeOp.getIndex()};
+        std::pair<Value, Value>{storeOp.getReg(), storeOp.getIndex()};
     const auto [it, inserted] =
         destinations.try_emplace(measureOp.getOperation(), destination);
     if (!inserted && it->second != destination) {
-      if (preserveStore(registerIndex)) {
+      if (preserveStore(storeOp.getReg())) {
         return;
       }
       storeOp.emitError("a measurement result cannot be stored in multiple "
@@ -1205,17 +1274,17 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   if (hasInvalidMemory) {
     return failure();
   }
-  DenseSet<size_t> sharedRegisters;
+  DenseSet<Value> sharedRegisters;
   for (auto* measurement : llvm::make_first_range(state.measuredResults)) {
     if (auto it = destinations.find(measurement); it != destinations.end()) {
       sharedRegisters.insert(it->second.first);
     }
   }
   if (!sharedRegisters.empty()) {
-    DenseMap<std::pair<size_t, int64_t>, Operation*> storedMeasurements;
-    DenseSet<size_t> dynamicStores;
+    DenseMap<std::pair<Value, int64_t>, Operation*> storedMeasurements;
+    DenseSet<Value> dynamicStores;
     for (auto store : consumedStores) {
-      const auto reg = state.cregIndices.at(store.getReg().getDefiningOp());
+      auto reg = store.getReg();
       if (!sharedRegisters.contains(reg)) {
         continue;
       }
@@ -1255,8 +1324,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   }
 
   llvm::erase_if(consumedStores, [&](cbit::StoreOp store) {
-    return state.cregs[state.cregIndices.at(store.getReg().getDefiningOp())]
-        .booleanStorage;
+    return state.lookupRegister(store.getReg().getDefiningOp()).booleanStorage;
   });
 
   OpBuilder builder(returnOp);
@@ -1276,12 +1344,13 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     storeOp->setAttr(QIR_FUSED_STORE_ATTR, rewriter.getUnitAttr());
   }
   if (state.useWritableResults) {
-    funcOp.walk([&](cbit::AllocOp alloc) {
-      if (state.cregs[state.cregIndices.at(alloc)].record &&
+    for (const auto& [operation, reg] : state.cregs) {
+      auto alloc = cast<cbit::AllocOp>(operation);
+      if (reg.record &&
           alloc.getInitialization() == cbit::Initialization::Zero) {
         initializeWritableRegister(alloc, builder);
       }
-    });
+    }
   }
   return success();
 }

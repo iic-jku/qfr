@@ -12,17 +12,18 @@
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
 
+#include "Dense.hpp"
 #include "Result.hpp"
 #include "register_dd_export.hpp"
 
 #include "nanobind/nanobind.h"
-#include "nanobind/ndarray.h"
 #include "nanobind/stl/complex.h" // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"  // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/vector.h"  // NOLINT(misc-include-cleaner)
 
 #include <complex>
 #include <cstddef>
+#include <limits>
 #include <memory>
 
 namespace mqt {
@@ -33,41 +34,30 @@ using namespace nb::literals;
 using bindings::bindResult;
 using bindings::unwrap;
 
-using Matrix = nb::ndarray<nb::numpy, std::complex<dd::fp>, nb::ndim<2>>;
-
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-Matrix getMatrix(const dd::mEdge& m, const size_t numQubits,
-                 const dd::fp threshold) {
-  unwrap(m.checkWidth(numQubits));
-  if (numQubits > 20U) {
-    throw nb::value_error("num_qubits exceeds the 20-qubit dense matrix limit");
+DenseMatrix toDenseMatrix(const dd::MatrixDD& matrix, size_t numQubits,
+                          dd::fp threshold) {
+  if (numQubits >= std::numeric_limits<size_t>::digits) {
+    throw nb::value_error("dense unitary dimensions exceed addressable memory");
   }
 
-  if (numQubits == 0U) {
-    auto dataPtr = std::make_unique<std::complex<dd::fp>>(m.w);
-    auto* const data = dataPtr.get();
-    const nb::capsule owner(data, [](void* ptr) noexcept {
-      delete static_cast<std::complex<dd::fp>*>(ptr);
-    });
-    [[maybe_unused]] const auto* const releasedDataPtr = dataPtr.release();
-    return Matrix(data, {1, 1}, owner);
+  const size_t dim = size_t{1} << numQubits;
+  if (dim >
+      std::numeric_limits<size_t>::max() / sizeof(std::complex<dd::fp>) / dim) {
+    throw nb::value_error("dense unitary dimensions exceed addressable memory");
   }
-
-  const auto dim = 1ULL << numQubits;
   auto dataPtr = std::make_unique<dd::CVec>(dim * dim);
+  auto* const data = dataPtr->data();
   unwrap(dd::traverseMatrix(
-      m, std::complex<dd::fp>{1., 0.}, 0ULL, 0ULL,
-      [&dataPtr, dim](const std::size_t i, const std::size_t j,
-                      const std::complex<dd::fp>& c) {
-        (*dataPtr)[(i * dim) + j] = c;
+      matrix, std::complex<dd::fp>{1., 0.}, 0ULL, 0ULL,
+      [&dataPtr, dim](size_t i, size_t j, const std::complex<dd::fp>& value) {
+        (*dataPtr)[(i * dim) + j] = value;
       },
       numQubits, threshold));
-  auto* const data = dataPtr->data();
   const nb::capsule owner(dataPtr.get(), [](void* ptr) noexcept {
     delete static_cast<dd::CVec*>(ptr);
   });
   [[maybe_unused]] const auto* const releasedDataPtr = dataPtr.release();
-  return Matrix(data, {dim, dim}, owner);
+  return DenseMatrix(data, {dim, dim}, owner);
 }
 
 // NOLINTNEXTLINE(misc-use-internal-linkage)
@@ -113,8 +103,18 @@ Args:
 Returns:
     The entry of the matrix.)pb");
 
-  mat.def("get_matrix", &getMatrix, "num_qubits"_a, "threshold"_a = 0.,
-          R"pb(Get the matrix represented by the DD.
+  mat.def(
+      "get_matrix",
+      [](const dd::mEdge& m, size_t numQubits, dd::fp threshold) {
+        unwrap(m.checkWidth(numQubits));
+        if (numQubits > 20U) {
+          throw nb::value_error(
+              "num_qubits exceeds the 20-qubit dense matrix limit");
+        }
+        return toDenseMatrix(m, numQubits, numQubits == 0 ? 0. : threshold);
+      },
+      "num_qubits"_a, "threshold"_a = 0.,
+      R"pb(Get the matrix represented by the DD.
 
 Args:
     num_qubits: The number of qubits; must cover the matrix DD and be at most 20.

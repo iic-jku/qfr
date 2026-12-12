@@ -1245,6 +1245,9 @@ TEST(CompilerTargetTest, PreservesParameterBounds) {
 }
 
 TEST(CompilerTargetTest, RejectsInvalidFixedParameters) {
+  expectInvalid(OperationCapability::create("pulse", 1, 1, {}, std::nullopt,
+                                            std::nullopt, {}, "gpi"),
+                "A native gate alias must use its reported name");
   expectInvalid(
       OperationCapability::create("rx", 1, 1, {}, std::nullopt, std::nullopt,
                                   {0., 1.}),
@@ -1382,6 +1385,14 @@ TEST(CompilerTargetTest, SnapshotsNativePulseSignatures) {
   const auto target =
       valid(Target::create(1, Connectivity::allToAll(),
                            NativeOperations::fromOperations({gpi, gpi2})));
+  EXPECT_NE(target.findNativeCall("gpi", 1, {0.0}, std::nullopt), nullptr);
+  EXPECT_EQ(
+      target.findNativeCall("gpi", 1, {std::numbers::pi, 0.0}, std::nullopt),
+      nullptr);
+  EXPECT_EQ(target.findNativeCall("r", 1, {0.0}, std::nullopt), nullptr);
+  EXPECT_EQ(
+      target.findNativeCall("r", 1, {std::numbers::pi, 0.0}, std::nullopt),
+      nullptr);
   ASSERT_TRUE(target.synthesisBasis());
   EXPECT_EQ(target.synthesisBasis()->singleQubit,
             Target::SingleQubitBasis::GPI);

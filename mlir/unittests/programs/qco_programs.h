@@ -1392,8 +1392,8 @@ Value invPowReordered(QCOProgramBuilder& b);
 /// qubits.
 Value invPowReorderedRef(QCOProgramBuilder& b);
 
-/// Creates a nested pow with an integral outer exponent whose inner pow aliases
-/// the outer pow's qubits in swapped order.
+/// Square a nested power that uses two qubits in reverse order and leaves
+/// the third qubit idle.
 Value mergeNestedPowReordered(QCOProgramBuilder& b);
 
 /// Creates the reference for mergeNestedPowReordered: pow(1.0) over the swapped

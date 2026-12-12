@@ -46,7 +46,6 @@
 #include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
-#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Rewrite/FrozenRewritePatternSet.h"
 #include "mlir/Rewrite/PatternApplicator.h"
@@ -98,7 +97,7 @@ resolveRegisterMeasurement(LoweringState& state, MeasureOp op,
     return failure();
   }
   const auto& results =
-      state.cregs[state.cregIndices.at(store.getReg().getDefiningOp())].results;
+      state.lookupRegister(store.getReg().getDefiningOp()).results;
   if (*indexValue < 0 || static_cast<size_t>(*indexValue) >= results.size()) {
     op->emitError("classical-register measurement index is out of bounds");
     return failure();
@@ -122,12 +121,12 @@ struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
   matchAndRewrite(cbit::AllocOp op, OpAdaptor /*adaptor*/,
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = getState();
-    const auto it = state.cregIndices.find(op.getOperation());
-    if (it == state.cregIndices.end()) {
+    auto* const it = state.cregs.find(op.getOperation());
+    if (it == state.cregs.end()) {
       return op.emitError(
           "QIR conversion requires CBit allocations in the entry function");
     }
-    auto& reg = state.cregs[it->second];
+    auto& reg = it->second;
     const auto* size = std::get_if<int64_t>(&reg.size);
     if (size == nullptr) {
       op.emitError(
@@ -447,8 +446,8 @@ constexpr uint32_t MIXED_CBIT_REGISTER =
 static LogicalResult prepareCBitRegisterAccesses(Operation* moduleOp,
                                                  LoweringState& state) {
   // Output recording and fused stores need no register-access analysis.
-  if (llvm::none_of(state.cregIndices, [&](const auto& entry) {
-        const auto& reg = state.cregs[entry.second];
+  if (llvm::none_of(state.cregs, [&](const auto& entry) {
+        const auto& reg = entry.second;
         return reg.record && !reg.booleanStorage &&
                llvm::any_of(entry.first->getUsers(), [&](Operation* user) {
                  return !user->hasAttr(QIR_FUSED_STORE_ATTR);
@@ -457,46 +456,25 @@ static LogicalResult prepareCBitRegisterAccesses(Operation* moduleOp,
     return success();
   }
   DenseMap<Value, SmallVector<Value>> forwardedRegisters;
-  moduleOp->walk([&](Operation* operation) {
-    for (auto& region : operation->getRegions()) {
-      for (auto& block : region) {
-        for (auto argument : block.getArguments()) {
-          if (!isa<cbit::RegisterType>(argument.getType())) {
-            continue;
-          }
-          for (auto& edge : block.getUses()) {
-            auto branch = dyn_cast<BranchOpInterface>(edge.getOwner());
-            if (!branch) {
-              continue;
-            }
-            auto operands =
-                branch.getSuccessorOperands(edge.getOperandNumber());
-            if (argument.getArgNumber() >= operands.size() ||
-                operands.isOperandProduced(argument.getArgNumber())) {
-              continue;
-            }
-            if (auto incoming = operands[argument.getArgNumber()]) {
-              forwardedRegisters[incoming].push_back(argument);
-            }
-          }
-        }
+  SmallVector<std::pair<Operation*, Value>> accesses;
+  moduleOp->walk([&](Operation* op) {
+    if (auto load = dyn_cast<cbit::LoadOp>(op)) {
+      accesses.emplace_back(op, load.getReg());
+    } else if (auto store = dyn_cast<cbit::StoreOp>(op)) {
+      if (!op->hasAttr(QIR_FUSED_STORE_ATTR)) {
+        accesses.emplace_back(op, store.getReg());
       }
-    }
-  });
-  moduleOp->walk([&](arith::SelectOp selectOp) {
-    if (isa<cbit::RegisterType>(selectOp.getType())) {
-      forwardedRegisters[selectOp.getTrueValue()].push_back(
-          selectOp.getResult());
-      forwardedRegisters[selectOp.getFalseValue()].push_back(
-          selectOp.getResult());
+    } else {
+      visitForwardedCBitRegisters(op, [&](Value source, Value dest) {
+        forwardedRegisters[source].push_back(dest);
+      });
     }
   });
 
   DenseMap<Value, uint32_t> representations;
   SmallVector<Value> worklist;
-  for (const auto& [allocation, index] : state.cregIndices) {
+  for (const auto& [allocation, reg] : state.cregs) {
     auto value = allocation->getResult(0);
-    const auto& reg = state.cregs[index];
     representations[value] = reg.record && !reg.booleanStorage
                                  ? RETURNED_CBIT_REGISTER
                                  : LOCAL_CBIT_REGISTER;
@@ -520,40 +498,22 @@ static LogicalResult prepareCBitRegisterAccesses(Operation* moduleOp,
   }
 
   bool hasInvalidAccess = false;
-  const auto prepareRead = [&](Operation* operation, Value reg) {
+  for (auto [op, reg] : accesses) {
     const auto representation = representations.lookup(reg);
     if (representation == MIXED_CBIT_REGISTER) {
-      operation->emitOpError(
-          "adaptive QIR conversion cannot merge returned and local CBit "
-          "registers");
+      op->emitOpError("adaptive QIR conversion cannot merge returned and "
+                      "local CBit registers");
       hasInvalidAccess = true;
     } else if (representation == RETURNED_CBIT_REGISTER) {
-      state.returnedCBitAccesses.insert(operation);
-    }
-  };
-  moduleOp->walk(
-      [&](cbit::LoadOp loadOp) { prepareRead(loadOp, loadOp.getReg()); });
-  moduleOp->walk([&](cbit::StoreOp storeOp) {
-    if (storeOp->hasAttr(QIR_FUSED_STORE_ATTR)) {
-      return;
-    }
-    const auto representation = representations.lookup(storeOp.getReg());
-    if (representation == MIXED_CBIT_REGISTER) {
-      storeOp.emitOpError(
-          "adaptive QIR conversion cannot merge returned and local CBit "
-          "registers");
-      hasInvalidAccess = true;
-    } else if (representation == RETURNED_CBIT_REGISTER) {
-      if (state.useWritableResults) {
-        state.returnedCBitAccesses.insert(storeOp);
-        return;
+      if (isa<cbit::StoreOp>(op) && !state.useWritableResults) {
+        op->emitOpError("adaptive QIR conversion does not support "
+                        "non-measurement writes to returned CBit registers");
+        hasInvalidAccess = true;
+      } else {
+        state.returnedCBitAccesses.insert(op);
       }
-      storeOp.emitOpError(
-          "adaptive QIR conversion does not support non-measurement writes "
-          "to returned CBit registers");
-      hasInvalidAccess = true;
     }
-  });
+  }
   return success(!hasInvalidAccess);
 }
 
@@ -574,7 +534,7 @@ static Value resolveRegisterMeasurement(LoweringState& state, MeasureOp op,
     return nullptr;
   }
   auto store = stores.front();
-  auto& reg = state.cregs[state.cregIndices.at(store.getReg().getDefiningOp())];
+  auto& reg = state.lookupRegister(store.getReg().getDefiningOp());
   assert(reg.array && "result array must be allocated");
   auto index = rewriter.getRemappedValue(store.getIndex());
   for (auto fused : stores) {
@@ -626,12 +586,12 @@ struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
   matchAndRewrite(cbit::AllocOp op, OpAdaptor /*adaptor*/,
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = getState();
-    const auto it = state.cregIndices.find(op.getOperation());
-    if (it == state.cregIndices.end()) {
+    auto* const it = state.cregs.find(op.getOperation());
+    if (it == state.cregs.end()) {
       return op.emitError(
           "QIR conversion requires CBit allocations in the entry function");
     }
-    auto& reg = state.cregs[it->second];
+    auto& reg = it->second;
 
     auto loc = op.getLoc();
     auto* ctx = op.getContext();
@@ -674,7 +634,6 @@ struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
       store->setAttr(QIR_RESULT_STORE_ATTR, rewriter.getUnitAttr());
     }
 
-    state.resultArrays.insert(array);
     reg.array = array;
 
     rewriter.replaceOp(op, array);
@@ -737,10 +696,9 @@ struct ConvertCBitStoreOp final : StatefulOpConversionPattern<cbit::StoreOp> {
           op, declaration, ValueRange{adaptor.getValue(), result});
       return success();
     }
-    if (getState().resultArrays.contains(adaptor.getReg())) {
-      return op.emitError(
-          "non-measurement stores to returned CBit registers are not "
-          "supported by QIR conversion");
+    if (op->hasAttr(QIR_FUSED_STORE_ATTR)) {
+      // The measurement pattern owns this store.
+      return failure();
     }
     const auto ptrType = LLVM::LLVMPointerType::get(getContext());
     auto elementptr = LLVM::GEPOp::create(
@@ -1141,7 +1099,7 @@ static void ensureBlocks(LLVM::LLVMFuncOp main, LoweringState& state) {
 /// Reserve static result IDs for returned result registers.
 static LogicalResult reserveRegisterResults(ModuleOp moduleOp,
                                             LoweringState& state) {
-  for (auto& reg : state.cregs) {
+  for (auto& reg : state.cregs.values()) {
     if (!reg.record || reg.booleanStorage) {
       continue;
     }

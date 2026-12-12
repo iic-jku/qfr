@@ -8,6 +8,7 @@
 
 add_mlir_library(
   MLIRSupportMQT
+  EXCLUDE_FROM_LIBMLIR
   IntegerExpressions.cpp
   Passes.cpp
   PrettyPrinting.cpp

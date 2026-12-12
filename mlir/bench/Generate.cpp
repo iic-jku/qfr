@@ -34,13 +34,13 @@ using namespace mlir;
     const llvm::StringRef name,
     const llvm::function_ref<SmallVector<Value>(qc::QCProgramBuilder&)>& emit) {
   auto context = createCompilerContext();
-  auto moduleOp = qc::QCProgramBuilder::build(context.get(), emit);
-  if (!moduleOp) {
-    llvm::errs() << name << ": failed to build the module\n";
+  qc::QCProgramBuilder builder(context.get());
+  builder.initialize();
+  auto results = emit(builder);
+  if (results.empty()) {
     return failure();
   }
-
-  auto program = QCProgram::fromModule(context, std::move(moduleOp));
+  auto program = QCProgram::fromModule(context, builder.finalize(results));
   if (failed(program) || failed(program->cleanup())) {
     llvm::errs() << name << ": failed to clean up the module\n";
     return failure();

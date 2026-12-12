@@ -50,7 +50,7 @@ TEST(Shor, ValidatesParametersAndPhaseWidth) {
 TEST(Shor, RecoversOnlyVerifiedFactorsAndWeightsShots) {
   const auto benchmark = llvm::cantFail(Shor::create({.number = 21}));
   const auto evaluation = llvm::cantFail(
-      benchmark.evaluate({{"0010101011", 3}, {"0000000000", 1}}));
+      benchmark.evaluate({{"0010100110", 3}, {"0000000000", 1}}));
   EXPECT_EQ(evaluation.factors, (FactorPair{3, 7}));
   EXPECT_EQ(evaluation.shots, 4);
   EXPECT_DOUBLE_EQ(evaluation.successProbability, 0.75);

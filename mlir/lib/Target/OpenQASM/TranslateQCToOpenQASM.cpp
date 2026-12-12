@@ -501,6 +501,11 @@ private:
                                            : GateAvailability::StandardLibrary);
   }
 
+  // These spellings have phase conventions that differ from QC.
+  [[nodiscard]] static bool hasSpecialUPhase(StringRef name) {
+    return name == "U" || name == "u2" || name == "u3";
+  }
+
   [[nodiscard]] bool hasCompatibleNativeMeaning(
       const CompilerTarget::OperationCapability& operation) const {
     const auto* declared = openqasm::frontend::lookupGate(operation.name());
@@ -540,6 +545,20 @@ private:
     return success();
   }
 
+  static void emitGateOperands(llvm::raw_ostream& stream,
+                               ArrayRef<std::string> parameters,
+                               ArrayRef<std::string> qubits) {
+    if (!parameters.empty()) {
+      stream << '(';
+      llvm::interleaveComma(parameters, stream);
+      stream << ')';
+    }
+    if (!qubits.empty()) {
+      stream << ' ';
+      llvm::interleaveComma(qubits, stream);
+    }
+  }
+
   void emitOpaqueDeclarations(llvm::raw_ostream& stream) {
     SmallVector<StringRef> names;
     for (const auto& entry : opaqueSignatures_) {
@@ -557,10 +576,8 @@ private:
         qubits.push_back((Twine("q") + Twine(index)).str());
       }
       stream << "opaque " << name;
-      if (!parameters.empty()) {
-        stream << '(' << llvm::join(parameters, ", ") << ')';
-      }
-      stream << ' ' << llvm::join(qubits, ", ") << ";\n";
+      emitGateOperands(stream, parameters, qubits);
+      stream << ";\n";
     }
   }
 
@@ -856,23 +873,17 @@ private:
       if (!externalGateNames_.insert(name).second) {
         return fail(declaration, "external gate names must be unique");
       }
-      const auto parameterCount =
-          llvm::count_if(declaration.getArgumentTypes(),
-                         [](Type type) { return type.isF64(); });
-      const auto* gate = openqasm::frontend::lookupGate(name);
-      if (gate != nullptr && isIncludedGate(*gate)) {
+      if (const auto* gate = openqasm::frontend::lookupGate(name);
+          gate != nullptr && isIncludedGate(*gate)) {
+        const auto parameterCount =
+            llvm::count_if(declaration.getArgumentTypes(),
+                           [](Type type) { return type.isF64(); });
         if (!std::cmp_equal(parameterCount, gate->parameterCount) ||
             declaration.getNumArguments() !=
                 gate->parameterCount + gate->qubitCount()) {
           return fail(declaration,
                       "external gate conflicts with its OpenQASM signature");
         }
-      } else if (version2_ && failed(recordOpaqueGate(
-                                  name, static_cast<size_t>(parameterCount),
-                                  declaration.getNumArguments() -
-                                      static_cast<size_t>(parameterCount),
-                                  declaration))) {
-        return failure();
       }
       gateNames_.try_emplace(declaration, name.str());
       usedNames.insert(name);
@@ -939,41 +950,6 @@ private:
     return success();
   }
 
-  [[nodiscard]] static bool initializationIsOverwritten(cbit::AllocOp alloc) {
-    auto* block = alloc->getBlock();
-    SmallVector<Operation*> users;
-    for (auto* user : alloc.getResult().getUsers()) {
-      auto* ancestor = block->findAncestorOpInBlock(*user);
-      if (ancestor == nullptr) {
-        return false;
-      }
-      users.push_back(ancestor);
-    }
-    llvm::sort(users, [](Operation* lhs, Operation* rhs) {
-      return lhs->isBeforeInBlock(rhs);
-    });
-    llvm::SmallBitVector written(alloc.getResult().getType().getWidth());
-    for (auto* user : users) {
-      if (isa<cbit::WriteOp>(user)) {
-        return true;
-      }
-      auto store = dyn_cast<cbit::StoreOp>(user);
-      if (!store || store.getReg() != alloc.getResult()) {
-        return false;
-      }
-      const auto index = getConstantIntValue(store.getIndex());
-      if (!index || *index < 0 ||
-          std::cmp_greater_equal(*index, written.size())) {
-        return false;
-      }
-      written.set(static_cast<size_t>(*index));
-      if (written.all()) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   [[nodiscard]] StringRef registerNameHint(Location loc) const {
     const auto location = dyn_cast<NameLoc>(loc);
     if (!location) {
@@ -1008,11 +984,9 @@ private:
             isOutput ? outputName(requested) : classicalRegisterName(requested),
         .width = width,
         .output = isOutput,
-        .initialization =
-            alloc.getInitialization() == cbit::Initialization::Zero &&
-                    initializationIsOverwritten(alloc)
-                ? cbit::Initialization::Undefined
-                : alloc.getInitialization(),
+        .initialization = cbit::mayObserveInitialZero(alloc)
+                              ? cbit::Initialization::Zero
+                              : cbit::Initialization::Undefined,
     };
     resources.try_emplace(alloc.getResult(), std::move(resource));
     return success();
@@ -1364,10 +1338,8 @@ private:
       }
     });
 
-    if (!parameters.empty()) {
-      definitionOutput << '(' << llvm::join(parameters, ", ") << ')';
-    }
-    definitionOutput << ' ' << llvm::join(qubits, ", ") << " {\n";
+    emitGateOperands(definitionOutput, parameters, qubits);
+    definitionOutput << " {\n";
     definitionOutput.indent();
 
     llvm::SaveAndRestore outputGuard(output, &definitionOutput);
@@ -3139,8 +3111,12 @@ private:
           sites.size() == arity
               ? std::optional<ArrayRef<CompilerTarget::SiteId>>(sites)
               : std::nullopt,
-          [this](const auto& capability) {
-            return hasCompatibleNativeMeaning(capability);
+          [this, &call](const auto& capability) {
+            const auto name = capability.name();
+            return (name == call.symbol || (!hasSpecialUPhase(name) &&
+                                            !hasSpecialUPhase(call.symbol))) &&
+                   isValidIdentifier(name) &&
+                   hasCompatibleNativeMeaning(capability);
           });
       if (selected == nullptr) {
         return fail(operation, "external gate is not native for the target: " +
@@ -3236,9 +3212,7 @@ private:
           return false;
         }
       }
-      // Standard U-family spellings differ from QC by a phase.
-      return operation.name() != "U" && operation.name() != "u2" &&
-             operation.name() != "u3" &&
+      return !hasSpecialUPhase(operation.name()) &&
              hasCompatibleNativeMeaning(operation) &&
              (isValidIdentifier(operation.name()) ||
               (symbol == "gphase" && operation.name() == "gphase"));
@@ -3544,10 +3518,8 @@ private:
     llvm::raw_string_ostream definitionStream(definition);
     raw_indented_ostream definitionOutput(definitionStream);
     definitionOutput << "gate " << helperName;
-    if (!parameterNames.empty()) {
-      definitionOutput << '(' << llvm::join(parameterNames, ", ") << ')';
-    }
-    definitionOutput << ' ' << llvm::join(qubitNames, ", ") << " {\n";
+    emitGateOperands(definitionOutput, parameterNames, qubitNames);
+    definitionOutput << " {\n";
     definitionOutput.indent();
     llvm::SaveAndRestore outputGuard(output, &definitionOutput);
     for (auto* operation : unitaries) {
@@ -3570,7 +3542,7 @@ private:
   [[nodiscard]] LogicalResult emitGateStatement(const GateCall& call,
                                                 Operation* operation,
                                                 raw_indented_ostream& stream) {
-    StringSet<> qubits;
+    llvm::SmallDenseSet<StringRef, 4> qubits;
     for (const auto& qubit : call.qubits) {
       if (!qubits.insert(qubit).second) {
         return fail(operation,
@@ -3595,7 +3567,8 @@ private:
         }
       }
     }
-    if (version2_ && nativeTarget_ &&
+    if (version2_ &&
+        (nativeTarget_ || isa<func::CallOp, qc::CallOp>(operation)) &&
         failed(recordOpaqueGate(call.symbol, call.parameters.size(),
                                 call.qubits.size(), operation))) {
       return failure();
@@ -3604,12 +3577,7 @@ private:
       stream << "gphase(" << call.globalPhase << ");\n";
     }
     stream << call.modifiers << call.symbol;
-    if (!call.parameters.empty()) {
-      stream << '(' << llvm::join(call.parameters, ", ") << ')';
-    }
-    if (!call.qubits.empty()) {
-      stream << ' ' << llvm::join(call.qubits, ", ");
-    }
+    emitGateOperands(stream, call.parameters, call.qubits);
     stream << ";\n";
     return success();
   }

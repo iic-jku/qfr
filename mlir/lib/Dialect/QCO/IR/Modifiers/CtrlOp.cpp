@@ -214,7 +214,6 @@ struct ReduceCtrl final : OpRewritePattern<CtrlOp> {
       return success();
     }
 
-    // The remaining code explicitly handles GPhaseOp and nothing else
     auto gPhaseOp = dyn_cast<GPhaseOp>(innerOp);
     if (!gPhaseOp) {
       return failure();
@@ -222,26 +221,9 @@ struct ReduceCtrl final : OpRewritePattern<CtrlOp> {
 
     mqt::hoistSupportingOpsBefore(*op.getBody(), gPhaseOp, op, rewriter);
 
-    // Special case for single control: replace with a single POp
-    if (op.getNumControls() == 1) {
-      auto pOp = POp::create(rewriter, op.getLoc(), op.getInputControl(0),
-                             gPhaseOp.getTheta());
-      // The phase acts only on the control; every target passes through.
-      SmallVector<Value> outputs{pOp.getOutputQubit(0)};
-      llvm::append_range(outputs, op.getTargetsIn());
-      rewriter.replaceOp(op, outputs);
-      return success();
-    }
-
-    // The last control becomes the phase target, retaining its result position.
-    rewriter.replaceOpWithNewOp<CtrlOp>(
-        op, op.getControlsIn().drop_back(), op.getControlsIn().back(),
-        [&](Value target) -> Value {
-          return POp::create(rewriter, gPhaseOp.getLoc(), target,
-                             gPhaseOp.getTheta())
-              .getResult();
-        });
-
+    auto* relative = mqt::createControlledPhase<CtrlOp, POp>(
+        rewriter, op.getLoc(), op.getControlsIn(), gPhaseOp.getTheta());
+    rewriter.replaceOp(op, relative);
     return success();
   }
 };

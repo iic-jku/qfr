@@ -168,10 +168,14 @@ public:
   ///
   /// The reported name is retained verbatim while @ref canonicalName identifies
   /// its compiler operation. By default it is derived from the reported name;
-  /// an explicit override describes named instances such as rx_90. Operations
-  /// with no site tuples accept any valid placement. A two-site placement must
-  /// be a coupling. A nonempty list restricts operand order and placement.
-  /// Missing tuple calibration values inherit the operation defaults.
+  /// an explicit override describes named instances such as rx_90. A native
+  /// alias such as gpi must be the reported name so its call signature
+  /// survives target serialization.
+  ///
+  /// Operations without site tuples accept any valid placement. A two-site
+  /// placement must be a coupling. A nonempty list restricts operand order and
+  /// placement. Missing tuple calibration values inherit the operation
+  /// defaults.
   class OperationCapability {
   public:
     using ParameterBounds = std::pair<double, double>;
@@ -384,6 +388,8 @@ public:
     bool hasHalfTurn = true;
     /// Emit Z rotations as phase gates with their compensating global phase.
     bool phaseRotation = false;
+    /// Realize the X rotation in ZXZ as H RZ H.
+    bool xRotationViaHadamard = false;
 
     friend bool operator==(const SynthesisBasis&,
                            const SynthesisBasis&) = default;
@@ -501,6 +507,9 @@ public:
   [[nodiscard]] llvm::SmallVector<size_t>
   shortestPathBetween(size_t source, size_t target) const;
 
+  /// Borrow the sorted neighbors of a dense vertex on an explicit topology.
+  [[nodiscard]] llvm::ArrayRef<size_t> explicitNeighbours(size_t vertex) const;
+
   /// Invoke @p callback for every neighbour of a valid dense vertex.
   void forEachNeighbour(size_t vertex,
                         llvm::function_ref<void(size_t)> callback) const;
@@ -564,8 +573,8 @@ public:
                     nullptr) const;
 
   /// Resolve a receiver-defined call by its exact reported name when present.
-  /// A recognized native alias takes the parameters left open by its
-  /// definition. Other spellings use compiler operation matching.
+  /// A native alias requires its reported name and just the parameters
+  /// left open by its definition. Other gates allow compiler name matching.
   [[nodiscard]] const OperationCapability*
   findNativeCall(llvm::StringRef name, size_t arity,
                  llvm::ArrayRef<std::optional<double>> parameters,
@@ -605,6 +614,9 @@ public:
   /// The cached basis remains valid while this target or a copy exists.
   [[nodiscard]] const std::optional<SynthesisBasis>&
   synthesisBasis() const noexcept;
+
+  /// Whether each native capability covers every legal ordered placement.
+  [[nodiscard]] bool hasUniformOperationSupport() const noexcept;
 
   /// Return whether native operations or a synthesis basis cover unknown sites.
   [[nodiscard]] bool supportsIndexedSynthesis() const noexcept;

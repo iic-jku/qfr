@@ -362,6 +362,23 @@ static void expectSynthesizedMatrix(MLIRContext* ctx, const Matrix2x2& matrix,
 // Euler synthesis tests
 //===----------------------------------------------------------------------===//
 
+TEST(EulerSynthesisTest, UsesShortGpiSequencesForSpecialEulerAngles) {
+  TestFixture fx;
+  fx.setUp();
+  constexpr double pi = std::numbers::pi;
+  for (const auto& [gate, count] : {
+           std::pair{RZOp::unitaryMatrix(.7), 2U},
+           std::pair{HOp::getUnitaryMatrix(), 2U},
+           std::pair{ROp::unitaryMatrix(pi, .37), 1U},
+           std::pair{ROp::unitaryMatrix(-pi / 2., .37), 1U},
+       }) {
+    expectSynthesizedMatrix(fx.ctx(), gate, GPI,
+                            [count](func::FuncOp funcOp, const Matrix2x2&) {
+                              EXPECT_EQ(countOps<ROp>(funcOp), count);
+                            });
+  }
+}
+
 TEST_P(ZSXXShortcutTest, SynthesisMatchesGateCount) {
   TestFixture fx;
   fx.setUp();
@@ -786,7 +803,10 @@ expectedDirectSynthesisCounts(StringRef gate, SingleQubitBasis basis) {
     }
     return {.rz = 3, .sx = 2, .gphase = true};
   case GPI:
-    return {.r = 3, .gphase = gate == "p" || gate == "u" || gate == "u2"};
+    if (gate == "rz" || gate == "p" || gate == "u2") {
+      return {.r = 2, .gphase = true};
+    }
+    return {.r = 3, .gphase = gate == "u"};
   case XZX:
   case XYX:
   case R:
@@ -1641,6 +1661,13 @@ TEST(EulerSynthesisTest, PauliRotationsPreserveRuntimeAnglesAndFullPhase) {
   for (const auto basis : {ZYZ, ZXZ, XZX, ZSXX}) {
     bases.push_back({.singleQubit = basis, .phaseRotation = true});
   }
+  for (const bool phaseRotation : {false, true}) {
+    bases.push_back({
+        .singleQubit = ZXZ,
+        .phaseRotation = phaseRotation,
+        .xRotationViaHadamard = true,
+    });
+  }
   for (const auto gate : {
            CompilerTarget::GateKind::RX,
            CompilerTarget::GateKind::RY,
@@ -1683,7 +1710,9 @@ TEST(EulerSynthesisTest, PauliRotationsPreserveRuntimeAnglesAndFullPhase) {
         if (auto gate = dyn_cast<UnitaryOpInterface>(operation)) {
           for (auto parameter : gate.getParameters()) {
             preservesAngle |=
-                basis.singleQubit == GPI
+                (basis.singleQubit == GPI ||
+                 (basis.xRotationViaHadamard && basis.phaseRotation &&
+                  axis != PauliAxis::Z))
                     ? valueDependsOn(parameter, entry->getArgument(0))
                     : parameter == entry->getArgument(0);
           }

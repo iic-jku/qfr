@@ -71,7 +71,8 @@ struct ConstantPhase {
   double error = 0.;
 
   void add(ConstantPhase other);
-  [[nodiscard]] bool isZero() const;
+  /// Return the normalized phase, treating encoded full turns as zero
+  /// only when their residual is negligible and no correction remains.
   [[nodiscard]] double reduced() const;
 };
 

@@ -562,6 +562,10 @@ TEST(MatrixFunctionality, TraversalUsesOneCallbackAcrossIdentityLevels) {
       },
       4));
   EXPECT_EQ(visited, 16U);
+  EXPECT_TRUE(value(getSparseMatrix(mEdge::zero(), 4)).empty());
+  value(traverseMatrix(
+      mEdge::one(), 0., 0, 0,
+      [](size_t, size_t, const auto&) { ADD_FAILURE(); }, 4));
 }
 
 TEST(MatrixFunctionality, SizeTerminal) {

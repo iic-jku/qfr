@@ -44,9 +44,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/Threading.h"
 
-#include <algorithm>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
@@ -65,10 +63,10 @@ projectPlacementTarget(const CompilerTarget& target,
                        ArrayRef<CompilerTarget::SiteId> computational,
                        ArrayRef<CompilerTarget::SiteId> placeable) {
   DenseSet<CompilerTarget::SiteId> selected(placeable.begin(), placeable.end());
-  std::set<CompilerTarget::Coupling> edges;
+  SmallVector<CompilerTarget::Coupling> edges;
   for (const auto& edge : target.couplings()) {
     if (selected.contains(edge.first) && selected.contains(edge.second)) {
-      edges.insert(edge);
+      edges.push_back(edge);
     }
   }
   std::set<CompilerTarget::Coupling> virtualPairs;
@@ -78,10 +76,14 @@ projectPlacementTarget(const CompilerTarget& target,
     }
     virtualPairs.emplace(a, b);
     virtualPairs.emplace(b, a);
-    edges.emplace(a, b);
   });
   if (target.connectivityKind() !=
       CompilerTarget::Connectivity::Kind::AllToAll) {
+    for (const auto& [a, b] : virtualPairs) {
+      if (a < b) {
+        edges.emplace_back(a, b);
+      }
+    }
     llvm::EquivalenceClasses<CompilerTarget::SiteId> components;
     for (const auto site : placeable) {
       components.insert(site);
@@ -106,7 +108,7 @@ projectPlacementTarget(const CompilerTarget& target,
         selected.erase(site);
       }
     }
-    std::erase_if(edges, [&](const auto& edge) {
+    llvm::erase_if(edges, [&](const auto& edge) {
       return !selected.contains(edge.first) || !selected.contains(edge.second);
     });
   }
@@ -122,6 +124,10 @@ projectPlacementTarget(const CompilerTarget& target,
     if (op.arity().value() > selected.size()) {
       continue;
     }
+    if (op.siteTuples().empty()) {
+      operations.push_back(op);
+      continue;
+    }
     std::vector<CompilerTarget::SiteTuple> tuples;
     for (const auto& tuple : op.siteTuples()) {
       if (llvm::all_of(tuple.sites(),
@@ -129,7 +135,7 @@ projectPlacementTarget(const CompilerTarget& target,
         tuples.push_back(tuple);
       }
     }
-    if (!op.siteTuples().empty() && tuples.empty()) {
+    if (tuples.empty()) {
       continue;
     }
     operations.push_back(llvm::cantFail(Capability::create(
@@ -159,19 +165,18 @@ projectPlacementTarget(const CompilerTarget& target,
         Capability::create(spelling.str(), 2, 0, std::move(virtualCZs),
                            std::nullopt, std::nullopt, {}, "cz")));
   }
-  const std::vector<CompilerTarget::Coupling> couplings(edges.begin(),
-                                                        edges.end());
-  const auto connectivity =
+  auto connectivity =
       target.connectivityKind() == CompilerTarget::Connectivity::Kind::AllToAll
           ? CompilerTarget::Connectivity::allToAll()
-          : CompilerTarget::Connectivity::fromCouplings(couplings);
-  const auto native =
-      CompilerTarget::NativeOperations::fromOperations(operations);
-  return target.name() ? CompilerTarget::create(target.name()->str(),
-                                                std::move(sites), connectivity,
-                                                native, target.durationUnit())
-                       : CompilerTarget::create(std::move(sites), connectivity,
-                                                native, target.durationUnit());
+          : CompilerTarget::Connectivity::fromCouplings(edges);
+  auto native = CompilerTarget::NativeOperations::fromOperations(operations);
+  if (const auto name = target.name()) {
+    return CompilerTarget::create(name->str(), std::move(sites),
+                                  std::move(connectivity), std::move(native),
+                                  target.durationUnit());
+  }
+  return CompilerTarget::create(std::move(sites), std::move(connectivity),
+                                std::move(native), target.durationUnit());
 }
 
 static llvm::Expected<CompilerTarget>
@@ -324,6 +329,7 @@ static void populateTargetPreparationCleanup(OpPassManager& pm) {
 namespace {
 
 enum class TargetSource : uint8_t { Explicit, Attached };
+enum class TargetPipeline : uint8_t { Compile, Synthesize };
 
 class PrepareTargetCompilationPass
     : public PassWrapper<PrepareTargetCompilationPass,
@@ -331,12 +337,12 @@ class PrepareTargetCompilationPass
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PrepareTargetCompilationPass)
 
-  explicit PrepareTargetCompilationPass(
-      TargetEnvironment environment, bool allToAllOnly = false,
-      const MappingOptions& mapping = {},
-      TargetSource source = TargetSource::Explicit)
+  explicit PrepareTargetCompilationPass(TargetEnvironment environment,
+                                        TargetPipeline pipeline,
+                                        const MappingOptions& mapping,
+                                        TargetSource source)
       : environment_(std::move(environment)), mapping_(mapping),
-        allToAllOnly_(allToAllOnly), source_(source) {}
+        pipeline_(pipeline), source_(source) {}
 
 protected:
   void runOnOperation() override {
@@ -376,7 +382,7 @@ protected:
       signalPassFailure();
       return;
     }
-    if (allToAllOnly_ &&
+    if (pipeline_ == TargetPipeline::Synthesize &&
         environment_.target().connectivityKind() !=
             CompilerTarget::Connectivity::Kind::AllToAll &&
         !hasStatic) {
@@ -447,7 +453,7 @@ protected:
 private:
   TargetEnvironment environment_;
   MappingOptions mapping_;
-  bool allToAllOnly_;
+  TargetPipeline pipeline_;
   TargetSource source_;
 };
 
@@ -499,7 +505,8 @@ protected:
     }
     OpPassManager pm(ModuleOp::getOperationName());
     pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
-        *working, false, MappingOptions{}, TargetSource::Attached));
+        *working, TargetPipeline::Compile, MappingOptions{},
+        TargetSource::Attached));
     populateTargetPreparationCleanup(pm);
     if (failed(runPipeline(pm, moduleOp))) {
       moduleOp->setAttr(mqt::TargetEnvAttr::name, original);
@@ -582,22 +589,27 @@ static void populateDecompositionAndPlacement(OpPassManager& pm,
   }
 }
 
-static void populateTargetCompilationPipeline(
-    OpPassManager& pm, const TargetEnvironment& environment,
-    const MappingOptions& mapping, TargetSource source) {
-  pm.addPass(std::make_unique<PrepareTargetCompilationPass>(environment, false,
-                                                            mapping, source));
+static void populateTargetPipeline(OpPassManager& pm,
+                                   const TargetEnvironment& environment,
+                                   const MappingOptions& mapping,
+                                   TargetSource source,
+                                   TargetPipeline pipeline) {
+  pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
+      environment, pipeline, mapping, source));
   const auto& target = environment.target();
   populateTargetPreparationCleanup(pm);
   pm.addPass(qco::createCombineControlledGates(target));
   pm.addPass(mqt::createSimplifyQuantum());
-  // Eliminate identity loops before unrolling applies its clone budget.
+  // Remove identity branches and loops before checking payload support or
+  // applying the unroll budget.
   pm.addPass(createCanonicalizerPass());
-  pm.addPass(createSCCPPass());
-  pm.addPass(qco::createUnrollLoopsForPayload());
-  pm.addPass(createSCCPPass());
-  // Unrolling exposes static register indices and tensor slots.
-  populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
+  if (pipeline == TargetPipeline::Compile) {
+    pm.addPass(createSCCPPass());
+    pm.addPass(qco::createUnrollLoopsForPayload());
+    pm.addPass(createSCCPPass());
+    // Unrolling exposes static register indices and tensor slots.
+    populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
+  }
   pm.addPass(qco::createLegalizeControlFlow());
   populateDecompositionAndPlacement(pm, target);
   pm.addPass(qco::createFuseTwoQubitGates(target));
@@ -609,8 +621,9 @@ static void populateTargetCompilationPipeline(
   }
   // Keep native controlled U bodies; distribute other composites for lowering.
   pm.addPass(mqt::createUnrollModifiers());
-  switch (target.connectivityKind()) {
-  case CompilerTarget::Connectivity::Kind::Explicit: {
+  if (pipeline == TargetPipeline::Compile &&
+      target.connectivityKind() ==
+          CompilerTarget::Connectivity::Kind::Explicit) {
     qco::MappingPassOptions mappingOptions;
     if (mapping.trials) {
       mappingOptions.ntrials = *mapping.trials;
@@ -619,48 +632,22 @@ static void populateTargetCompilationPipeline(
     mappingOptions.nlookahead = mapping.lookahead;
     mappingOptions.searchMemoryLimit = mapping.searchMemoryLimit;
     pm.addPass(qco::createMappingPass(mappingOptions));
-    break;
   }
-  case CompilerTarget::Connectivity::Kind::AllToAll:
-    break;
-  }
-  qco::populateTargetNativeSynthesisPipeline(pm);
-}
-
-static void populateTargetSynthesisPipeline(
-    OpPassManager& pm, const TargetEnvironment& environment,
-    const MappingOptions& mapping, TargetSource source) {
-  pm.addPass(std::make_unique<PrepareTargetCompilationPass>(environment, true,
-                                                            mapping, source));
-  const auto& target = environment.target();
-  populateTargetPreparationCleanup(pm);
-  pm.addPass(qco::createCombineControlledGates(target));
-  pm.addPass(mqt::createSimplifyQuantum());
-  // Remove identity branches before checking payload control-flow support.
-  pm.addPass(createCanonicalizerPass());
-  pm.addPass(qco::createLegalizeControlFlow());
-  populateDecompositionAndPlacement(pm, target);
-  pm.addPass(qco::createFuseTwoQubitGates(target));
-  if (const auto basis = target.synthesisBasis();
-      basis && basis->singleQubit == CompilerTarget::SingleQubitBasis::U) {
-    pm.addPass(qco::createFuseSingleQubitUnitaryRuns(target));
-  }
-  pm.addPass(mqt::createUnrollModifiers());
   qco::populateTargetNativeSynthesisPipeline(pm);
 }
 
 void populateTargetCompilationPipeline(OpPassManager& pm,
                                        const TargetEnvironment& environment,
                                        const MappingOptions& mapping) {
-  populateTargetCompilationPipeline(pm, environment, mapping,
-                                    TargetSource::Explicit);
+  populateTargetPipeline(pm, environment, mapping, TargetSource::Explicit,
+                         TargetPipeline::Compile);
 }
 
 void populateTargetSynthesisPipeline(OpPassManager& pm,
                                      const TargetEnvironment& environment,
                                      const MappingOptions& mapping) {
-  populateTargetSynthesisPipeline(pm, environment, mapping,
-                                  TargetSource::Explicit);
+  populateTargetPipeline(pm, environment, mapping, TargetSource::Explicit,
+                         TargetPipeline::Synthesize);
 }
 
 namespace {
@@ -707,7 +694,6 @@ public:
             PayloadSpecification::forProgramFormat(ProgramFormat::OpenQASM3)));
     OpPassManager pm(ModuleOp::getOperationName());
     populateTargetCompilationPipeline(pm, environment);
-    populateTargetSynthesisPipeline(pm, environment);
     pm.getDependentDialects(registry);
   }
 
@@ -737,13 +723,11 @@ protected:
         .searchMemoryLimit = searchMemoryLimit,
     };
     OpPassManager pm(ModuleOp::getOperationName());
-    if (working->target().hasDeviceConstraints()) {
-      populateTargetCompilationPipeline(pm, *working, mapping,
-                                        TargetSource::Attached);
-    } else {
-      populateTargetSynthesisPipeline(pm, *working, mapping,
-                                      TargetSource::Attached);
-    }
+    const auto pipeline = working->target().hasDeviceConstraints()
+                              ? TargetPipeline::Compile
+                              : TargetPipeline::Synthesize;
+    populateTargetPipeline(pm, *working, mapping, TargetSource::Attached,
+                           pipeline);
     const auto result = runPipeline(pm, moduleOp);
     moduleOp->setAttr(mqt::TargetEnvAttr::name, original);
     if (failed(result)) {
@@ -752,12 +736,9 @@ protected:
   }
 
 private:
-  Option<size_t> trials{
-      *this, "trials",
-      llvm::cl::desc("Positive mapping trial count (default: max(8, logical "
-                     "CPUs))"),
-      llvm::cl::init(std::max<size_t>(
-          8, llvm::hardware_concurrency().compute_thread_count()))};
+  Option<size_t> trials{*this, "trials",
+                        llvm::cl::desc("Maximum number of starting layouts"),
+                        llvm::cl::init(qco::MappingPassOptions{}.ntrials)};
   Option<size_t> iterations{
       *this, "iterations",
       llvm::cl::desc("Forward/backward layout refinement rounds"),

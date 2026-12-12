@@ -19,7 +19,6 @@ __lazy_modules__ = {
     "mqt.core.mlir._qiskit",
     "mqt.core.plugins.qiskit.exceptions",
     "mqt.core.plugins.qiskit.job",
-    "mqt.core.qdmi",
     "mqt.core.qdmi.builtin_driver",
     "numbers",
     "qiskit.circuit",
@@ -34,6 +33,7 @@ from qiskit.primitives import BackendEstimatorV2, BackendSamplerV2
 from qiskit.providers import BackendV2, Options
 from typing_extensions import override
 
+from mqt.core import ddsim
 from mqt.core.mlir import CompiledProgram, CompilerTarget, compile_program, serialize_program
 from mqt.core.mlir._qdmi import Context
 from mqt.core.mlir._qiskit import backend_target
@@ -44,12 +44,11 @@ from mqt.core.plugins.qiskit.exceptions import (
     UnsupportedOperationError,
 )
 from mqt.core.plugins.qiskit.job import QDMIJob
-from mqt.core.qdmi import open_ddsim_device
 from mqt.core.qdmi.builtin_driver import open_device
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
-    from typing import Unpack
+    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from typing import ClassVar, Unpack
 
     from qiskit.circuit.parameterexpression import ParameterValueType
     from qiskit.transpiler import CouplingMap, Target
@@ -92,6 +91,8 @@ class QDMIBackend(BackendV2):
     """
 
     _options: Options
+    _job_options: ClassVar[Mapping[str, object]] = {"custom_parameters": None}
+    _job_parameters: ClassVar[Callable[..., QDMIJobParameters] | None] = None
 
     def __init__(
         self,
@@ -120,6 +121,7 @@ class QDMIBackend(BackendV2):
             raise UnsupportedDeviceError(str(exc)) from exc
         if device.supports_seed():
             self._options.update_options(seed_simulator=None)
+        self._supported_options = frozenset(self._options.keys())
         self.last_job: QDMIJob | None = None
         self._target = self._build_target()
 
@@ -181,56 +183,15 @@ class QDMIBackend(BackendV2):
 
     @property
     @override
-    def provider(self) -> Any | None:
-        """The provider that created the backend."""
-        return self._provider
-
-    @property
-    @override
     def max_circuits(self) -> int | None:
         """The maximum number of circuits that can be run in a single job."""
         return None
 
-    @property
-    @override
-    def options(self) -> Options:
-        """The backend options."""
-        return self._options
-
     @classmethod
     @override
     def _default_options(cls) -> Options:
-        """Return default backend options.
-
-        Returns:
-            Default options with shots=1024, memory=False, and max_retries=0.
-        """
-        return Options(shots=1024, memory=False, max_retries=0)
-
-    def _job_parameters(self, options: Mapping[str, object]) -> QDMIJobParameters:  # ruff:ignore[no-self-use]
-        """Validate and encode backend-specific execution options before submission.
-
-        Subclasses declare supported options in :meth:`_default_options` and
-        override this hook to map their values to QDMI custom job parameters.
-        An override replaces this implementation and must handle every option
-        it declares. The mapping contains resolved backend defaults and per-run
-        overrides, excluding ``shots``, ``memory``, ``max_retries``, and ``seed_simulator``.
-        This hook runs once, before any job is submitted, and must not submit
-        jobs or mutate backend options.
-
-        Args:
-            options: Effective execution options for every circuit in this run.
-
-        Returns:
-            Custom keyword arguments for :meth:`~mqt.core.qdmi.Device.submit_job`.
-
-        Raises:
-            CircuitValidationError: If an option has no submission mapping.
-        """
-        if options:
-            msg = f"Unsupported execution options: {', '.join(sorted(options))}"
-            raise CircuitValidationError(msg)
-        return {}
+        """Return shared execution defaults and this backend's job options."""
+        return Options(shots=1024, memory=False, max_retries=0, **cls._job_options)
 
     def _build_target(self) -> Target:
         """Project the shared device snapshot into Qiskit's physical positions.
@@ -311,7 +272,8 @@ class QDMIBackend(BackendV2):
             **options: Execution options: nonnegative integer ``shots`` and ``max_retries``, and boolean ``memory``.
                 Memory requires genuine QDMI SHOTS results. Supporting devices accept
                 ``seed_simulator`` for reproducible sampling.
-                Subclasses may declare additional options and encode them in ``_job_parameters``.
+                Generic backends accept a ``custom_parameters`` mapping keyed by ``CustomJobParameter``.
+                Provider backends expose named options instead.
 
         Returns:
             Job handle for the execution. For multiple circuits, the job aggregates results from all circuits.
@@ -358,8 +320,8 @@ class QDMIBackend(BackendV2):
             )
             raise CircuitValidationError(msg)
 
-        options = {**dict(self._options), **options}
-        unsupported = options.keys() - self._options.keys()
+        options = {**self._options, **options}
+        unsupported = options.keys() - self._supported_options
         seed = options.pop("seed_simulator", None)
         # Qiskit's primitives pass seed_simulator=None even on hardware.
         if seed is None:
@@ -386,7 +348,14 @@ class QDMIBackend(BackendV2):
             msg = f"max_retries must be a nonnegative integer, got {max_retries!r}."
             raise CircuitValidationError(msg)
         max_retries = int(max_retries)
-        job_parameters = self._job_parameters(options)
+        try:
+            job_parameters = (
+                options["custom_parameters"]
+                if self._job_parameters is None
+                else self._job_parameters(**options) or None
+            )
+        except (TypeError, ValueError) as exc:
+            raise CircuitValidationError(str(exc)) from exc
         prepared_programs: list[CompiledProgram] = []
         # Prepare every circuit before submitting any job, so validation cannot leave a partial batch.
 
@@ -458,25 +427,14 @@ class DDSIMBackend(QDMIBackend):
         num_qubits: Maximum circuit width, from 1 to 65,535. None selects
             the full simulator capacity. Set this to the required width
             to limit target construction and transpiler circuit expansion.
+        max_workers: Default worker limit for each run. Zero selects automatic concurrency.
     """
 
-    def __init__(self, num_qubits: int | None = None) -> None:
+    def __init__(self, num_qubits: int | None = None, *, max_workers: int = 0) -> None:
         """Create a sampling backend with its own QDMI session."""
-        device = open_ddsim_device(num_qubits)
+        device = ddsim.open_device(num_qubits)
         super().__init__(device, device_id=device.id)
+        self.set_options(max_workers=max_workers)
 
-    @classmethod
-    @override
-    def _default_options(cls) -> Options:
-        options = super()._default_options()
-        options.update_options(max_workers=0)
-        return options
-
-    @staticmethod
-    @override
-    def _job_parameters(options: Mapping[str, object]) -> QDMIJobParameters:
-        workers = options["max_workers"]
-        if isinstance(workers, bool) or not isinstance(workers, Integral) or int(workers) not in range(2**31):
-            msg = "max_workers must be an integer from 0 to 2147483647 (0 selects automatic concurrency)"
-            raise ValueError(msg)
-        return {"custom3": int(workers)}
+    _job_options: ClassVar[Mapping[str, object]] = {"max_workers": 0}
+    _job_parameters = staticmethod(ddsim.job_parameters)

@@ -353,11 +353,12 @@ CompilerTarget::OperationCapability::create(
     std::vector<std::optional<double>> fixedParameters,
     std::optional<std::string> canonicalName,
     std::vector<std::optional<ParameterBounds>> parameterBounds) {
-  if (canonicalOperationName(name).empty()) {
+  const auto reported = canonicalOperationName(name);
+  if (reported.empty()) {
     return invalidTarget("Compiler target operation name must not be empty");
   }
   auto canonical =
-      canonicalOperationName(std::move(canonicalName).value_or(name));
+      canonicalName ? canonicalOperationName(*canonicalName) : reported;
   if (canonical.empty()) {
     return invalidTarget(
         "Compiler target canonical operation name must not be empty");
@@ -432,8 +433,11 @@ CompilerTarget::OperationCapability::create(
   }
 
   // Native aliases match their standard gate with the fixed parameters.
-  if (const auto alias = nativeGateAlias(canonical);
-      alias && arity == Arity::fixed(alias->numQubits) &&
+  const auto alias = nativeGateAlias(canonical);
+  if (alias && canonical != reported) {
+    return invalidTarget("A native gate alias must use its reported name");
+  }
+  if (alias && arity == Arity::fixed(alias->numQubits) &&
       numParameters == alias->numNativeParameters()) {
     fixedParameters.resize(numParameters);
     parameterBounds.resize(numParameters);
@@ -990,7 +994,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
   const auto supports = [&](GateKind gate) {
     return supportsGate(gate, locus, AngleSupport::Fixed, !locus);
   };
-  const auto supportsRotation =
+  const auto supportsSingleQubitOp =
       [&](StringRef name, size_t numParameters,
           function_ref<std::optional<double>(size_t)> parameterAt = nullptr) {
         return supportsOperation(name, 1, numParameters, locus, false, nullptr,
@@ -1004,7 +1008,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
   std::optional<QuarterTurnGates> quarterTurnGates;
   bool hasHalfTurn = true;
   const bool hasRZ = supports(GateKind::RZ);
-  const bool phaseRotation = !hasRZ && supportsRotation("p", 1);
+  const bool phaseRotation = !hasRZ && supportsSingleQubitOp("p", 1);
   const bool hasZRotation = hasRZ || phaseRotation;
   if (supports(GateKind::U)) {
     singleQubit = SingleQubitBasis::U;
@@ -1024,7 +1028,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
       const auto& descriptor =
           qc::getStandardGateDescriptor(gateSpecification(gate).gate);
       const auto supportsFixedRotation = [&](double angle) {
-        return supportsRotation(
+        return supportsSingleQubitOp(
             descriptor.operationSymbol, descriptor.parameterCount,
             [angle](size_t parameter) {
               return std::optional{parameter == 0 ? angle : 0.};
@@ -1061,7 +1065,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
   if (!singleQubit &&
       llvm::all_of(std::array{std::numbers::pi, std::numbers::pi / 2.},
                    [&](double angle) {
-                     return supportsRotation(
+                     return supportsSingleQubitOp(
                          "r", 2,
                          [angle](size_t parameter) -> std::optional<double> {
                            return parameter == 0 ? std::optional{angle}
@@ -1069,6 +1073,11 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
                          });
                    })) {
     singleQubit = SingleQubitBasis::GPI;
+  }
+  const bool xRotationViaHadamard =
+      !singleQubit && hasZRotation && supportsSingleQubitOp("h", 0);
+  if (xRotationViaHadamard) {
+    singleQubit = SingleQubitBasis::ZXZ;
   }
   if (!singleQubit) {
     return std::nullopt;
@@ -1080,6 +1089,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
       .quarterTurnGates = quarterTurnGates,
       .hasHalfTurn = hasHalfTurn,
       .phaseRotation = phaseRotation,
+      .xRotationViaHadamard = xRotationViaHadamard,
   };
 }
 
@@ -1503,7 +1513,13 @@ bool CompilerTarget::areAdjacent(size_t source, size_t target) const {
   if (connectivityKind() == Connectivity::Kind::AllToAll) {
     return source != target;
   }
-  return llvm::is_contained(storage_->adjacency[source], target);
+  return llvm::is_contained(explicitNeighbours(source), target);
+}
+
+ArrayRef<size_t> CompilerTarget::explicitNeighbours(size_t vertex) const {
+  assert(connectivityKind() == Connectivity::Kind::Explicit &&
+         vertex < numSites());
+  return storage_->adjacency[vertex];
 }
 
 void CompilerTarget::forEachNeighbour(
@@ -1517,7 +1533,7 @@ void CompilerTarget::forEachNeighbour(
     }
     return;
   }
-  for (const auto neighbour : storage_->adjacency[vertex]) {
+  for (const auto neighbour : explicitNeighbours(vertex)) {
     callback(neighbour);
   }
 }
@@ -1662,16 +1678,21 @@ const CompilerTarget::OperationCapability* CompilerTarget::findNativeCall(
             (filter && !filter(operation))) {
           return false;
         }
-        // A native alias call passes only the open parameters.
-        SmallVector<std::optional<double>> values(parameters);
-        if (const auto alias = operation.nativeAlias();
-            alias && values.size() == alias->numNativeParameters()) {
-          values = alias->expandParameters<std::optional<double>>(
-              parameters, [](double value) { return std::optional(value); });
+        const auto matches = [&](ArrayRef<std::optional<double>> values) {
+          return values.size() == operation.numParameters() &&
+                 matchesParameters(operation,
+                                   [&](size_t i) { return values[i]; });
+        };
+        if (const auto alias = operation.nativeAlias()) {
+          // A canonical spelling cannot identify which fixed parameters to
+          // supply.
+          return name == operation.name() &&
+                 parameters.size() == alias->numNativeParameters() &&
+                 matches(alias->expandParameters<std::optional<double>>(
+                     parameters,
+                     [](double value) { return std::optional(value); }));
         }
-        return values.size() == operation.numParameters() &&
-               matchesParameters(operation,
-                                 [&](size_t i) { return values[i]; });
+        return matches(parameters);
       });
 }
 
@@ -1773,8 +1794,12 @@ CompilerTarget::synthesisBasis() const noexcept {
   return storage_->basis;
 }
 
+bool CompilerTarget::hasUniformOperationSupport() const noexcept {
+  return storage_->allSiteCoverage.all();
+}
+
 bool CompilerTarget::supportsIndexedSynthesis() const noexcept {
-  if (storage_->allSiteCoverage.all()) {
+  if (hasUniformOperationSupport()) {
     return true;
   }
   if (!storage_->basis ||
