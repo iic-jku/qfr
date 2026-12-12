@@ -289,14 +289,14 @@ static void promoteArguments(func::FuncOp function,
   }
 }
 
-// A promotable tensor's first use must extract a slot. Check this before
-// building module-wide symbol uses or collecting a helper's wire origins.
-static bool startsWithExtract(BlockArgument arg) {
+// Reject dynamic slots before indexing calls or tracing wire origins.
+static bool startsWithConstantExtract(BlockArgument arg) {
   if (arg.use_empty()) {
     return false;
   }
   auto extract = dyn_cast<qtensor::ExtractOp>(*arg.user_begin());
-  return extract && extract.getTensor() == arg;
+  return extract && extract.getTensor() == arg &&
+         getConstantIntValue(extract.getIndex()).has_value();
 }
 
 namespace {
@@ -313,7 +313,7 @@ protected:
     // nested symbol tables.
     for (auto function : moduleOp.getOps<func::FuncOp>()) {
       if (!function.isPrivate() || !function.getBody().hasOneBlock() ||
-          llvm::none_of(function.getArguments(), startsWithExtract)) {
+          llvm::none_of(function.getArguments(), startsWithConstantExtract)) {
         continue;
       }
 
@@ -323,13 +323,13 @@ protected:
       }
 
       DenseMap<Value, Value> origins;
-      if (failed(qco::verifyLinearity(function, origins))) {
+      if (failed(collectWireOrigins(function, origins))) {
         return signalPassFailure();
       }
       SmallVector<Promotion, 1> promotions;
       for (auto arg : function.getArguments()) {
         auto attrs = function.getArgAttrDict(arg.getArgNumber());
-        if (!startsWithExtract(arg) || (attrs && !attrs.empty())) {
+        if (!startsWithConstantExtract(arg) || (attrs && !attrs.empty())) {
           continue;
         }
         auto promotion = analyzeArgument(arg, origins, calls.size());
