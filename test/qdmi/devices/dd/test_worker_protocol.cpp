@@ -98,7 +98,9 @@ TEST(WorkerProtocol, PreservesExactPayloadAndResultMetadata) {
   response.qubits = 2;
   response.state = std::string("DD\0bytes", 8);
   WorkerResponse result;
-  ASSERT_TRUE(decode(encode(response), result));
+  EXPECT_FALSE(decode(encode(response), request, result));
+  decoded.shots = response.shotCount;
+  ASSERT_TRUE(decode(encode(response), decoded, result));
   EXPECT_TRUE(result.succeeded);
   EXPECT_EQ(result.shotCount, response.shotCount);
   EXPECT_EQ(result.shots, response.shots);
@@ -111,7 +113,8 @@ TEST(WorkerProtocol, PreservesExactPayloadAndResultMetadata) {
   response.shots = "10,01,10,";
   response.outputTemplate =
       OutputTemplate{.text = "0\n1\n", .resultOffsets = {0, 2}};
-  ASSERT_TRUE(decode(encode(response), result));
+  decoded.shots = response.shotCount;
+  ASSERT_TRUE(decode(encode(response), decoded, result));
   EXPECT_EQ(result.shots, response.shots);
   ASSERT_TRUE(result.outputTemplate);
   EXPECT_EQ(result.outputTemplate->text, response.outputTemplate->text);
@@ -121,7 +124,8 @@ TEST(WorkerProtocol, PreservesExactPayloadAndResultMetadata) {
   response.shotCount = 2;
   response.shots = ",,";
   response.outputTemplate = OutputTemplate{.text = "42\n", .resultOffsets = {}};
-  ASSERT_TRUE(decode(encode(response), result));
+  decoded.shots = response.shotCount;
+  ASSERT_TRUE(decode(encode(response), decoded, result));
   EXPECT_EQ(result.shots, response.shots);
   ASSERT_TRUE(result.outputTemplate);
   EXPECT_EQ(result.outputTemplate->text, "42\n");
@@ -131,18 +135,31 @@ TEST(WorkerProtocol, PreservesExactPayloadAndResultMetadata) {
   compressed.succeeded = true;
   compressed.counts = {{"0", 2}, {"1", 1}};
   WorkerResponse decodedCounts;
-  ASSERT_TRUE(decode(encode(compressed), decodedCounts));
+  const WorkerRequest sampling{.shots = 3};
+  EXPECT_FALSE(decode(encode(compressed), {.shots = 2}, decodedCounts));
+  EXPECT_FALSE(decode(encode(compressed), {.shots = 4}, decodedCounts));
+  EXPECT_FALSE(decode(encode(compressed), {.shots = 3, .captureOutput = true},
+                      decodedCounts));
+  ASSERT_TRUE(decode(encode(compressed), sampling, decodedCounts));
   EXPECT_TRUE(decodedCounts.shots.empty());
   EXPECT_EQ(decodedCounts.counts, compressed.counts);
+
+  EXPECT_TRUE(decode(encode(WorkerResponse{}), request, result));
+  WorkerResponse stateOnly;
+  stateOnly.succeeded = true;
+  stateOnly.state = response.state;
+  EXPECT_TRUE(decode(encode(stateOnly), {}, result));
+  EXPECT_FALSE(decode(encode(stateOnly), sampling, result));
 
   WorkerSlots slots;
   ASSERT_TRUE(decode(encode(WorkerSlots{3}), slots));
   EXPECT_EQ(slots.count, 3U);
-  EXPECT_FALSE(decode(encode(WorkerSlots{3}), result));
+  EXPECT_FALSE(decode(encode(WorkerSlots{3}), sampling, result));
   EXPECT_FALSE(decode(encode(response), slots));
 }
 
 TEST(WorkerProtocol, RejectsTruncationTrailingBytesAndInvalidResults) {
+  WorkerRequest expected{.shots = 1, .captureOutput = true};
   WorkerResponse response;
   response.succeeded = true;
   response.shotCount = 1;
@@ -153,16 +170,18 @@ TEST(WorkerProtocol, RejectsTruncationTrailingBytesAndInvalidResults) {
   const auto bytes = encode(response);
   for (size_t size = 0; size < bytes.size(); ++size) {
     WorkerResponse result;
-    EXPECT_FALSE(decode(llvm::StringRef(bytes.data(), size), result));
+    EXPECT_FALSE(decode(llvm::StringRef(bytes.data(), size), expected, result));
   }
   WorkerResponse result;
   auto invalidFlag = bytes;
   invalidFlag[0] = 2;
-  EXPECT_FALSE(decode(invalidFlag, result));
-  EXPECT_FALSE(decode(bytes + "x", result));
+  EXPECT_FALSE(decode(invalidFlag, expected, result));
+  EXPECT_FALSE(decode(bytes + "x", expected, result));
+  expected.shots = 2;
   response.shotCount = 2;
   response.shots = "0,111,";
-  EXPECT_FALSE(decode(encode(response), result));
+  EXPECT_FALSE(decode(encode(response), expected, result));
+  expected.shots = 1;
   response.shotCount = 1;
   response.shots = "01,";
   for (const auto& record : {
@@ -172,31 +191,37 @@ TEST(WorkerProtocol, RejectsTruncationTrailingBytesAndInvalidResults) {
            OutputTemplate{.text = "0\n1\n", .resultOffsets = {0}},
        }) {
     response.outputTemplate = record;
-    EXPECT_FALSE(decode(encode(response), result));
+    EXPECT_FALSE(decode(encode(response), expected, result));
   }
   response.outputTemplate.reset();
   response.shots = "02,";
-  EXPECT_FALSE(decode(encode(response), result));
+  EXPECT_FALSE(decode(encode(response), expected, result));
+  expected.captureOutput = false;
+  response.output.reset();
   response.shots.clear();
   response.shotCount = 0;
   response.counts = {{"02", 1}};
-  EXPECT_FALSE(decode(encode(response), result));
+  EXPECT_FALSE(decode(encode(response), expected, result));
   response.counts = {{"01", 0}};
-  EXPECT_FALSE(decode(encode(response), result));
+  EXPECT_FALSE(decode(encode(response), expected, result));
   response.counts = {{"0", 1}, {"1", 1}};
+  expected.shots = 2;
   auto duplicate = encode(response);
   duplicate[duplicate.size() - sizeof(uint64_t) - 1] = '0';
   WorkerResponse duplicateResult;
-  EXPECT_FALSE(decode(duplicate, duplicateResult));
+  EXPECT_FALSE(decode(duplicate, expected, duplicateResult));
+  expected.shots = 1;
+  expected.captureOutput = true;
+  response.output = "prefix";
   response.shotCount = 1;
   response.shots = "01,";
   response.counts = {{"01", 1}};
-  EXPECT_FALSE(decode(encode(response), result));
+  EXPECT_FALSE(decode(encode(response), expected, result));
   response.counts.clear();
   response.shots = "01";
-  EXPECT_FALSE(decode(encode(response), result));
+  EXPECT_FALSE(decode(encode(response), expected, result));
   response.shots = "01,,";
-  EXPECT_FALSE(decode(encode(response), result));
+  EXPECT_FALSE(decode(encode(response), expected, result));
   const auto request = encode(WorkerRequest{
       .format = 7,
       .program = "payload",

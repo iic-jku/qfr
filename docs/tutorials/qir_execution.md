@@ -26,7 +26,7 @@ from qiskit import QuantumCircuit
 from qiskit.visualization import plot_distribution
 
 from mqt.core.mlir import OutputFormat, QIRProfile, compile_program
-from mqt.core.qdmi import CustomProperty, ProgramFormat, open_ddsim_device
+from mqt.core.qdmi import CustomJobParameter, CustomProperty, ProgramFormat, open_ddsim_device
 
 device = open_ddsim_device(2)
 shots = 1024
@@ -211,7 +211,7 @@ measurements, but only the final `result` is recorded as program output.
 
 ```{code-cell} ipython3
 recorded = device.submit_job(
-    loop.to_bitcode(), ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=2, seed=seed, custom2=True
+    loop.to_bitcode(), ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=2, seed=seed, custom_parameters={CustomJobParameter.CUSTOM2: True}
 )
 assert recorded.wait()
 output = recorded.get_custom_result(CustomProperty.CUSTOM1, str)

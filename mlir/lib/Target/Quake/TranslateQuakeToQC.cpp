@@ -89,6 +89,28 @@ static std::optional<size_t> referenceIndex(Operation& op) {
   return rawIndex.getValue().getZExtValue();
 }
 
+static const qc::StandardGateDescriptor* lookupQuakeGate(StringRef name) {
+  using Gate = qc::StandardGate;
+  const auto gate = llvm::StringSwitch<std::optional<Gate>>(name)
+                        .Case("h", Gate::H)
+                        .Case("phase", Gate::GPhase)
+                        .Case("phased_rx", Gate::R)
+                        .Case("r1", Gate::P)
+                        .Case("rx", Gate::RX)
+                        .Case("ry", Gate::RY)
+                        .Case("rz", Gate::RZ)
+                        .Case("s", Gate::S)
+                        .Case("swap", Gate::SWAP)
+                        .Case("t", Gate::T)
+                        .Case("u2", Gate::U2)
+                        .Case("u3", Gate::U)
+                        .Case("x", Gate::X)
+                        .Case("y", Gate::Y)
+                        .Case("z", Gate::Z)
+                        .Default(std::nullopt);
+  return gate ? &qc::getStandardGateDescriptor(*gate) : nullptr;
+}
+
 namespace {
 class QuakeImporter {
 public:
@@ -118,8 +140,7 @@ public:
     int64_t column = 0;
     for (const auto& site : sites_) {
       if (site.measured) {
-        builder_.storeClassicalBit(builder_.measure(site.qubit), result,
-                                   column++);
+        builder_.measure(site.qubit, result, column++);
       }
     }
     for (const auto& site : sites_) {
@@ -155,7 +176,7 @@ private:
     if (outputs == nullptr || outputs->empty()) {
       return entry.emitOpError("expected one nonempty output_names map");
     }
-    llvm::SmallDenseSet<size_t> selected;
+    SmallVector<bool> selected(sites_.size());
     for (auto [ordinal, item] : llvm::enumerate(*outputs)) {
       const auto* pair = item.getAsArray();
       const auto* info = pair != nullptr && pair->size() == 2
@@ -165,36 +186,40 @@ private:
                        ? info->front().getAsUINT64()
                        : std::nullopt;
       if (!index || *index >= sites_.size() || !sites_[*index].measured ||
-          !selected.insert(*index).second ||
-          pair->front().getAsUINT64() != ordinal || !(*info)[1].getAsString()) {
+          selected[*index] || pair->front().getAsUINT64() != ordinal ||
+          !(*info)[1].getAsString()) {
         return entry.emitOpError(
             "invalid combined measurement in output_names");
       }
+      selected[*index] = true;
     }
-    for (auto [i, site] : llvm::enumerate(sites_)) {
-      if (!selected.contains(i)) {
-        site.measured = false;
-      }
+    for (auto [site, measured] : llvm::zip_equal(sites_, selected)) {
+      site.measured = measured;
     }
     measurementCount_ = static_cast<int64_t>(outputs->size());
     return success();
   }
 
-  FailureOr<ArrayRef<size_t>> sites(Operation& op, ValueRange values,
-                                    Indices& combined) {
-    for (auto value : values) {
-      auto it = references_.find(value);
-      if (it == references_.end() ||
-          (hasDeallocated_ && llvm::any_of(it->second, [&](size_t i) {
-             return sites_[i].released;
-           }))) {
-        return op.emitOpError(
-            "requires live, statically known qubit references");
+  FailureOr<ArrayRef<size_t>> liveSites(Operation& op, Value value) {
+    auto refs = references_.lookup(value);
+    if (refs.empty() || (hasDeallocated_ && llvm::any_of(refs, [&](size_t i) {
+                           return sites_[i].released;
+                         }))) {
+      return op.emitOpError("requires live, statically known qubit references");
+    }
+    return refs;
+  }
+
+  FailureOr<ArrayRef<size_t>> sites(Operation& op, Indices& combined) {
+    for (auto value : op.getOperands()) {
+      auto refs = liveSites(op, value);
+      if (failed(refs)) {
+        return failure();
       }
-      if (values.size() == 1) {
-        return it->second;
+      if (op.getNumOperands() == 1) {
+        return *refs;
       }
-      llvm::append_range(combined, it->second);
+      llvm::append_range(combined, *refs);
     }
     return ArrayRef<size_t>(combined);
   }
@@ -240,16 +265,16 @@ private:
     } else if ((name == "quake.relax_size" || name == "quake.concat") &&
                op.getNumResults() == 1) {
       Indices combined;
-      auto refs = sites(op, op.getOperands(), combined);
+      auto refs = sites(op, combined);
       if (failed(refs)) {
         return failure();
       }
-      auto resultWidth = width(op.getResult(0).getType());
-      if (!refs->empty() &&
-          ((name == "quake.relax_size" && op.getNumOperands() == 1 &&
-            quakeType(op.getResult(0).getType()) == "veq<?>") ||
-           (name == "quake.concat" && resultWidth &&
-            *resultWidth == refs->size()))) {
+      auto type = op.getResult(0).getType();
+      const bool unsized = quakeType(type) == "veq<?>";
+      if (!refs->empty() && ((name == "quake.relax_size" &&
+                              op.getNumOperands() == 1 && unsized) ||
+                             (name == "quake.concat" &&
+                              (unsized || width(type) == refs->size())))) {
         if (op.getNumOperands() > 1) {
           *refs = refs->copy(referenceStorage_);
         }
@@ -268,7 +293,7 @@ private:
 
   LogicalResult translateEffect(Operation& op, StringRef name) {
     Indices combined;
-    auto refs = sites(op, op.getOperands(), combined);
+    auto refs = sites(op, combined);
     if (failed(refs)) {
       return failure();
     }
@@ -335,73 +360,65 @@ private:
             op.getNumOperands()) {
       return op.emitOpError("invalid gate operand segments");
     }
-    const auto qcName = llvm::StringSwitch<StringRef>(name)
-                            .Case("r1", "p")
-                            .Case("u3", "u")
-                            .Case("phased_rx", "r")
-                            .Case("phase", "gphase")
-                            .Default(name);
-    const auto* gate = qc::lookupStandardGateByOperationSymbol(qcName);
-    const bool phase = name == "phase";
-    if (gate == nullptr || gate->operationName.empty() ||
-        std::cmp_not_equal(gate->parameterCount, sizes[0]) ||
-        (gate->targetCount == 0 && !phase)) {
+    const auto* gate = lookupQuakeGate(name);
+    if (gate == nullptr || std::cmp_not_equal(gate->parameterCount, sizes[0])) {
       return op.emitOpError("unsupported Quake gate");
     }
+    const bool phase = gate->gate == qc::StandardGate::GPhase;
     SmallVector<Value> parameters;
     for (auto value : op.getOperands().take_front(sizes[0])) {
-      auto type = value.getType();
-      auto constant = mqt::valueToDouble(value);
-      if ((!type.isF64() && !type.isF32()) || !constant ||
-          !std::isfinite(*constant)) {
-        return op.emitOpError("requires finite constant gate parameters");
+      auto& parameter = parameters_[value];
+      if (!parameter) {
+        auto type = value.getType();
+        auto constant = mqt::valueToDouble(value);
+        if ((!type.isF64() && !type.isF32()) || !constant ||
+            !std::isfinite(*constant)) {
+          return op.emitOpError("requires finite constant gate parameters");
+        }
+        parameter = builder_.floatConstant(*constant);
       }
-      parameters.push_back(builder_.floatConstant(*constant));
-    }
-    Indices combinedControls, combinedTargets;
-    auto controls =
-        sites(op, op.getOperands().slice(sizes[0], sizes[1]), combinedControls);
-    auto targets =
-        sites(op, op.getOperands().take_back(sizes[2]), combinedTargets);
-    if (failed(controls) || failed(targets)) {
-      return failure();
-    }
-    llvm::SmallDenseSet<size_t> distinct;
-    for (auto index : llvm::concat<const size_t>(*controls, *targets)) {
-      if (!distinct.insert(index).second) {
-        return op.emitOpError("aliases a gate control or target");
-      }
-      if (sites_[index].measured) {
-        return op.emitOpError("acts on a measured qubit");
-      }
-    }
-    const auto targetCount = phase ? 1 : gate->targetCount;
-    const bool broadcast = !phase && targetCount == 1;
-    if (targets->size() != targetCount && (!broadcast || targets->empty())) {
-      return op.emitOpError("wrong number of gate targets");
+      parameters.push_back(parameter);
     }
     auto adjoint = op.getAttr("is_adj");
     auto mask = op.getAttr("negated_qubit_controls");
     auto negative = dyn_cast_or_null<DenseBoolArrayAttr>(mask);
     if ((adjoint && !isa<UnitAttr>(adjoint)) ||
-        (mask && (!negative || negative.size() != sizes[1] ||
-                  static_cast<size_t>(sizes[1]) != controls->size()))) {
+        (mask && (!negative || negative.size() != sizes[1]))) {
       return op.emitOpError("invalid Quake gate modifier");
     }
-    SmallVector<Value> openControls, controlValues;
-    for (auto [i, index] : llvm::enumerate(*controls)) {
-      auto qubit = sites_[index].qubit;
-      controlValues.push_back(qubit);
-      if (negative && negative[i]) {
-        openControls.push_back(qubit);
+    // Quake assigns one polarity to each control operand, including registers.
+    SmallVector<Value> controlValues, openControls, targetValues;
+    llvm::SmallDenseSet<size_t> distinct;
+    for (auto [i, operand] :
+         llvm::enumerate(op.getOperands().drop_front(sizes[0]))) {
+      auto refs = liveSites(op, operand);
+      if (failed(refs)) {
+        return failure();
+      }
+      const bool control = std::cmp_less(i, sizes[1]);
+      for (auto index : *refs) {
+        if (!distinct.insert(index).second) {
+          return op.emitOpError("aliases a gate control or target");
+        }
+        const auto& site = sites_[index];
+        if (site.measured) {
+          return op.emitOpError("acts on a measured qubit");
+        }
+        (control ? controlValues : targetValues).push_back(site.qubit);
+        if (control && negative && negative[i]) {
+          openControls.push_back(site.qubit);
+        }
       }
     }
-    // Quake phase is exp(iθ) times the identity on its target. QC gphase
-    // represents that scalar directly, including inside a control region.
-    SmallVector<Value> targetValues;
-    if (!phase) {
-      targetValues = llvm::map_to_vector(
-          *targets, [&](size_t index) { return sites_[index].qubit; });
+    const bool broadcast = gate->targetCount == 1;
+    // Quake attaches its scalar phase to a target. QC gphase has no target.
+    const auto expected = phase ? 1 : gate->targetCount;
+    if (targetValues.empty() ||
+        (!broadcast && targetValues.size() != expected)) {
+      return op.emitOpError("wrong number of gate targets");
+    }
+    if (phase) {
+      targetValues.clear();
     }
     builder_.withGateModifiers(
         controlValues, targetValues, openControls, static_cast<bool>(adjoint),
@@ -422,6 +439,7 @@ private:
   qc::QCProgramBuilder builder_;
   llvm::BumpPtrAllocator referenceStorage_;
   DenseMap<Value, ArrayRef<size_t>> references_;
+  DenseMap<Value, Value> parameters_;
   SmallVector<Site> sites_;
   bool hasDeallocated_ = false;
   int64_t measurementCount_ = 0;

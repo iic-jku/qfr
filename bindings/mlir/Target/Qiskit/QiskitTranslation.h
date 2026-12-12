@@ -19,6 +19,7 @@
 #include "nanobind/nanobind.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
@@ -38,6 +39,8 @@ namespace mqt::bindings::qiskit {
 
 namespace nb = nanobind;
 
+[[nodiscard]] uint64_t closedControlState(uint64_t controls);
+
 enum class OperationKind : uint8_t {
   Gate,
   Barrier,
@@ -53,6 +56,13 @@ enum class OperationKind : uint8_t {
 struct Register {
   std::string name;
   std::vector<uint32_t> bits;
+};
+
+struct RegisterReference {
+  // Import resolves individual bits, including reordered block operands.
+  std::vector<uint32_t> bits;
+  // Export creates registers in circuit order, also in nested blocks.
+  size_t index = 0;
 };
 
 void validateRegisterName(llvm::StringRef name, llvm::StringSet<>& names,
@@ -303,7 +313,7 @@ struct Expression {
   llvm::APInt uintValue;
   double floatValue = 0.0;
   uint32_t bit = 0;
-  Register reg;
+  RegisterReference reg;
   std::string variable;
   std::unique_ptr<Expression> left;
   std::unique_ptr<Expression> right;
@@ -331,7 +341,7 @@ enum class ClassicalTargetKind : uint8_t {
 struct ClassicalTarget {
   ClassicalTargetKind kind = ClassicalTargetKind::ClassicalBit;
   uint32_t bit = 0;
-  Register reg;
+  RegisterReference reg;
   uint32_t width = 1;
   std::unique_ptr<Expression> expression;
 };
@@ -430,21 +440,21 @@ public:
   virtual void setGlobalPhase(const Parameter& phase) = 0;
   virtual void setLayout(const mlir::mqt::QubitLayout& layout) = 0;
   virtual void addGate(StandardGateMapping gate,
-                       const std::vector<uint32_t>& qubits,
+                       llvm::ArrayRef<uint32_t> qubits,
                        const std::vector<Parameter>& parameters) = 0;
   virtual void addCustomGate(std::string_view name,
-                             const std::vector<uint32_t>& qubits,
+                             llvm::ArrayRef<uint32_t> qubits,
                              const std::vector<Parameter>& parameters,
                              const std::vector<GateModifier>& modifiers) = 0;
   virtual void addMeasure(uint32_t qubit, uint32_t clbit) = 0;
   virtual void addReset(uint32_t qubit) = 0;
   virtual void addDelay(uint32_t qubit, const DelayDuration& duration) = 0;
-  virtual void addBarrier(const std::vector<uint32_t>& qubits,
+  virtual void addBarrier(llvm::ArrayRef<uint32_t> qubits,
                           const std::optional<std::string>& label) = 0;
   virtual void addStore(ClassicalTarget target,
                         std::unique_ptr<Expression> value) = 0;
   virtual void addUnitary(const std::vector<std::complex<double>>& matrix,
-                          const std::vector<uint32_t>& qubits,
+                          llvm::ArrayRef<uint32_t> qubits,
                           uint32_t numControls) = 0;
   virtual void
   addControlFlow(ControlFlowKind kind, ClassicalTarget target, Loop loop,
@@ -468,13 +478,8 @@ public:
   [[nodiscard]] virtual std::unique_ptr<CircuitReader>
   openCircuit(nb::handle circuit) const = 0;
   [[nodiscard]] virtual bool supportsGate(StandardGateMapping gate) const = 0;
-  [[nodiscard]] virtual mlir::CompilerTarget
-  importTarget(nb::handle target, nb::handle operationNames,
-               const std::optional<std::string>& name, bool strict) const = 0;
-  [[nodiscard]] virtual mlir::CompilerTarget::NativeOperations
-  importNativeOperations(nb::handle target, nb::handle operationNames,
-                         bool strict,
-                         std::optional<size_t> nativeWidth) const = 0;
+  [[nodiscard]] virtual std::optional<std::string>
+  nativeGateName(nb::handle operation, bool selectNamedControls) const = 0;
   [[nodiscard]] virtual mlir::PayloadSpecification
   payloadSpecification(nb::handle target) const = 0;
   [[nodiscard]] virtual std::unique_ptr<CircuitWriter>

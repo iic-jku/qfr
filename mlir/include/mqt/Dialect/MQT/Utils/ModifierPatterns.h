@@ -17,7 +17,6 @@
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
@@ -43,7 +42,8 @@
 
 namespace mlir::mqt {
 
-/// Fold a power modifier around one named gate into named gates.
+/// Erase a zero power or inline a unit power of any body. For a single
+/// named gate, use its exact period when known and apply these folds.
 ///
 /// - Fixed one-qubit gates: any constant or runtime exponent, using their exact
 ///   period and rotation axis
@@ -52,8 +52,6 @@ namespace mlir::mqt {
 /// - U gates: positive integral exponents
 /// - iSWAP: `xx_plus_yy(−r·π, 0)`
 /// - Identity and barrier: unchanged
-///
-/// Exponents equivalent to zero or one are left to `foldTrivialPower`.
 template <typename Ops>
 struct FoldPowIntoGate final : OpRewritePattern<typename Ops::PowOp> {
   using PowOp = typename Ops::PowOp;
@@ -89,21 +87,29 @@ struct FoldPowIntoGate final : OpRewritePattern<typename Ops::PowOp> {
 
   LogicalResult matchAndRewrite(PowOp op,
                                 PatternRewriter& rewriter) const override {
-    auto gate = getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (!gate) {
-      return failure();
-    }
-    auto* inner = gate.getOperation();
-    std::optional<double> exponent = op.getExponentValue();
-    const auto period = getFixedGatePowerPeriod(gate.getBaseSymbol());
-    if (exponent && period != 0U) {
-      exponent = std::remainder(*exponent, static_cast<double>(period));
-      if (*exponent == 0. || *exponent == 1. ||
-          (period == 2U && *exponent == -1.)) {
+    auto exponent = op.getExponentValue();
+    UnitaryOpInterface gate;
+    unsigned period = 0;
+    if (exponent != 0. && exponent != 1.) {
+      gate = getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
+      if (!gate) {
         return failure();
       }
+      // A call can have the same base symbol as a built-in gate.
+      period = getFixedGatePowerPeriod(gate->getName().stripDialect());
+      if (exponent && period != 0U) {
+        exponent = std::remainder(*exponent, static_cast<double>(period));
+      }
     }
-
+    if (exponent == 0.) {
+      rewriter.replaceOp(op, qubits(op).take_front(op->getNumResults()));
+      return success();
+    }
+    if (exponent == 1. || (period == 2U && exponent == -1.)) {
+      inlineModifierBody(op, *op.getBody(), qubits(op), rewriter);
+      return success();
+    }
+    auto* inner = gate.getOperation();
     if (isa<XOp, YOp, ZOp, HOp, SOp, SdgOp, TOp, TdgOp, SXOp, SXdgOp>(inner)) {
       return foldFixedGate(op, inner, exponent, period, rewriter);
     }
@@ -119,10 +125,11 @@ struct FoldPowIntoGate final : OpRewritePattern<typename Ops::PowOp> {
 
     // pow(r) { iswap } → xx_plus_yy(−r·π, 0): β = 0 aligns the axis with XX.
     if (isa<iSWAPOp>(inner)) {
-      const auto targets = inputs(op, inner);
-      return replace(op, inner,
-                     XXPlusYYOp::create(rewriter, op.getLoc(), targets[0],
-                                        targets[1], -r * std::numbers::pi, 0.),
+      auto first = getValueFromBlockArgument(inner->getOperand(0), qubits(op));
+      auto second = getValueFromBlockArgument(inner->getOperand(1), qubits(op));
+      return replace(op,
+                     XXPlusYYOp::create(rewriter, op.getLoc(), first, second,
+                                        -r * std::numbers::pi, 0.),
                      rewriter);
     }
 
@@ -180,24 +187,18 @@ private:
     return op->getOperands().drop_front();
   }
 
-  /// Resolve the qubit operands of a parameterless body gate to @p op's.
-  static SmallVector<Value, 2> inputs(PowOp op, Operation* gate) {
-    return llvm::map_to_vector<2>(gate->getOperands(), [&](Value qubit) {
-      return getValueFromBlockArgument(qubit, qubits(op));
-    });
-  }
-
-  /// Replace @p op by @p replacement of its body gate @p gate.
-  static LogicalResult replace(PowOp op, Operation* gate,
-                               Operation* replacement,
+  /// Each yield is an idle qubit or a result of the sole body gate.
+  static LogicalResult replace(PowOp op, Operation* replacement,
                                PatternRewriter& rewriter) {
-    IRMapping mapping;
-    mapping.map(op.getBody()->getArguments(), qubits(op));
-    mapping.map(gate->getResults(), replacement->getResults());
-    rewriter.replaceOp(
-        op, llvm::map_to_vector(
-                op.getBody()->getTerminator()->getOperands(),
-                [&](Value yielded) { return mapping.lookup(yielded); }));
+    auto outputs = llvm::map_to_vector(
+        op.getBody()->getTerminator()->getOperands(),
+        [&](Value yielded) -> Value {
+          if (auto result = dyn_cast<OpResult>(yielded)) {
+            return replacement->getResult(result.getResultNumber());
+          }
+          return getValueFromBlockArgument(yielded, qubits(op));
+        });
+    rewriter.replaceOp(op, outputs);
     return success();
   }
 
@@ -221,9 +222,9 @@ private:
                                      unsigned period,
                                      PatternRewriter& rewriter) {
     const auto loc = op.getLoc();
-    Value qubit = inputs(op, gate).front();
+    Value qubit = getValueFromBlockArgument(gate->getOperand(0), qubits(op));
     const auto done = [&](Operation* replacement) {
-      return replace(op, gate, replacement, rewriter);
+      return replace(op, replacement, rewriter);
     };
     const double sign = isa<SdgOp, TdgOp, SXdgOp>(gate) ? -1. : 1.;
     const double scale =
@@ -242,7 +243,7 @@ private:
         return done(XOp::create(rewriter, loc, qubit));
       }
       if (isa<ZOp, SOp, SdgOp, TOp, TdgOp>(gate)) {
-        return foldPhaseGate(op, gate, qubit, r * scale, rewriter);
+        return foldPhaseGate(op, qubit, r * scale, rewriter);
       }
       angle = constantFromScalar(rewriter, loc, r * scale);
     } else {
@@ -256,7 +257,7 @@ private:
     if (isa<ZOp, SOp, SdgOp, TOp, TdgOp>(gate)) {
       return done(POp::create(rewriter, loc, qubit, angle));
     }
-    // X, Y, H, SX, and SXdg have eigenvalues 1 and e^{iπ·period/2}.
+    // X, Y, H, SX, and SXdg have eigenvalues 1 and exp(i·scale).
     GPhaseOp::create(rewriter, loc,
                      rewriter.createOrFold<arith::MulFOp>(
                          loc, angle, constantFromScalar(rewriter, loc, 0.5)));
@@ -276,11 +277,11 @@ private:
   }
 
   /// Replace a power of a diagonal phase gate by a named gate or a P gate.
-  static LogicalResult foldPhaseGate(PowOp op, Operation* gate, Value qubit,
-                                     double angle, PatternRewriter& rewriter) {
+  static LogicalResult foldPhaseGate(PowOp op, Value qubit, double angle,
+                                     PatternRewriter& rewriter) {
     const auto loc = op.getLoc();
     const auto done = [&](Operation* replacement) {
-      return replace(op, gate, replacement, rewriter);
+      return replace(op, replacement, rewriter);
     };
     const auto phaseGate = classifyPhaseGate(angle);
     if (!phaseGate) {
@@ -355,9 +356,7 @@ struct MergeNestedPow final : OpRewritePattern<typename Ops::PowOp> {
       return failure();
     }
     auto innerPow = dyn_cast<PowOp>(inner.getOperation());
-    // A QCO replacement must provide every qubit output of the modifier, so
-    // the inner operation must act on all of its qubits.
-    if (!innerPow || innerPow->getNumResults() != op->getNumResults()) {
+    if (!innerPow) {
       return failure();
     }
     const auto innerExponent = innerPow.getExponentValue();
@@ -369,25 +368,10 @@ struct MergeNestedPow final : OpRewritePattern<typename Ops::PowOp> {
     if (!mergedExponent) {
       return failure();
     }
-    // The inner pow's operands alias the outer pow's block args, possibly in a
-    // different order / subset. Translate them back to the outer pow's operands
-    // so the merged pow's footprint matches the inner pow positionally.
-    auto outerQubits = Ops::getQubits(op);
-    const auto qubits =
-        llvm::map_to_vector(Ops::getQubits(innerPow), [&](Value v) {
-          return getValueFromBlockArgument(v, outerQubits);
-        });
-    // Move supporting ops (constants, arithmetic) out of the body so their
-    // Values are accessible from outside and survive PowOp erasure.
-    hoistSupportingOpsBefore(*op.getBody(), innerPow, op, rewriter);
-    auto newPow = Ops::createPow(rewriter, op.getLoc(), qubits, *mergedExponent,
-                                 [&](ValueRange powArgs) {
-                                   // Inner pow body args now match the new
-                                   // pow's args positionally.
-                                   return inlineBodyReturningYields(
-                                       *innerPow.getBody(), powArgs, rewriter);
-                                 });
-    Ops::replacePermuted(op, newPow, rewriter);
+    auto exponent = constantFromScalar(rewriter, op.getLoc(), *mergedExponent);
+    rewriter.modifyOpInPlace(
+        innerPow, [&] { innerPow.getExponentMutable().set(exponent); });
+    inlineModifierBody(op, *op.getBody(), Ops::getQubits(op), rewriter);
     return success();
   }
 };
@@ -410,33 +394,17 @@ struct InvPowToNegPow final : OpRewritePattern<typename Ops::InvOp> {
       return failure();
     }
     auto innerPow = dyn_cast<PowOp>(inner.getOperation());
-    // A QCO replacement must provide every qubit output of the modifier, so
-    // the inner operation must act on all of its qubits.
-    if (!innerPow || innerPow->getNumResults() != op->getNumResults()) {
+    if (!innerPow) {
       return failure();
     }
 
-    // Move supporting ops (constants, arithmetic) out of the body so their
-    // Values are accessible from outside and survive InvOp erasure.
-    hoistSupportingOpsBefore(*op.getBody(), innerPow, op, rewriter);
+    // The exponent may be computed inside the inverse.
+    rewriter.setInsertionPoint(innerPow);
     Value negExponent = rewriter.createOrFold<arith::NegFOp>(
         op.getLoc(), innerPow.getExponent());
-    // The inner pow's operands alias the inv's block args; translate them back
-    // to the outer qubits the inv aliases so the new pow is valid in the inv's
-    // parent scope.
-    auto outerQubits = Ops::getQubits(op);
-    const auto qubits =
-        llvm::map_to_vector(Ops::getQubits(innerPow), [&](Value v) {
-          return getValueFromBlockArgument(v, outerQubits);
-        });
-    auto newPow = Ops::createPow(rewriter, op.getLoc(), qubits, negExponent,
-                                 [&](ValueRange powArgs) {
-                                   // Inner pow body args now match the new
-                                   // pow's args positionally.
-                                   return inlineBodyReturningYields(
-                                       *innerPow.getBody(), powArgs, rewriter);
-                                 });
-    Ops::replacePermuted(op, newPow, rewriter);
+    rewriter.modifyOpInPlace(
+        innerPow, [&] { innerPow.getExponentMutable().set(negExponent); });
+    inlineModifierBody(op, *op.getBody(), Ops::getQubits(op), rewriter);
     return success();
   }
 };

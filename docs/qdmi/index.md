@@ -66,13 +66,21 @@ counts = cudaq.sample(prepare, shots_count=16)
 assert counts.count("10") == 16
 ```
 
-With a stock CUDA-Q wheel the adapter imports the specialized Quake kernel,
-compiles it for the selected device and returns global measurement counts from
-synchronous `cudaq.sample` calls. Kernels return `None` and may measure each
-qubit after its last gate, even while other qubits are still in use. If the
-CUDA-Q distribution includes the native QDMI target, the same helper selects it.
-That distribution also supports `cudaq.set_target("qdmi", device=...)` from
-Python and `nvq++ --target qdmi --qdmi-device ...` from C++.
+CUDA-Q places the first measured qubit in allocation order on the left. In this
+example, only `q[0]` is set, so every shot gives `10`. If you measure a subset
+of the qubits, the order of the `mz` calls does not change the order of the
+bits.
+
+With a stock CUDA-Q wheel, `set_target` installs a Python endpoint for
+synchronous `cudaq.sample` calls. CUDA-Q specializes the kernel and MQT Core
+compiles it for the device. The endpoint returns aggregate counts. Use a kernel
+that returns `None` and measures each qubit at most once, after its last gate or
+reset. Omit measurements to sample all qubits.
+
+If your CUDA-Q installation includes the native QDMI target, `set_target`
+selects it automatically. You can also select it directly with
+`cudaq.set_target("qdmi", device="mqt.ddsim.default")` in Python or
+`nvq++ --target qdmi --qdmi-device mqt.ddsim.default` in C++.
 
 ### Sample on IQM or Amazon Braket
 

@@ -88,7 +88,7 @@ def test_qjit_seed_replays_without_consuming_device_stream(decomposition_options
 
     device = qp.device("mqt.ddsim.default", wires=1, seed=0)
     node = qp.QNode(circuit, device, shots=64)
-    compiled = qp.qjit(node, seed=0, **decomposition_options)
+    compiled = qp.qjit(node, seed=0, capture=False, **decomposition_options)
     np.testing.assert_array_equal(compiled(), compiled())
     reference = qp.QNode(circuit, qp.device("mqt.ddsim.default", wires=1, seed=0), shots=64)
     np.testing.assert_array_equal(node(), reference())

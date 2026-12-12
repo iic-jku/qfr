@@ -15,6 +15,7 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
@@ -29,7 +30,6 @@
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/Passes.h"
 
-#include "Conversion/ConversionTestCases.h"
 #include "Support/IRVerification.h"
 #include "TestCaseUtils.h"
 #include "qc_programs.h"
@@ -73,21 +73,23 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 
 using namespace mlir;
 
 namespace {
 
-struct QCToQCOTestCase {
-  std::string name;
-  ::mqt::test::NamedMLIRBuilder<qc::QCProgramBuilder> programBuilder;
-  ::mqt::test::NamedMLIRBuilder<qco::QCOProgramBuilder> referenceBuilder;
+enum class Direction : uint8_t { Forward, Reverse, Both };
+
+struct ConversionCase {
+  ::mqt::test::NamedMLIRBuilder<qc::QCProgramBuilder> qcBuilder;
+  ::mqt::test::NamedMLIRBuilder<qco::QCOProgramBuilder> qcoBuilder;
   bool expectsCompleteTensorState = false;
-  bool checkReverse = false;
+  Direction direction = Direction::Forward;
 };
 
 using QCToQCOTest = ::mqt::test::TestWithMLIRContext<
-    QCToQCOTestCase, mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
+    ConversionCase, mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
     qtensor::QTensorDialect, arith::ArithDialect, func::FuncDialect,
     memref::MemRefDialect, scf::SCFDialect>;
 
@@ -1790,8 +1792,10 @@ TEST_F(QCToQCORegressionTest, RejectsRegisterAliasingExposedByNormalization) {
   for (const auto* indices : {
            "%lhs = arith.addi %one, %one : index\n"
            "%rhs = arith.constant 2 : index",
-           "%lhs = arith.addi %i, %one : index\n"
-           "%rhs = arith.addi %i, %one : index",
+           "%a = arith.addi %i, %one : index\n"
+           "%b = arith.addi %i, %one : index\n"
+           "%lhs = arith.addi %a, %a : index\n"
+           "%rhs = arith.addi %b, %b : index",
        }) {
     SCOPED_TRACE(indices);
     const auto source = std::string(R"mlir(
@@ -1822,127 +1826,247 @@ TEST_F(QCToQCORegressionTest, RejectsRegisterAliasingExposedByNormalization) {
   }
 }
 
+static Value
+aliasSafeNestedForLoopCtrlOpWithExtractedQubit(qc::QCProgramBuilder& b) {
+  auto reg = b.allocQubitRegister(4);
+  auto c0 = arith::ConstantIndexOp::create(b, 0);
+  auto control = b.loadQubit(reg.value, c0);
+  b.h(control);
+  b.scfFor(1, 4, 1, [&](Value iv) {
+    auto target = b.loadQubit(reg.value, iv);
+    b.h(target);
+    // Sequence loads explicitly; function argument evaluation order varies.
+    auto loopControl = b.loadQubit(reg.value, c0);
+    target = b.loadQubit(reg.value, iv);
+    b.cx(loopControl, target);
+  });
+  auto result = b.allocClassicalBitRegister(1);
+  b.measure(b.loadQubit(reg.value, c0), result, 0);
+  return result;
+}
+
+static LogicalResult normalize(ModuleOp moduleOp, bool isQCO) {
+  return runWithPassManager(
+      moduleOp,
+      [&](OpPassManager& pm) {
+        pm.addPass(mlir::mqt::createSimplifyQuantum());
+        if (isQCO) {
+          populateQCOCleanupPipeline(pm);
+        } else {
+          populateQCCleanupPipeline(pm);
+        }
+      },
+      "failed to normalize conversion fixture");
+}
+
+static void expectEquivalent(ModuleOp actual, ModuleOp expected) {
+  if (!areModulesEquivalentWithPermutations(actual, expected)) {
+    ADD_FAILURE() << "Converted module differs from the reference";
+    ::mqt::test::DeferredPrinter printer;
+    printer.record(actual, "Converted");
+    printer.record(expected, "Reference");
+  }
+}
+
 TEST_P(QCToQCOTest, ProgramConversions) {
-  SCOPED_TRACE(llvm::formatv(
-                   "QCToQCO: {0}, original={1}, reference={2}", GetParam().name,
-                   ::mqt::test::displayName(GetParam().programBuilder.name),
-                   ::mqt::test::displayName(GetParam().referenceBuilder.name))
-                   .str());
-  const auto& [_, programBuilder, referenceBuilder, expectsCompleteTensorState,
-               checkReverse] = GetParam();
-  const auto name = " (" + GetParam().name + ")";
+  const auto& [qcBuilder, qcoBuilder, complete, direction] = GetParam();
+  SCOPED_TRACE(
+      llvm::formatv("{0} and {1}", qcBuilder.name, qcoBuilder.name).str());
   ::mqt::test::DeferredPrinter printer;
+  const auto trace = [&](ModuleOp moduleOp, StringRef stage) {
+    if (::mqt::test::irPrintingForced()) {
+      printer.record(moduleOp, stage);
+    }
+  };
+  auto qcModule = ::mqt::test::buildMLIRProgram(context.get(), qcBuilder);
+  auto qcoModule = ::mqt::test::buildMLIRProgram(context.get(), qcoBuilder);
+  ASSERT_TRUE(qcModule);
+  ASSERT_TRUE(qcoModule);
+  trace(*qcModule, "Original QC");
+  trace(*qcoModule, "Original QCO");
+  ASSERT_TRUE(succeeded(verify(*qcModule)));
+  ASSERT_TRUE(succeeded(verify(*qcoModule)));
+  ASSERT_TRUE(succeeded(normalize(*qcModule, /*isQCO=*/false)));
+  ASSERT_TRUE(succeeded(normalize(*qcoModule, /*isQCO=*/true)));
+  trace(*qcModule, "Canonicalized QC");
+  trace(*qcoModule, "Canonicalized QCO");
 
-  auto program = ::mqt::test::buildMLIRProgram(context.get(), programBuilder);
-  ASSERT_TRUE(program);
-  printer.record(program.get(), "Original QC IR" + name);
-  EXPECT_TRUE(verify(*program).succeeded());
-
-  ASSERT_TRUE(succeeded(runPassPipeline(program.get(), "simplify-quantum")));
-  EXPECT_TRUE(runQCCleanupPipeline(program.get()).succeeded());
-  printer.record(program.get(), "Canonicalized QC IR" + name);
-  EXPECT_TRUE(verify(*program).succeeded());
-  auto original = OwningOpRef<ModuleOp>(program->clone());
-
-  EXPECT_TRUE(succeeded(runQCToQCOConversion(program.get())));
-  printer.record(program.get(), "Converted QCO IR" + name);
-  EXPECT_TRUE(verify(*program).succeeded());
-  if (expectsCompleteTensorState) {
-    std::ignore =
-        QCToQCORegressionTest::expectRegisterSlotsReturnToTensor(program.get());
-    QCToQCORegressionTest::expectStructuredStateUsesCompleteTensors(
-        program.get());
+  if (direction != Direction::Reverse) {
+    // Keep the original QC module as the reverse conversion's reference.
+    OwningOpRef<ModuleOp> copy;
+    if (direction == Direction::Both) {
+      copy = qcModule->clone();
+    }
+    auto forward = copy ? *copy : *qcModule;
+    ASSERT_TRUE(succeeded(runQCToQCOConversion(forward)));
+    trace(forward, "Converted QCO");
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(forward)));
+    if (complete) {
+      std::ignore =
+          QCToQCORegressionTest::expectRegisterSlotsReturnToTensor(forward);
+      QCToQCORegressionTest::expectStructuredStateUsesCompleteTensors(forward);
+    }
+    ASSERT_TRUE(succeeded(normalize(forward, /*isQCO=*/true)));
+    trace(forward, "Canonicalized converted QCO");
+    expectEquivalent(forward, *qcoModule);
   }
-
-  ASSERT_TRUE(succeeded(runPassPipeline(program.get(), "simplify-quantum")));
-  EXPECT_TRUE(runQCOCleanupPipeline(program.get()).succeeded());
-  printer.record(program.get(), "Canonicalized Converted QCO IR" + name);
-  EXPECT_TRUE(verify(*program).succeeded());
-
-  auto reference =
-      ::mqt::test::buildMLIRProgram(context.get(), referenceBuilder);
-  ASSERT_TRUE(reference);
-  printer.record(reference.get(), "Reference QCO IR" + name);
-  EXPECT_TRUE(verify(*reference).succeeded());
-
-  ASSERT_TRUE(succeeded(runPassPipeline(reference.get(), "simplify-quantum")));
-  EXPECT_TRUE(runQCOCleanupPipeline(reference.get()).succeeded());
-  printer.record(reference.get(), "Canonicalized Reference QCO IR" + name);
-  EXPECT_TRUE(verify(*reference).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
-
-  if (checkReverse) {
-    ASSERT_TRUE(succeeded(runQCOToQCConversion(reference.get())));
-    ASSERT_TRUE(
-        succeeded(runPassPipeline(reference.get(), "simplify-quantum")));
-    ASSERT_TRUE(succeeded(runQCCleanupPipeline(reference.get())));
-    ASSERT_TRUE(succeeded(verify(*reference)));
-    printer.record(reference.get(), "Converted Reference QC IR" + name);
-    EXPECT_TRUE(
-        areModulesEquivalentWithPermutations(reference.get(), original.get()));
+  if (direction != Direction::Forward) {
+    ASSERT_TRUE(succeeded(runQCOToQCConversion(*qcoModule)));
+    trace(*qcoModule, "Converted QC");
+    ASSERT_TRUE(succeeded(normalize(*qcoModule, /*isQCO=*/false)));
+    trace(*qcoModule, "Canonicalized converted QC");
+    expectEquivalent(*qcoModule, *qcModule);
   }
 }
 
-static SmallVector<QCToQCOTestCase> commonConversionCases() {
-  SmallVector<QCToQCOTestCase> cases;
-  for (const auto& [name, qcBuilder, qcoBuilder, completeTensorState] :
-       ::mqt::test::COMMON_QC_QCO_CONVERSION_CASES) {
-    cases.push_back({
-        .name = name,
-        .programBuilder = qcBuilder,
-        .referenceBuilder = qcoBuilder,
-        .expectsCompleteTensorState = completeTensorState,
-        .checkReverse = true,
-    });
-  }
-  return cases;
-}
+// Build each pair once and compare both conversions against the independent
+// builder for the destination dialect. Cover every gate directly and vary
+// target and parameter counts independently for controlled operations.
+#define MQT_CONVERSION_CASE(NAME, COMPLETE)                                    \
+  {MQT_NAMED_BUILDER(qc::NAME), MQT_NAMED_BUILDER(qco::NAME), COMPLETE,        \
+   Direction::Both}
+
+static constexpr auto COMMON_CASES = std::to_array<ConversionCase>({
+    MQT_CONVERSION_CASE(staticQubits, false),
+    MQT_CONVERSION_CASE(staticQubitsWithOps, false),
+    MQT_CONVERSION_CASE(staticQubitsWithParametricOps, false),
+    MQT_CONVERSION_CASE(staticQubitsWithTwoTargetOps, false),
+    MQT_CONVERSION_CASE(staticQubitsWithCtrl, false),
+    MQT_CONVERSION_CASE(staticQubitsWithInv, false),
+    MQT_CONVERSION_CASE(ctrlPowSx, false),
+    MQT_CONVERSION_CASE(powTwo, false),
+    MQT_CONVERSION_CASE(ctrlTwo, false),
+    MQT_CONVERSION_CASE(ctrlTwoMixed, false),
+    MQT_CONVERSION_CASE(ctrlInvTwo, false),
+    MQT_CONVERSION_CASE(inverseIswap, false),
+    MQT_CONVERSION_CASE(inverseMultipleControlledIswap, false),
+    MQT_CONVERSION_CASE(invTwo, false),
+    MQT_CONVERSION_CASE(barrier, false),
+    MQT_CONVERSION_CASE(barrierTwoQubits, false),
+    MQT_CONVERSION_CASE(barrierMultipleQubits, false),
+    MQT_CONVERSION_CASE(dcx, false),
+    MQT_CONVERSION_CASE(singleControlledDcx, false),
+    MQT_CONVERSION_CASE(multipleControlledDcx, false),
+    MQT_CONVERSION_CASE(ecr, false),
+    MQT_CONVERSION_CASE(globalPhase, false),
+    MQT_CONVERSION_CASE(h, false),
+    MQT_CONVERSION_CASE(hWithoutRegister, false),
+    MQT_CONVERSION_CASE(iswap, false),
+    MQT_CONVERSION_CASE(p, false),
+    MQT_CONVERSION_CASE(singleControlledP, false),
+    MQT_CONVERSION_CASE(multipleControlledP, false),
+    MQT_CONVERSION_CASE(rccx, false),
+    MQT_CONVERSION_CASE(singleControlledRccx, false),
+    MQT_CONVERSION_CASE(multipleControlledRccx, false),
+    MQT_CONVERSION_CASE(r, false),
+    MQT_CONVERSION_CASE(singleControlledR, false),
+    MQT_CONVERSION_CASE(multipleControlledR, false),
+    MQT_CONVERSION_CASE(rx, false),
+    MQT_CONVERSION_CASE(rxx, false),
+    MQT_CONVERSION_CASE(ry, false),
+    MQT_CONVERSION_CASE(ryy, false),
+    MQT_CONVERSION_CASE(rz, false),
+    MQT_CONVERSION_CASE(rzx, false),
+    MQT_CONVERSION_CASE(singleControlledRzx, false),
+    MQT_CONVERSION_CASE(multipleControlledRzx, false),
+    MQT_CONVERSION_CASE(rzz, false),
+    MQT_CONVERSION_CASE(s, false),
+    MQT_CONVERSION_CASE(sdg, false),
+    MQT_CONVERSION_CASE(swap, false),
+    MQT_CONVERSION_CASE(sx, false),
+    MQT_CONVERSION_CASE(sxdg, false),
+    MQT_CONVERSION_CASE(t_, false),
+    MQT_CONVERSION_CASE(tdg, false),
+    MQT_CONVERSION_CASE(u2, false),
+    MQT_CONVERSION_CASE(singleControlledU2, false),
+    MQT_CONVERSION_CASE(multipleControlledU2, false),
+    MQT_CONVERSION_CASE(u, false),
+    MQT_CONVERSION_CASE(singleControlledU, false),
+    MQT_CONVERSION_CASE(multipleControlledU, false),
+    MQT_CONVERSION_CASE(x, false),
+    MQT_CONVERSION_CASE(singleControlledX, false),
+    MQT_CONVERSION_CASE(multipleControlledX, false),
+    MQT_CONVERSION_CASE(repeatedControlledX, false),
+    MQT_CONVERSION_CASE(xxMinusYY, false),
+    MQT_CONVERSION_CASE(xxPlusYY, false),
+    MQT_CONVERSION_CASE(singleControlledXxPlusYY, false),
+    MQT_CONVERSION_CASE(multipleControlledXxPlusYY, false),
+    MQT_CONVERSION_CASE(y, false),
+    MQT_CONVERSION_CASE(z, false),
+    MQT_CONVERSION_CASE(singleMeasurementToSingleBit, false),
+    MQT_CONVERSION_CASE(repeatedMeasurementToSameBit, false),
+    MQT_CONVERSION_CASE(repeatedMeasurementToDifferentBits, false),
+    MQT_CONVERSION_CASE(multipleClassicalRegistersAndMeasurements, false),
+    MQT_CONVERSION_CASE(partialMeasurementToRegister, false),
+    MQT_CONVERSION_CASE(dynamicallyIndexedMeasurement, true),
+    MQT_CONVERSION_CASE(measurementWithoutRegisters, false),
+    MQT_CONVERSION_CASE(resetQubitAfterSingleOp, false),
+    MQT_CONVERSION_CASE(resetMultipleQubitsAfterSingleOp, false),
+    MQT_CONVERSION_CASE(simpleIf, false),
+    MQT_CONVERSION_CASE(ifElse, false),
+    MQT_CONVERSION_CASE(ifTwoQubits, false),
+    MQT_CONVERSION_CASE(ifWithMeasurement, false),
+    MQT_CONVERSION_CASE(simpleIndexSwitch, false),
+    MQT_CONVERSION_CASE(indexSwitchMultiCase, false),
+    MQT_CONVERSION_CASE(nestedIfOpForLoop, true),
+    MQT_CONVERSION_CASE(simpleWhileReset, false),
+    MQT_CONVERSION_CASE(simpleDoWhileReset, false),
+    MQT_CONVERSION_CASE(simpleForLoop, true),
+    MQT_CONVERSION_CASE(nestedForLoopIfOp, true),
+    MQT_CONVERSION_CASE(nestedForLoopCtrlOpWithSeparateQubit, true),
+});
+#undef MQT_CONVERSION_CASE
 
 INSTANTIATE_TEST_SUITE_P(CommonCases, QCToQCOTest,
-                         testing::ValuesIn(commonConversionCases()));
+                         testing::ValuesIn(COMMON_CASES));
 
 INSTANTIATE_TEST_SUITE_P(
     SpecialCases, QCToQCOTest,
     testing::Values(
-        QCToQCOTestCase{"AllocDeallocPair",
-                        MQT_NAMED_BUILDER(qc::allocDeallocPair),
-                        MQT_NAMED_BUILDER(qco::emptyQCO)},
-        QCToQCOTestCase{"Identity", MQT_NAMED_BUILDER(qc::identity),
-                        MQT_NAMED_BUILDER(qco::alloc1QubitRegister)},
-        QCToQCOTestCase{"RepeatedResetAfterSingleOp",
-                        MQT_NAMED_BUILDER(qc::repeatedResetAfterSingleOp),
-                        MQT_NAMED_BUILDER(qco::resetQubitAfterSingleOp)},
-        QCToQCOTestCase{"SimpleIfOp", MQT_NAMED_BUILDER(qc::simpleIf),
-                        MQT_NAMED_BUILDER(qco::simpleIf)},
-        QCToQCOTestCase{"IfElse", MQT_NAMED_BUILDER(qc::ifElse),
-                        MQT_NAMED_BUILDER(qco::ifElse)},
-        QCToQCOTestCase{"IfTwoQubits", MQT_NAMED_BUILDER(qc::ifTwoQubits),
-                        MQT_NAMED_BUILDER(qco::ifTwoQubits)},
-        QCToQCOTestCase{"IfWithMeasurement",
-                        MQT_NAMED_BUILDER(qc::ifWithMeasurement),
-                        MQT_NAMED_BUILDER(qco::ifWithMeasurement)},
-        QCToQCOTestCase{"SimpleIndexSwitchOp",
-                        MQT_NAMED_BUILDER(qc::simpleIndexSwitch),
-                        MQT_NAMED_BUILDER(qco::simpleIndexSwitch)},
-        QCToQCOTestCase{"IndexSwitchMultiCase",
-                        MQT_NAMED_BUILDER(qc::indexSwitchMultiCase),
-                        MQT_NAMED_BUILDER(qco::indexSwitchMultiCase)},
-        QCToQCOTestCase{
-            "NestedForLoopWhileOp", MQT_NAMED_BUILDER(qc::nestedForLoopWhileOp),
+        ConversionCase{MQT_NAMED_BUILDER(qc::allocDeallocPair),
+                       MQT_NAMED_BUILDER(qco::emptyQCO)},
+        ConversionCase{MQT_NAMED_BUILDER(qc::identity),
+                       MQT_NAMED_BUILDER(qco::alloc1QubitRegister)},
+        ConversionCase{MQT_NAMED_BUILDER(qc::repeatedResetAfterSingleOp),
+                       MQT_NAMED_BUILDER(qco::resetQubitAfterSingleOp)},
+        ConversionCase{
+            MQT_NAMED_BUILDER(qc::nestedForLoopWhileOp),
             MQT_NAMED_BUILDER(qco::nestedForLoopWhileOpCompleteTensorState),
             true},
-        QCToQCOTestCase{
-            "NestedForLoopSwitchOp",
+        ConversionCase{
             MQT_NAMED_BUILDER(qc::nestedForLoopSwitchOp),
             MQT_NAMED_BUILDER(qco::nestedForLoopSwitchOpCompleteTensorState),
             true},
-        QCToQCOTestCase{
-            "NestedForLoopCtrlOpWithExtractedQubit",
+        ConversionCase{
             MQT_NAMED_BUILDER(qc::nestedForLoopCtrlOpWithExtractedQubit),
             MQT_NAMED_BUILDER(qco::nestedForLoopCtrlOpWithExtractedQubit),
             true}));
+
+INSTANTIATE_TEST_SUITE_P(
+    ReverseCases, QCToQCOTest,
+    testing::Values(
+        ConversionCase{MQT_NAMED_BUILDER(qc::allocDeallocPair),
+                       MQT_NAMED_BUILDER(qco::allocSinkPair), false,
+                       Direction::Reverse},
+        ConversionCase{MQT_NAMED_BUILDER(qc::dcx),
+                       MQT_NAMED_BUILDER(qco::inverseDcx), false,
+                       Direction::Reverse},
+        ConversionCase{MQT_NAMED_BUILDER(qc::multipleControlledDcx),
+                       MQT_NAMED_BUILDER(qco::inverseMultipleControlledDcx),
+                       false, Direction::Reverse},
+        ConversionCase{MQT_NAMED_BUILDER(qc::resetQubitAfterSingleOp),
+                       MQT_NAMED_BUILDER(qco::repeatedResetAfterSingleOp),
+                       false, Direction::Reverse},
+        ConversionCase{MQT_NAMED_BUILDER(qc::nestedForLoopWhileOp),
+                       MQT_NAMED_BUILDER(qco::nestedForLoopWhileOp), false,
+                       Direction::Reverse},
+        ConversionCase{MQT_NAMED_BUILDER(qc::nestedForLoopSwitchOp),
+                       MQT_NAMED_BUILDER(qco::nestedForLoopSwitchOp), false,
+                       Direction::Reverse},
+        ConversionCase{
+            MQT_NAMED_BUILDER(aliasSafeNestedForLoopCtrlOpWithExtractedQubit),
+            MQT_NAMED_BUILDER(qco::nestedForLoopCtrlOpWithExtractedQubit),
+            false, Direction::Reverse}));
 
 TEST_F(QCToQCOTest, EmitsSinksInAllocationOrder) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
@@ -2404,6 +2528,7 @@ TEST_F(QCToQCORegressionTest,
       qc.x %loaded : !qc.qubit
       memref.store %loaded, %reg[%zero] : memref<1x!qc.qubit>
       %value = qc.measure %loaded : !qc.qubit -> i1
+      qc.dealloc %loaded : !qc.qubit
       %bits = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
       cbit.store %value, %bits[%zero] : !cbit.reg<1>
       return %bits : !cbit.reg<1>
@@ -2478,7 +2603,7 @@ TEST_F(QCToQCORegressionTest,
       cbit.store %v1, %bits[%one] : !cbit.reg<3>
       cbit.store %v2, %bits[%two] : !cbit.reg<3>
       memref.dealloc %a : memref<2x!qc.qubit>
-      memref.dealloc %b : memref<1x!qc.qubit>
+      // The second register lives until the program returns.
       return %bits : !cbit.reg<3>
     }
   })mlir",

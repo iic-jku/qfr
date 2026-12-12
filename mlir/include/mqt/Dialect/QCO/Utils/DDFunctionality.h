@@ -102,7 +102,8 @@ FailureOr<dd::MatrixDD> buildFunctionality(
 /// failure.
 ///
 /// @param func QCO function to simulate.
-/// @param in Input state. It must contain every function qubit.
+/// @param in State covering the function's qubit arguments and static sites.
+/// Allocations append new zero qubits above the input wires.
 /// @param dd DD package. The function grows it when needed.
 /// @param rng Random-number generator for measurements and resets.
 /// @param argumentBindings Scalar values and dynamic QTensor argument sizes.

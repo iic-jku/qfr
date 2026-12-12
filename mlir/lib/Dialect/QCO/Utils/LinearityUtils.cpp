@@ -130,8 +130,8 @@ bool TensorLifetimeAnalysis::isComplete(Value tensor, unsigned depth) {
 analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
              DenseMap<Value, Value>* successors = nullptr) {
   struct ExtractedSlots {
-    DenseSet<int64_t> constants;
-    DenseSet<Value> dynamicValues;
+    llvm::SmallDenseSet<int64_t, 4> constants;
+    llvm::SmallDenseSet<Value, 4> dynamicValues;
   };
   DenseMap<Value, ExtractedSlots> extractedSlots;
   const auto origin = [&](Value value) {
@@ -192,10 +192,7 @@ analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
         if (!isa<RankedTensorType>(operand.getType())) {
           continue;
         }
-        auto slots = extractedSlots.find(origin(operand));
-        if (slots != extractedSlots.end() &&
-            (!slots->second.constants.empty() ||
-             !slots->second.dynamicValues.empty())) {
+        if (extractedSlots.contains(origin(operand))) {
           op->emitOpError("must restore all extracted slots before passing "
                           "a register across a function or region boundary");
           return WalkResult::interrupt();
@@ -281,21 +278,30 @@ analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
     } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
       auto extract =
           origin(insert.getScalar()).getDefiningOp<qtensor::ExtractOp>();
+      auto tensor = origin(insert.getDest());
       if (extract && mayHaveSSADominance(*insert->getParentRegion()) &&
-          origin(extract.getTensor()) == origin(insert.getDest())) {
+          origin(extract.getTensor()) == tensor) {
         const auto source = getConstantIntValue(extract.getIndex());
         const auto dest = getConstantIntValue(insert.getIndex());
+        auto it = extractedSlots.find(tensor);
         // Unknown index equality is a program precondition.
-        if (!source || !dest || *source == *dest) {
-          auto& slots = extractedSlots[origin(extract.getTensor())];
+        if (it != extractedSlots.end() &&
+            (!source || !dest || *source == *dest)) {
+          auto& slots = it->second;
           if (source) {
             slots.constants.erase(*source);
           } else {
             slots.dynamicValues.erase(extract.getIndex());
           }
+          if (slots.constants.empty() && slots.dynamicValues.empty()) {
+            extractedSlots.erase(it);
+          }
         }
       }
       record(insert.getDest(), insert.getResult());
+    } else if (auto dealloc = dyn_cast<qtensor::DeallocOp>(op)) {
+      // The tensor can end before the qubits extracted from it.
+      extractedSlots.erase(origin(dealloc.getTensor()));
     } else if (auto call = dyn_cast<func::CallOp>(op)) {
       auto arguments = getQuantumArgumentIndices(call.getOperandTypes());
       const bool complete =

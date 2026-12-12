@@ -8,6 +8,7 @@
 
 """Runtime support for the PennyLane QDMI device."""
 
+from collections.abc import Mapping
 from typing import Annotated
 
 import numpy as np
@@ -24,11 +25,7 @@ class Context(_ExecutionContext):
         self,
         device: mqt.core.qdmi.Device,
         *,
-        custom1: str | bool | float | bytes | None = None,
-        custom2: str | bool | float | bytes | None = None,
-        custom3: str | bool | float | bytes | None = None,
-        custom4: str | bool | float | bytes | None = None,
-        custom5: str | bool | float | bytes | None = None,
+        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
         program_format: mqt.core.qdmi.ProgramFormat | None = None,
         options: mqt.core.mlir.CompilationOptions | None = None,
         seed: int | None = None,
@@ -37,11 +34,7 @@ class Context(_ExecutionContext):
 
         Args:
             device: Open QDMI device retained for the context lifetime.
-            custom1: First provider-specific job parameter.
-            custom2: Second provider-specific job parameter.
-            custom3: Third provider-specific job parameter.
-            custom4: Fourth provider-specific job parameter.
-            custom5: Fifth provider-specific job parameter.
+            custom_parameters: Provider-specific parameters keyed by slot.
             program_format: Preferred program format, or automatic selection.
             options: Compiler controls for each recorded program, or the defaults.
             seed: Optional base seed for the device stream.

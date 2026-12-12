@@ -1509,12 +1509,10 @@ def PowOp
         [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix();
         /// Computes the unitary matrix of `pow(p) { U }`, i.e. `U^p`.
         ///
-        /// Short-circuits `U^1` and `U^0`; otherwise uses the
-        /// eigendecomposition `U = V D V^{-1}` so that `U^p = V D^p V^{-1}`,
-        /// with each eigenvalue raised to `p` on the principal branch. Since
-        /// the body is unitary, `V` is unitary and `V^{-1} = V†`; this is
-        /// verified before use because the eigensolver does not orthogonalize
-        /// degenerate eigenspaces.
+        /// Computes identity, first power, adjoint and square directly.
+        /// Other exponents use `U^p = V D^p V†` with the principal power of
+        /// each eigenvalue. The eigenvectors must be orthonormal, including
+        /// within degenerate eigenspaces.
         ///
         /// The body matrix `U` comes from @ref composeBodyMatrix over all
         /// targets.

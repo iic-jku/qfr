@@ -17,6 +17,7 @@ import pytest
 
 from mqt.core.plugins.qiskit import QDMIBackend, QDMIProvider
 from mqt.core.plugins.qiskit.exceptions import UnsupportedDeviceError
+from mqt.core.qdmi import CustomSessionParameter
 
 if TYPE_CHECKING:
     from mqt.core.qdmi import Device
@@ -134,10 +135,16 @@ def test_provider_exact_id_lookup_forwards_session_parameters(
     provider = QDMIProvider()
     token = str(123)
 
-    backend = provider.get_backend_by_device_id("test.device", token=token, custom1="queue")
+    backend = provider.get_backend_by_device_id(
+        "test.device", token=token, custom_parameters={CustomSessionParameter.CUSTOM1: "queue"}
+    )
 
     assert backend is ddsim_backend
-    assert observed == ("test.device", provider, {"token": token, "custom1": "queue"})
+    assert observed == (
+        "test.device",
+        provider,
+        {"token": token, "custom_parameters": {CustomSessionParameter.CUSTOM1: "queue"}},
+    )
 
 
 def test_provider_skips_unavailable_and_incompatible_devices(

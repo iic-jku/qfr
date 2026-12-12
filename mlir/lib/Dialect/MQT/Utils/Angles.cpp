@@ -88,18 +88,21 @@ void ConstantPhase::add(ConstantPhase other) {
   angle = sum;
 }
 
-bool ConstantPhase::isZero() const {
-  if (angle == -error) {
-    return true;
-  }
-  // Elide encoded whole turns only while their phase factor is still unity
-  // within tolerance. A large multiple of binary64 2π can lose phase.
-  return error == 0.0 && std::abs(angle) >= 2.0 * std::numbers::pi &&
-         classifyPhaseGate(angle) == PhaseGate::Identity;
-}
-
 double ConstantPhase::reduced() const {
-  return normalizeAngle(normalizeAngle(angle) + error);
+  if (angle == -error) {
+    return 0.;
+  }
+  const double normalized = normalizeAngle(angle);
+  if (error != 0.) {
+    return normalizeAngle(normalized + error);
+  }
+  // An encoded whole turn can lose phase at large magnitudes. Keep small
+  // standalone offsets even when they fall below the gate tolerance.
+  if (std::abs(angle) >= 2. * std::numbers::pi &&
+      std::abs(normalized) < PARAMETER_COMPARISON_TOLERANCE) {
+    return 0.;
+  }
+  return normalized;
 }
 
 bool isValidGlobalPhaseAngle(const double theta) {

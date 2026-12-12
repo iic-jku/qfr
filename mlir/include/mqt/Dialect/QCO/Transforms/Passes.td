@@ -145,9 +145,10 @@ def FuseTwoQubitGates : TargetAwareQCOOptimization<"fuse-two-qubit-gates"> {
   let summary = "Fuse constant two-qubit runs before placement";
   let description = [{
     Resynthesize constant two-qubit runs, including interleaved single-qubit
-    gates, when both the IR gate count and the estimated native two-qubit count
-    decrease. Barriers, non-unitary operations, and unavailable matrices end a
-    run. Numerical decomposition failure leaves that run unchanged.
+    gates, when both the number of two-qubit operations in the IR and the
+    estimated native two-qubit count decrease. Barriers, non-unitary operations
+    and unavailable matrices end a run. A failed decomposition leaves the run
+    unchanged.
 
     The default uses U and CZ gates independently of target metadata. Set
     `use-target=true` to select the attached target's synthesis basis and
@@ -414,15 +415,24 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     Nested loops contribute interaction weights according to their trip counts.
     For disjoint paths and isolated program qubits, the pass also tries to
     embed all paths along a single walk on the target. The walk prefers
-    neighbors with fewer unused edges. A complete direct placement skips
-    routing trials. Otherwise the greedy layout places frequently interacting
-    qubits near each other. Other control flow and
+    neighbors with fewer unused edges. A bounded embedding search also tries the
+    full interaction graph. When discarding the least frequent edges retains
+    at least 80% of interactions, it can try that subgraph. Both searches
+    share up to 100,000 attempted assignments. The remaining gates still route.
+    A complete embedding skips trials when scoring SWAPs or when only one
+    distinct layout remains. When comparing layouts by native cost, the mapper
+    scores a complete embedding in one forward traversal. On a uniform CZ or CX
+    target, a forest of single-use controlled Pauli gates already attains one
+    entangler per edge, so a complete embedding can skip trials there too.
+    Otherwise the greedy layout places frequently interacting qubits near each
+    other. Other control flow and
     zero or unknown trip counts use identity and random starts.
 
     The `ntrials` option sets the number of starting layouts to generate.
     The pass tries the greedy layout when available, then identity if a slot
     remains, and fills the rest of the slots with seeded random layouts.
-    With a randomized trial slot available, the mapper tries up to four exchanges
+    A distinct embedding can replace the last random start. When no embedding
+    fills that slot, the mapper tries up to four exchanges
     in the greedy layout. A budget of one million pair and neighbor visits
     limits the number of complete exchange sweeps.
     Each exchange reduces the sum of interaction frequencies times site
@@ -476,8 +486,7 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
        Option<
            "ntrials", "ntrials", "std::size_t",
            "std::max(8U, llvm::hardware_concurrency().compute_thread_count())",
-           "The total number of greedy/identity/random trials of "
-           "the forwards and backwards mechanism. Defaults to "
+           "The maximum number of starting layouts. Defaults to "
            "the available logical CPU count, with a minimum of 8. "
            "Must be > 0.">,
        Option<"seed", "seed", "std::size_t", "42",
@@ -496,34 +505,30 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
                            "::mlir::math::MathDialect"];
   let summary = "Synthesize operations for the native target basis";
   let description = [{
-    Reads the typed `mqt.target_env` module attribute and lowers non-native
-    unitary operations to one complete synthesis basis supported throughout the
-    compiler target. Constant two-qubit runs, including interleaved single-qubit
-    gates, are resynthesized together when this strictly reduces the number of
-    native two-qubit gates compared with preserving supported operations and
-    lowering the others individually. Native support includes ordered site
-    placements. Equal-cost runs and runs whose numerical decomposition fails
-    are left for individual lowering. Barriers, non-unitary operations, and
-    unavailable matrices stop a run.
+    Use the target in `mqt.target_env` to lower single- and two-qubit gates.
+    Native gates can be kept even if they are outside the synthesis basis.
+    On a device, the order of the assigned sites matters. A symmetric gate
+    can use the reverse placement without changing the order of its outputs.
 
-    For non-U bases, constant single-qubit runs are fused when they contain an
-    unsupported gate or resynthesis reduces their gate count. Native gates
-    outside the selected synthesis basis remain supported. A numeric run can
-    absorb an RZ from across a diagonal entangler when this shortens the run
-    without adding non-diagonal gates. Numeric Euler and Weyl rewrites accumulate
-    their phase corrections per function block. Phases in modifier bodies stay
-    local, where they can become relative phases. Optional symbolic fusion
-    preserves native runs and uses only direct Euler identities; other runs
-    are left for individual lowering to retain exportability.
+    For a constant two-qubit run, compare the cost of resynthesizing the run
+    with the cost of lowering each gate separately. Fuse only when the number
+    of native two-qubit gates decreases. Runs can include single-qubit gates.
+    Barriers, non-unitary operations and unavailable matrices end a run.
+    Equal-cost runs and failed decompositions fall back to individual lowering.
 
-    Unknown native-operation metadata is valid when no
-    surviving unitary operation needs it. Otherwise, the pass fails when the
-    metadata is unknown, no complete basis exists, or an operation has no
-    compile-time unitary matrix and cannot be synthesized as a parameterized
-    single-qubit gate or a single-controlled phase gate.
+    Runtime angles are supported for parameterized single-qubit gates, Pauli
+    rotations (`rxx`, `ryy`, `rzx`, `rzz`), single-controlled rotations
+    (`rx`, `ry`, `rz`, `p`) and `xx_plus_yy` or `xx_minus_yy` with zero
+    phase offset. A controlled `u2` can use a native controlled `u` that
+    accepts π/2 as its first angle. Remaining non-native gates need a
+    compile-time matrix.
 
-    Numerical decomposition failure is diagnosed before emitting a replacement.
-    The input may be modified on failure.
+    Single-qubit fusion can absorb a Z rotation across a diagonal entangler.
+    Z frames can also pass through control wires. Phase corrections inside
+    modifier bodies stay local because they can become relative phases.
+
+    Individual lowering fails if a required basis, entangler or decomposition
+    is unavailable. The input may be modified on failure.
   }];
   let options = [Option<"seed", "seed", "uint64_t", "2023",
                         "Seed for numerical synthesis retries.">];
@@ -534,11 +539,12 @@ def VerifyTargetConformance
   let dependentDialects = ["mlir::qco::QCODialect"];
   let summary = "Verify that a mapped program conforms to its compiler target";
   let description = [{
-    Reads the typed `mqt.target_env` module attribute and verifies that every
-    qubit is assigned to a target site and every remaining quantum operation is
-    native for the compiler target. Unknown native-operation metadata is valid
-    when the surviving program contains no unitary, measurement, or reset
-    operation that needs the metadata.
+    Check unitary operations, measurements, resets and delays against the
+    target in `mqt.target_env`. Gate-set targets require no placement.
+    Device targets require valid static sites and consistent wire assignments
+    across branches and loop backedges. When indexed access selects a site
+    at runtime, the operation needs uniform support across the target's
+    ordered placements.
   }];
 }
 

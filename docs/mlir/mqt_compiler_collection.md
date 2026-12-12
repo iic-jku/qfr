@@ -27,15 +27,15 @@ the {doc}`getting-started tutorial <../tutorials/index>`. This guide documents
 the interfaces and options for applying those concepts.
 
 The Python examples below accept source strings, {code}`.qasm`, {code}`.mlir`,
-and {code}`.jeff` files, Qiskit {py:class}`~qiskit.circuit.QuantumCircuit`
-objects, and typed compiler programs. Select an output format to choose where
-compilation stops and which program type is returned, or use the
-[default selection rules](#select-an-output-format). When compilation takes a
-typed MLIR program, it transfers ownership of that program to the compiler: the
-original object becomes invalid, even if compilation fails. Set `copy=True` to
-keep it available for another use. The same rule applies to conversions between
-typed MLIR programs. Strings, paths, Qiskit circuits, and OpenQASM text programs
-remain reusable.
+{code}`.jeff`, and {code}`.qke` files, Qiskit
+{py:class}`~qiskit.circuit.QuantumCircuit` objects, and typed compiler programs.
+Select an output format to choose where compilation stops and which program type
+is returned, or use the [default selection rules](#select-an-output-format).
+When compilation takes a typed MLIR program, it transfers ownership of that
+program to the compiler: the original object becomes invalid, even if
+compilation fails. Set `copy=True` to keep it available for another use. The
+same rule applies to conversions between typed MLIR programs. Strings, paths,
+Qiskit circuits, and OpenQASM text programs remain reusable.
 
 When writing QC or QCO MLIR, mark one public, top-level function definition with
 `mqt.entry_point`. This identifies where execution starts. Every other function
@@ -82,20 +82,27 @@ For versionless OpenQASM text, use
 detection uses the `OPENQASM` header; see {doc}`OpenQASM` for supported input
 syntax.
 
-To compile Quake MLIR emitted by CUDA-Q, pass generic assembly or MLIR bytecode
-to {py:meth}`~mqt.core.mlir.QCProgram.from_quake` before calling
-`compile_program`. Import works without the CUDA-Q runtime and requires one
-fully specialized, straight-line entry point with static qubit allocations and
-terminal measurements. A measurement may precede operations on other qubits. The
-returned bit register orders measured qubits by allocation. Save the same
-generic MLIR text as a `.qke` file to pass its path to `compile_program`,
-`mqt-core compile`, or `mqt-core run`. Use
-`mqt-core compile --input-format=quake` when the filename uses another
-extension. In CUDA-Q 0.17, `cudaq.synthesize(kernel, *args).qkeModule` provides
-the specialized module. Call
-`module.operation.get_asm(print_generic_op_form=True)` for text or
-`module.operation.write_bytecode(buffer, desired_version=4)` for bytecode, where
-`buffer` is a binary stream.
+## Compile a CUDA-Q kernel
+
+To compile a CUDA-Q kernel without running it, pass its specialized Quake MLIR
+to {py:meth}`~mqt.core.mlir.QCProgram.from_quake` and call `compile_program` on
+the result. Import requires one unmapped, straight-line entry point with static
+qubit allocations, no return values and no live arguments. Measure at least one
+qubit. Each qubit can be measured once, after its last gate or reset. The result
+register contains the measured qubits in allocation order. MQT Core's `sample`
+returns counts with bit zero on the right.
+[CUDA-Q sampling](../qdmi/index.md#sample-a-cuda-q-kernel) puts it on the left.
+
+In CUDA-Q 0.17, get the specialized module with
+`module = cudaq.synthesize(kernel, *args).qkeModule`. Use
+`module.operation.get_asm(print_generic_op_form=True)` for generic assembly or
+`module.operation.write_bytecode(buffer, desired_version=4)` for bytecode in a
+binary stream. Version 4 preserves the gate attributes that MQT Core reads
+without loading CUDA-Q.
+
+Save either representation in a `.qke` file to use it with `compile_program`,
+`mqt-core compile` or `mqt-core run` on a machine without CUDA-Q. For other file
+extensions, specify `mqt-core compile --input-format=quake`.
 
 ## Inspect a quantum program
 

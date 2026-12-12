@@ -10,6 +10,7 @@ file(GLOB CONVERSION_SOURCES *.cpp)
 
 add_mlir_conversion_library(
   MLIRJeffToQCO
+  EXCLUDE_FROM_LIBMLIR
   ${CONVERSION_SOURCES}
   DEPENDS
   JeffToQCOIncGen
@@ -24,3 +25,5 @@ add_mlir_conversion_library(
   MLIRMQTDialect
   MLIRQCODialect
   MLIRTransforms)
+
+mqt_mlir_target_use_project_options(MLIRJeffToQCO)

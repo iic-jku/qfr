@@ -205,6 +205,10 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
         };
         for (auto iterator = block.begin(); iterator != block.end();) {
           auto& operation = *iterator++;
+          // Outside the equatorial basis only RZ can start a frame.
+          if (!equatorial && frames.empty() && !isa<RZOp>(operation)) {
+            continue;
+          }
           rewriter.setInsertionPoint(&operation);
           auto loc = operation.getLoc();
           if (isa<MeasureOp, ResetOp>(operation)) {

@@ -8,7 +8,7 @@
  * Licensed under the MIT License
  */
 
-/// @file Runtime.hpp
+/// @file Runtime.h
 /// C++ QIR runtime support.
 
 #pragma once
@@ -18,6 +18,8 @@
 #include "dd/Package.hpp"
 #include "mqt/Dialect/QIR/Execution/Runtime/QIR.h"
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
@@ -36,7 +38,6 @@
 #include <system_error>
 #include <type_traits>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -115,7 +116,7 @@ private:
   enum class ResourceMode : uint8_t { UNKNOWN, DYNAMIC, STATIC };
 
   ResourceMode qubitMode;
-  std::unordered_map<const Qubit*, dd::Qubit> qRegister;
+  llvm::DenseMap<const Qubit*, dd::Qubit> qRegister;
   std::vector<dd::Qubit> freeQubits_;
   // swap gates are not executed, they are tracked here
   std::vector<dd::Qubit> qubitPermutation;
@@ -129,7 +130,7 @@ private:
   bool deferMeasurements_ = false;
   bool extractState_ = false;
   bool invalidStateExtraction_ = false;
-  std::unordered_set<dd::Qubit> measuredQubits_;
+  llvm::SmallDenseSet<dd::Qubit, 8> measuredQubits_;
   std::string measurements;
   uintptr_t currentMaxQubitAddress;
   size_t currentMaxQubitId;
@@ -159,8 +160,7 @@ private:
                                        std::optional<size_t> results);
   llvm::Error
   sampleMeasurements(std::span<const uintptr_t> qubits, size_t shots,
-                     llvm::function_ref<void(std::string&&)> emitOwned,
-                     llvm::function_ref<void(std::string_view)> emitBorrowed);
+                     llvm::function_ref<void(std::string_view)> emit);
   static llvm::Expected<dd::Qubit> staticQubitId(const Qubit* qubit) {
     const auto id = reinterpret_cast<uintptr_t>(qubit);
     if (id >= dd::Package::MAX_POSSIBLE_QUBITS) {

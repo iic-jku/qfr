@@ -16,16 +16,19 @@
 #include "qdmi/QDMI.hpp"
 
 #include "CircuitRecorder.h"
+#include "QDMIContext.h"
 #include "QDMIDevice.h"
 #include "QDMIReadout.h"
 
 #include "nanobind/nanobind.h"
 #include "nanobind/ndarray.h"
+#include "nanobind/stl/map.h"
 #include "nanobind/stl/optional.h"
 #include "nanobind/stl/shared_ptr.h"
 #include "nanobind/stl/string.h"
 #include "nanobind/stl/variant.h"
 #include "nanobind/stl/vector.h"
+#include "qdmi/client.h"
 
 #include "llvm/ADT/SmallVector.h"
 
@@ -34,11 +37,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <span>
 #include <string>
-#include <type_traits>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace mqt::bindings::pennylane {
@@ -141,26 +141,6 @@ mlir::QCProgram importCircuit(const nb::object& tape, const nb::object& wires) {
   return recorder.takeProgram();
 }
 
-// Contexts outlive Python calls, so byte parameters need owned storage.
-static std::optional<catalyst::JobParameter>
-ownJobParameter(const std::optional<PythonCustomJobParameter>& parameter) {
-  if (!parameter) {
-    return std::nullopt;
-  }
-  return std::visit(
-      [](const auto& value) -> catalyst::JobParameter {
-        if constexpr (std::is_same_v<std::decay_t<decltype(value)>,
-                                     nb::bytes>) {
-          const auto bytes =
-              std::as_bytes(std::span(value.c_str(), value.size()));
-          return std::vector<std::byte>(bytes.begin(), bytes.end());
-        } else {
-          return value;
-        }
-      },
-      *parameter);
-}
-
 void registerBindings(nb::module_& m) {
   auto pennylane = m.def_submodule(
       "_pennylane", "Runtime support for the PennyLane QDMI device.");
@@ -168,38 +148,25 @@ void registerBindings(nb::module_& m) {
       pennylane, "Context", nb::sig("class Context(_ExecutionContext)"),
       "Retain a QDMI device, target snapshot, and job parameters.")
       .def(nb::new_([](const qdmi::Device& device,
-                       const std::optional<PythonCustomJobParameter>& custom1,
-                       const std::optional<PythonCustomJobParameter>& custom2,
-                       const std::optional<PythonCustomJobParameter>& custom3,
-                       const std::optional<PythonCustomJobParameter>& custom4,
-                       const std::optional<PythonCustomJobParameter>& custom5,
+                       const std::optional<JobParameterMap>& customParameters,
                        std::optional<QDMI_Program_Format> programFormat,
                        const std::optional<mlir::CompilationOptions>& options,
                        std::optional<uint32_t> seed) {
-             catalyst::JobParameters parameters{
-                 ownJobParameter(custom1), ownJobParameter(custom2),
-                 ownJobParameter(custom3), ownJobParameter(custom4),
-                 ownJobParameter(custom5),
-             };
+             auto parameters = toCustomJobParameters(customParameters);
              const nb::gil_scoped_release release;
              return catalyst::Context::create(
                  device, std::move(parameters), programFormat,
                  options.value_or(mlir::CompilationOptions{}), seed);
            }),
-           "device"_a, nb::kw_only(), "custom1"_a = nb::none(),
-           "custom2"_a = nb::none(), "custom3"_a = nb::none(),
-           "custom4"_a = nb::none(), "custom5"_a = nb::none(),
+           "device"_a, nb::kw_only(),
+           "custom_parameters"_a.noconvert() = nb::none(),
            "program_format"_a = nb::none(), "options"_a = nb::none(),
            "seed"_a = nb::none(),
            R"doc(Create a context for native compilation and submission.
 
 Args:
     device: Open QDMI device retained for the context lifetime.
-    custom1: First provider-specific job parameter.
-    custom2: Second provider-specific job parameter.
-    custom3: Third provider-specific job parameter.
-    custom4: Fourth provider-specific job parameter.
-    custom5: Fifth provider-specific job parameter.
+    custom_parameters: Provider-specific parameters keyed by slot.
     program_format: Preferred program format, or automatic selection.
     options: Compiler controls for each recorded program, or the defaults.
     seed: Optional base seed for the device stream.
