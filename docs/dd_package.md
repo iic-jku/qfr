@@ -29,16 +29,15 @@ example compiles and samples a Bell-state program:
 ```{code-cell} ipython3
 from mqt.core.mlir import sample
 
-bell_qasm = """OPENQASM 3.0;
+bell = """OPENQASM 3.0;
 include "stdgates.inc";
 qubit[2] q;
-bit[2] result;
 h q[0];
 cx q[0], q[1];
-result = measure q;
 """
 
-counts = sample(bell_qasm, shots=1024, seed=1)
+counts = sample(bell + "bit[2] result; result = measure q;", shots=1024, seed=1)
+assert set(counts) == {"00", "11"}
 print(counts)
 ```
 
@@ -53,47 +52,33 @@ The top-level `simulate` function starts a program with no unbound inputs in the
 all-zero state. It and `build_functionality` manage the DD package internally
 and materialize their results directly into NumPy arrays.
 
-The `QCOProgram` methods avoid constructing exponentially large dense arrays
-unless the result is explicitly converted with
+To keep the result as a DD, convert the circuit without the final measurements
+to QCO and supply a {py:class}`~mqt.core.dd.DDPackage`. This program allocates
+both qubits itself, so start with `dd.zero_state(0)`. Supplying a two-qubit
+input would leave those qubits in place and append two more.
+
+You can inspect a single amplitude without expanding the state. Call
 {py:meth}`~mqt.core.dd.VectorDD.get_vector` or
-{py:meth}`~mqt.core.dd.MatrixDD.get_matrix`.
+{py:meth}`~mqt.core.dd.MatrixDD.get_matrix` only when you need all entries. For
+$n$ qubits, a dense state has $2^n$ entries and a dense matrix has $4^n$.
 
 ```{code-cell} ipython3
 import numpy as np
 from mqt.core.dd import DDPackage
-from mqt.core.mlir import QCOProgram, build_functionality, simulate
+from mqt.core.mlir import QCProgram
 
-unitary_program = QCOProgram.from_mlir_str("""
-module {
-  func.func @main() attributes {mqt.entry_point} {
-    %q0 = qco.static 0 : !qco.qubit
-    %q1 = qco.static 1 : !qco.qubit
-    %q0_h = qco.h %q0 : !qco.qubit
-    %q0_out, %q1_out = qco.ctrl(%q0_h) targets(%target = %q1) {
-      %target_out = qco.x %target : !qco.qubit
-      qco.yield %target_out : !qco.qubit
-    } : ({!qco.qubit}, {!qco.qubit})
-    qco.sink %q0_out : !qco.qubit
-    qco.sink %q1_out : !qco.qubit
-    return
-  }
-}
-""")
-
-vec = simulate(unitary_program)
-unitary = build_functionality(unitary_program)
-
+program = QCProgram.from_openqasm_str(bell).to_qco()
 dd = DDPackage(2)
-zero_state_dd = dd.zero_state(2)
-out_state_dd = unitary_program.simulate(zero_state_dd, dd)
-vec = np.array(out_state_dd.get_vector(), copy=False)
-with np.printoptions(precision=3, suppress=True):
-  print(vec)
+out_state_dd = program.simulate(dd.zero_state(0), dd)
+print(out_state_dd[3])
 
-functionality_dd = unitary_program.build_functionality(dd)
-unitary = np.array(functionality_dd.get_matrix(2), copy=False)
+vec = out_state_dd.get_vector()
+unitary = program.build_functionality(dd).get_matrix(2)
+np.testing.assert_allclose(vec, np.array([1, 0, 0, 1]) / np.sqrt(2))
+np.testing.assert_allclose(unitary[:, 0], vec)
 with np.printoptions(precision=3, suppress=True):
-  print(unitary)
+    print(vec)
+    print(unitary)
 ```
 
 Use {py:meth}`~mqt.core.dd.VectorDD.to_svg` to render a decision diagram as SVG.
@@ -110,7 +95,7 @@ mystnb:
   image:
     width: 20%
     align: center
-    alt: Bell-state DD with shared zero and one branches.
+    alt: Bell-state decision diagram with paths for 00 and 11.
 ---
 from IPython.display import SVG
 
@@ -124,16 +109,16 @@ See {py:class}`~mqt.core.dd.DDPackage` for the full API.
 
 Decision diagrams share identical nodes through unique tables and reuse computed
 results through caches. Unique tables grow as needed, so sparsely populated
-levels can start small. Each qubit level starts with 64 unique-table buckets and
-grows independently. The matrix-vector cache starts with 16,384 entries. After
-garbage collection, it can grow to accommodate surviving vector nodes when past
-cache hits indicate reuse. Automatic growth stops at 1,048,576 entries. Other
-compute caches keep their initial capacities.
+levels can start small. By default, each qubit level starts with 64 unique-table
+buckets and grows independently. The matrix-vector cache starts with 16,384
+entries. After garbage collection, it can grow to accommodate surviving vector
+nodes when past cache hits indicate reuse. Automatic growth stops at 1,048,576
+entries. Other compute caches keep their initial capacities.
 
-This policy trades memory for less recomputation; it can slow workloads whose
+This policy trades memory for less recomputation. It can slow workloads whose
 useful cache entries already fit. The cache ceiling does not bound total package
-memory. C++ callers can still set initial capacities with `dd::DDPackageConfig`;
-an initial matrix-vector capacity at or above the growth ceiling stays fixed.
+memory. C++ callers can set initial capacities with `dd::DDPackageConfig`. An
+initial matrix-vector capacity at or above the growth ceiling stays fixed.
 Collection and reset retain grown table capacities. Node pools retain their
 slabs until reset or destruction and zero fresh entries on acquisition, so
 unused reserved slots need not occupy resident memory.
@@ -323,7 +308,8 @@ result, the whole sub-diagram does not need to be represented twice, i.e.,
 :width: 40%
 ```
 
-From a memory perspective, this reduction alone has compressed the overall memory required to represent the state by 50%.
+The two branches now share one copy of the subdiagram. The root and the
+terminal still occupy the same space.
 ````
 
 Identifying redundancies in these kinds of representations heavily depends on
@@ -397,11 +383,8 @@ This representation has the following properties:
 - Determining a particular amplitude of the represented state corresponds to
   multiplying the edge weights along a single-path traversal from the top edge
   of the decision diagram (called its _root_) to a terminal node.
-- The efficiency of decision diagrams is commonly measured by their _size_, that
-  is, the number of nodes in the decision diagram---the smaller the number of
-  nodes, the higher the compaction achieved by the data structure. Note that the
-  terminal (node) is typically not counted towards the size of a decision
-  diagram.
+- The _size_ of a DD counts distinct nodes. MQT Core's `size()` includes the
+  terminal. Subtract one when comparing with a count of nonterminal nodes.
 - Any product state naturally has a decision diagram consisting of a single node
   per site. However, a compact DD does not correlate with the state being
   trivial. Even entangled states such as the _GHZ state_ or the _W state_ have
@@ -463,10 +446,10 @@ construct the decision diagram representing a matrix, the matrix is recursively
 divided into quarters, and the four elements correspond to the four successors
 of the node to represent that split. As for vector decision diagrams, a
 normalization scheme makes the representation canonical so equivalent subgraphs
-can be shared. Each node's outgoing edge weights are divided by the weight with
-the highest magnitude, selecting the leftmost one in a tie. The normalized
-outgoing weights have magnitude at most $1$; the extracted factor moves to the
-incoming edge.
+can be shared. MQT Core picks the largest outgoing weight by magnitude. It keeps
+the leftmost candidate when squared magnitudes agree within relative tolerance.
+It divides the outgoing weights by the selected weight and moves that factor to
+the incoming edge.
 
 The matrix's overall scale is stored on its root edge. It can be much smaller
 than the internal normalized weights: for example, the root of $H^{\otimes 128}$
@@ -513,9 +496,10 @@ The corresponding (already reduced) decision diagram has the following structure
 :width: 40%
 ```
 
-Notice how the decision diagram naturally resembles the structure of the matrix.
-The nodes at the bottom represent the identity and the $X$ matrix while the node at the top encodes the redundancy of the upper left quadrant and the bottom right quadrant, as well as the upper right and lower left quadrant in {eq}`rxxmat`.
-Similarly to the vector example above, exploiting redundancy has halved the overall memory requirement.
+The two diagonal quadrants in {eq}`rxxmat` share the identity subdiagram.
+The two off-diagonal quadrants share the $X$ subdiagram. MQT Core also
+omits identity levels, so a DD stored in the package can have fewer nodes
+than this illustration.
 ````
 
 Again, some interesting properties to point out:
