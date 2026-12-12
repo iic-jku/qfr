@@ -31,6 +31,7 @@
 #include "mlir/IR/Visitors.h"
 #include "mlir/Support/WalkResult.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -340,34 +341,37 @@ struct AllocationWires {
 };
 } // namespace
 
-/// Check a linear allocation's same-block path to its release.
-[[nodiscard]] static bool isReleasedInBlock(Value created,
-                                            const AllocationWires& wires,
-                                            Value owningTensor = {}) {
+/// Find the end of a linear allocation's same-block lifetime.
+[[nodiscard]] static Operation* findReleaseInBlock(Value created,
+                                                   const AllocationWires& wires,
+                                                   Value owningTensor = {}) {
   auto value = created;
   while (value && value.hasOneUse()) {
     auto* user = *value.user_begin();
     if (user->getBlock() != created.getParentBlock()) {
-      return false;
+      return nullptr;
     }
     if (isa<qco::SinkOp, qtensor::DeallocOp>(user)) {
-      return true;
+      return user;
     }
     if (auto insert = dyn_cast<qtensor::InsertOp>(user);
         insert && value == insert.getScalar()) {
       auto tensor = wires.origins.lookup(insert.getDest());
       return owningTensor &&
-             (tensor ? tensor : insert.getDest()) == owningTensor;
+                     (tensor ? tensor : insert.getDest()) == owningTensor
+                 ? user
+                 : nullptr;
     }
     // Extraction splits ownership. Its scalar must be released separately or
     // restored to this tensor. Scalar paths cannot extract again.
     if (auto extract = dyn_cast<qtensor::ExtractOp>(user);
-        extract && !isReleasedInBlock(extract.getResult(), wires, created)) {
-      return false;
+        extract &&
+        findReleaseInBlock(extract.getResult(), wires, created) == nullptr) {
+      return nullptr;
     }
     value = wires.successors.lookup(value);
   }
-  return false;
+  return nullptr;
 }
 
 LogicalResult mlir::qco::verifyScopedAllocations(func::FuncOp function,
@@ -406,8 +410,27 @@ LogicalResult mlir::qco::verifyScopedAllocations(func::FuncOp function,
   }
 
   for (auto* allocation : allocations) {
-    if (!isReleasedInBlock(allocation->getResult(0), wires)) {
+    if (findReleaseInBlock(allocation->getResult(0), wires) == nullptr) {
       return emitLifetimeError(allocation);
+    }
+  }
+  return success();
+}
+
+LogicalResult mlir::qco::collectScopedQubitReleases(
+    func::FuncOp function,
+    SmallVectorImpl<std::pair<AllocOp, SinkOp>>& scopes) {
+  if (function.isDeclaration()) {
+    return success();
+  }
+  AllocationWires wires;
+  if (failed(analyzeWires(function, wires.origins, &wires.successors))) {
+    return failure();
+  }
+  for (auto alloc : function.getBody().front().getOps<AllocOp>()) {
+    if (auto sink = dyn_cast_or_null<SinkOp>(
+            findReleaseInBlock(alloc.getResult(), wires))) {
+      scopes.emplace_back(alloc, sink);
     }
   }
   return success();
@@ -430,12 +453,8 @@ LogicalResult mlir::qco::verifyLinearity(Operation* root) {
 LogicalResult mlir::qco::verifyLinearity(Operation* root,
                                          DenseMap<Value, Value>& origins) {
   origins.clear();
-  func::FuncOp entryPoint;
-  if (auto moduleOp = dyn_cast<ModuleOp>(root)) {
-    entryPoint = mqt::getEntryPoint(moduleOp);
-  }
-
-  DenseSet<uint64_t> staticIndices;
+  const bool verifyPlacement = isa<ModuleOp>(root);
+  llvm::SmallDenseMap<Block*, DenseSet<uint64_t>, 1> staticIndices;
   bool needsWireChecks = false;
   const auto walkResult = root->walk([&](Operation* op) {
     if (!needsWireChecks) {
@@ -449,16 +468,17 @@ LogicalResult mlir::qco::verifyLinearity(Operation* root,
       }
     }
     if (auto staticOp = dyn_cast<StaticOp>(op)) {
-      if (entryPoint &&
-          (entryPoint.isDeclaration() ||
-           staticOp->getBlock() != &entryPoint.getBody().front())) {
-        staticOp.emitError()
-            << "expected static qubits in the entry block of program entry "
-               "function @"
-            << entryPoint.getSymName();
+      // Each nested program has its own entry block and physical sites.
+      auto* block = verifyPlacement ? staticOp->getBlock() : nullptr;
+      auto& indices = staticIndices[block];
+      if (block && indices.empty() &&
+          (!block->isEntryBlock() ||
+           !mqt::isEntryPoint(block->getParentOp()))) {
+        staticOp.emitOpError("expected static qubits in the entry block of the "
+                             "'mqt.entry_point' function");
         return WalkResult::interrupt();
       }
-      if (!staticIndices.insert(staticOp.getIndex()).second) {
+      if (!indices.insert(staticOp.getIndex()).second) {
         staticOp.emitError()
             << "expected each static qubit index to identify one linear "
                "value, but found duplicate index "

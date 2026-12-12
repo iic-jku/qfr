@@ -17,6 +17,7 @@
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
@@ -48,6 +49,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace mlir;
@@ -645,7 +647,7 @@ TEST_F(MQTIRTest, RejectsMalformedScopedAllocations) {
 }
 
 TEST_F(MQTIRTest, FollowsReleasesThroughCallsRegionsAndRegisters) {
-  EXPECT_TRUE(parse(R"mlir(
+  auto moduleOp = parse(R"mlir(
     module {
       func.func private @inner(%q: !qco.qubit) -> !qco.qubit {
         %h = qco.h %q : !qco.qubit
@@ -690,7 +692,14 @@ TEST_F(MQTIRTest, FollowsReleasesThroughCallsRegionsAndRegisters) {
       }
       func.func @main() attributes {mqt.entry_point} { return }
     }
-  )mlir"));
+  )mlir");
+  ASSERT_TRUE(moduleOp);
+  auto helper = moduleOp->lookupSymbol<func::FuncOp>("helper");
+  SmallVector<std::pair<qco::AllocOp, qco::SinkOp>> scopes;
+  ASSERT_TRUE(succeeded(qco::collectScopedQubitReleases(helper, scopes)));
+  ASSERT_EQ(scopes.size(), 1U);
+  EXPECT_EQ(scopes.front().first, *helper.getOps<qco::AllocOp>().begin());
+  EXPECT_EQ(scopes.front().second, *helper.getOps<qco::SinkOp>().begin());
 }
 
 TEST_F(MQTIRTest, EntryBlockCheckRejectsScopedAllocations) {
@@ -723,9 +732,13 @@ TEST_F(MQTIRTest, EntryBlockCheckRejectsScopedAllocations) {
 }
 
 TEST_F(MQTIRTest, KeepsNestedProgramAllocationScopesSeparate) {
-  EXPECT_TRUE(parse(R"mlir(
+  auto moduleOp = parse(R"mlir(
     module {
-      func.func @main() attributes {mqt.entry_point} { return }
+      func.func @main() attributes {mqt.entry_point} {
+        %q = qco.static 0 : !qco.qubit
+        qco.sink %q : !qco.qubit
+        return
+      }
       module @nested {
         func.func @main() attributes {mqt.entry_point} {
           %q = qco.alloc : !qco.qubit
@@ -733,8 +746,17 @@ TEST_F(MQTIRTest, KeepsNestedProgramAllocationScopesSeparate) {
           return
         }
       }
+      module @mapped {
+        func.func @main() attributes {mqt.entry_point} {
+          %q = qco.static 0 : !qco.qubit
+          qco.sink %q : !qco.qubit
+          return
+        }
+      }
     }
-  )mlir"));
+  )mlir");
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 }
 
 TEST_F(MQTIRTest, DoesNotRestrictClassicalAllocationsOrStaticReferences) {
@@ -755,6 +777,18 @@ TEST_F(MQTIRTest, DoesNotRestrictClassicalAllocationsOrStaticReferences) {
       }
     }
   )mlir"));
+}
+
+TEST_F(MQTIRTest, RejectsQCOStaticQubitsWithoutProgramEntryPoint) {
+  auto moduleOp = parse(R"mlir(
+    func.func @circuit() {
+      %q = qco.static 0 : !qco.qubit
+      qco.sink %q : !qco.qubit
+      return
+    }
+  )mlir");
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(failed(qco::verifyLinearity(*moduleOp)));
 }
 
 TEST_F(MQTIRTest, RejectsMutuallyRecursiveUnitaryFunctions) {

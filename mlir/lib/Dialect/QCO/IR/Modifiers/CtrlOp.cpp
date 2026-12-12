@@ -202,15 +202,8 @@ struct ReduceCtrl final : OpRewritePattern<CtrlOp> {
 
     // Control does not change an identity gate or barrier.
     if (isa<IdOp, BarrierOp>(innerOp)) {
-      auto* body = op.getBody();
-      auto* terminator = body->getTerminator();
-      // Controls are pass-through results outside the body yield, so the
-      // generic inlineModifierBody result mapping does not apply here.
-      SmallVector<Value> outputs(op.getControlsIn());
-      llvm::append_range(outputs, terminator->getOperands());
-      rewriter.inlineBlockBefore(body, op, op.getTargetsIn());
-      rewriter.eraseOp(terminator);
-      rewriter.replaceOp(op, outputs);
+      mqt::inlineModifierBody(op, *op.getBody(), op.getTargetsIn(), rewriter,
+                              op.getControlsIn());
       return success();
     }
 

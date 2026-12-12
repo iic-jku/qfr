@@ -70,19 +70,34 @@ static LogicalResult simplify(ModuleOp moduleOp) {
   return manager.run(moduleOp);
 }
 
-/// Build an ordinary function whose quantum results remain observable.
+/// Build a function that returns its borrowed qubits in argument order.
 template <typename Build>
-static OwningOpRef<ModuleOp> buildQuantumFunction(MLIRContext* context,
-                                                  Build build) {
+static OwningOpRef<ModuleOp>
+buildQuantumFunction(MLIRContext* context, size_t numQubits, Build build) {
   QCOProgramBuilder builder(context);
   builder.initialize();
+  SmallVector<Type> types(numQubits, QubitType::get(context));
   auto function = builder.createFunction(
-      "test", {}, [&](ValueRange) { return build(builder); });
+      "test", types, [&](ValueRange qubits) { return build(builder, qubits); });
   function.setPublic();
   auto moduleOp = builder.finalize();
   moduleOp->lookupSymbol<func::FuncOp>("main").erase();
   function.setName("main");
   return moduleOp;
+}
+
+static OwningOpRef<ModuleOp> buildControlledPower(MLIRContext* context,
+                                                  double theta, double phi,
+                                                  double lambda,
+                                                  double exponent) {
+  return buildQuantumFunction(context, 2, [&](auto& builder, ValueRange wires) {
+    auto [control, target] = builder.ctrl(wires[0], wires[1], [&](Value q) {
+      return builder.pow(exponent, q, [&](Value arg) {
+        return builder.u(theta, phi, lambda, arg);
+      });
+    });
+    return SmallVector<Value>{control, target};
+  });
 }
 
 [[nodiscard]] static DynamicMatrix controlledMatrix(const Matrix2x2& body) {
@@ -831,17 +846,8 @@ TEST_F(QCOMatrixTest, IntegralPowUFoldsPreserveFullMatrixUnderControl) {
                0.1, 0.2, 0.3,
                static_cast<double>(mlir::mqt::MAX_SAFE_U_POWER_EXPONENT)},
        }) {
-    auto moduleOp = buildQuantumFunction(context.get(), [&](auto& b) {
-      auto controlIn = b.staticQubit(0);
-      auto targetIn = b.staticQubit(1);
-      auto [control, target] =
-          b.ctrl(controlIn, targetIn, [&](Value targetArg) -> Value {
-            return b.pow(exponent, targetArg, [&](Value powArg) {
-              return b.u(theta, phi, lambda, powArg);
-            });
-          });
-      return SmallVector<Value>{control, target};
-    });
+    auto moduleOp =
+        buildControlledPower(context.get(), theta, phi, lambda, exponent);
     ASSERT_TRUE(moduleOp);
     OwningOpRef<ModuleOp> expected = moduleOp->clone();
 
@@ -866,17 +872,8 @@ TEST_F(QCOMatrixTest, RejectedPowURemainsUnchanged) {
     SCOPED_TRACE(testing::Message()
                  << "theta=" << theta << ", phi=" << phi
                  << ", lambda=" << lambda << ", exponent=" << exponent);
-    auto moduleOp = buildQuantumFunction(context.get(), [&](auto& b) {
-      auto controlIn = b.staticQubit(0);
-      auto targetIn = b.staticQubit(1);
-      auto [control, target] =
-          b.ctrl(controlIn, targetIn, [&](Value targetArg) -> Value {
-            return b.pow(exponent, targetArg, [&](Value powArg) {
-              return b.u(theta, phi, lambda, powArg);
-            });
-          });
-      return SmallVector<Value>{control, target};
-    });
+    auto moduleOp =
+        buildControlledPower(context.get(), theta, phi, lambda, exponent);
     ASSERT_TRUE(moduleOp);
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
@@ -902,17 +899,8 @@ TEST_F(QCOMatrixTest, SensitiveIntegralPowUPreservesFullMatrix) {
     SCOPED_TRACE(testing::Message()
                  << "theta=" << theta << ", phi=" << phi
                  << ", lambda=" << lambda << ", exponent=" << exponent);
-    auto moduleOp = buildQuantumFunction(context.get(), [&](auto& b) {
-      auto controlIn = b.staticQubit(0);
-      auto targetIn = b.staticQubit(1);
-      auto [control, target] =
-          b.ctrl(controlIn, targetIn, [&](Value targetArg) -> Value {
-            return b.pow(exponent, targetArg, [&](Value powArg) {
-              return b.u(theta, phi, lambda, powArg);
-            });
-          });
-      return SmallVector<Value>{control, target};
-    });
+    auto moduleOp =
+        buildControlledPower(context.get(), theta, phi, lambda, exponent);
     ASSERT_TRUE(moduleOp);
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
@@ -926,11 +914,12 @@ TEST_F(QCOMatrixTest, SensitiveIntegralPowUPreservesFullMatrix) {
 }
 
 TEST_F(QCOMatrixTest, FractionalPowURemainsUnchanged) {
-  auto moduleOp = buildQuantumFunction(context.get(), [](auto& b) {
-    auto q = b.staticQubit(0);
-    q = b.pow(0.5, q, [&](Value arg) { return b.u(0.1, 0.2, 0.3, arg); });
-    return SmallVector<Value>{q};
-  });
+  auto moduleOp =
+      buildQuantumFunction(context.get(), 1, [](auto& b, ValueRange qubits) {
+        auto q = qubits[0];
+        q = b.pow(0.5, q, [&](Value arg) { return b.u(0.1, 0.2, 0.3, arg); });
+        return SmallVector<Value>{q};
+      });
   ASSERT_TRUE(moduleOp);
 
   ASSERT_TRUE(succeeded(simplify(*moduleOp)));
@@ -1113,17 +1102,16 @@ TEST_F(QCOMatrixTest, DcxInverseReversesTargets) {
 TEST_F(QCOMatrixTest, DcxCancellationPreservesOrderedOutputs) {
   for (const bool reversed : {false, true}) {
     SCOPED_TRACE(reversed);
-    auto program = buildQuantumFunction(context.get(), [&](auto& builder) {
-      auto in0 = builder.staticQubit(0);
-      auto in1 = builder.staticQubit(1);
-      auto [q0, q1] = builder.dcx(in0, in1);
-      if (reversed) {
-        std::tie(q1, q0) = builder.dcx(q1, q0);
-      } else {
-        std::tie(q0, q1) = builder.dcx(q0, q1);
-      }
-      return SmallVector<Value>{q0, q1};
-    });
+    auto program = buildQuantumFunction(
+        context.get(), 2, [&](auto& builder, ValueRange qubits) {
+          auto [q0, q1] = builder.dcx(qubits[0], qubits[1]);
+          if (reversed) {
+            std::tie(q1, q0) = builder.dcx(q1, q0);
+          } else {
+            std::tie(q0, q1) = builder.dcx(q0, q1);
+          }
+          return SmallVector<Value>{q0, q1};
+        });
     ASSERT_TRUE(program);
     OwningOpRef<ModuleOp> expected = program->clone();
     ASSERT_TRUE(succeeded(simplify(*program)));
@@ -1136,17 +1124,18 @@ TEST_F(QCOMatrixTest, DcxCancellationPreservesOrderedOutputs) {
 }
 
 TEST_F(QCOMatrixTest, ControlledSwapRemainsConditional) {
-  auto program = buildQuantumFunction(context.get(), [&](auto& builder) {
-    auto control = builder.staticQubit(0);
-    auto q0 = builder.staticQubit(1);
-    auto q1 = builder.staticQubit(2);
-    auto [controls, targets] =
-        builder.ctrl({control}, {q0, q1}, [&](ValueRange args) {
-          auto [out0, out1] = builder.swap(args[0], args[1]);
-          return SmallVector<Value>{out0, out1};
-        });
-    return SmallVector<Value>{controls[0], targets[0], targets[1]};
-  });
+  auto program = buildQuantumFunction(
+      context.get(), 3, [&](auto& builder, ValueRange qubits) {
+        auto control = qubits[0];
+        auto q0 = qubits[1];
+        auto q1 = qubits[2];
+        auto [controls, targets] =
+            builder.ctrl({control}, {q0, q1}, [&](ValueRange args) {
+              auto [out0, out1] = builder.swap(args[0], args[1]);
+              return SmallVector<Value>{out0, out1};
+            });
+        return SmallVector<Value>{controls[0], targets[0], targets[1]};
+      });
   ASSERT_TRUE(program);
   ASSERT_TRUE(succeeded(simplify(*program)));
   ASSERT_TRUE(succeeded(verifyLinearity(*program)));

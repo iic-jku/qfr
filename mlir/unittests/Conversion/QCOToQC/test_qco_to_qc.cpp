@@ -571,9 +571,8 @@ TEST(QCOToQCRegressionTest, RejectsInvalidTensorSlotsBeforeRewriting) {
           R"mlir(
       %c0 = arith.constant 0 : index
       %c1 = arith.constant 1 : index
-      %left = qco.static 0 : !qco.qubit
-      %right = qco.static 1 : !qco.qubit
-      %tensor = qtensor.from_elements %left, %right : tensor<2x!qco.qubit>
+      %c2 = arith.constant 2 : index
+      %tensor = qtensor.alloc(%c2) : tensor<2x!qco.qubit>
     )mlir" +
           body + (graphRegion ? "" : "return\n}\n") + "}";
       auto moduleOp = parseSourceString<ModuleOp>(source, &context);

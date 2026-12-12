@@ -144,10 +144,11 @@ Operation* createControlledPhase(OpBuilder& builder, Location loc,
 void hoistSupportingOpsBefore(Block& body, Operation* keep, Operation* target,
                               RewriterBase& rewriter);
 
-/// Inline a modifier body and replace the modifier with the yielded values.
+/// Inline a modifier body and replace its results with the pass-through values
+/// followed by the yielded values.
 void inlineModifierBody(Operation* operation, Block& body,
-                        ValueRange blockArgReplacements,
-                        RewriterBase& rewriter);
+                        ValueRange blockArgReplacements, RewriterBase& rewriter,
+                        ValueRange passthrough = {});
 
 /// Erase a modifier without body unitaries and forward its qubits.
 template <typename UnitaryInterface, typename ModifierOp>

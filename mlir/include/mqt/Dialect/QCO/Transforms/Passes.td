@@ -797,8 +797,9 @@ def VerifyQCOProgram : Pass<"qco-verify", "mlir::ModuleOp"> {
   let summary = "Verify the module and the linearity of its QCO values";
   let description = [{
     Fail if the module does not verify or if a QCO qubit or qubit tensor does
-    not have exactly one use, as checked by `qco::verifyLinearity`. The pass
-    does not change the IR.
+    not have exactly one use, as checked by `qco::verifyLinearity`. Static
+    qubits must have distinct site indices and belong to the entry block of
+    the function marked `mqt.entry_point`. The pass does not change the IR.
 
     Operation verification alone does not establish QCO linearity. Insert this
     pass after passes that may not preserve it, such as user-supplied passes in
