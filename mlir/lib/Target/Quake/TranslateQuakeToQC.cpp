@@ -348,13 +348,17 @@ private:
     }
     SmallVector<Value> parameters;
     for (auto value : op.getOperands().take_front(sizes[0])) {
-      auto type = value.getType();
-      auto constant = mqt::valueToDouble(value);
-      if ((!type.isF64() && !type.isF32()) || !constant ||
-          !std::isfinite(*constant)) {
-        return op.emitOpError("requires finite constant gate parameters");
+      auto& parameter = parameters_[value];
+      if (!parameter) {
+        auto type = value.getType();
+        auto constant = mqt::valueToDouble(value);
+        if ((!type.isF64() && !type.isF32()) || !constant ||
+            !std::isfinite(*constant)) {
+          return op.emitOpError("requires finite constant gate parameters");
+        }
+        parameter = builder_.floatConstant(*constant);
       }
-      parameters.push_back(builder_.floatConstant(*constant));
+      parameters.push_back(parameter);
     }
     Indices combinedControls, combinedTargets;
     auto controls =
@@ -420,6 +424,7 @@ private:
   qc::QCProgramBuilder builder_;
   llvm::BumpPtrAllocator referenceStorage_;
   DenseMap<Value, ArrayRef<size_t>> references_;
+  DenseMap<Value, Value> parameters_;
   SmallVector<Site> sites_;
   bool hasDeallocated_ = false;
   int64_t measurementCount_ = 0;
