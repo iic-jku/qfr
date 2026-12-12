@@ -17,8 +17,6 @@ package_add_test(
   MQT::CoreQDMI_DDSIM_Device
   SHARDS
   4
-  ${PROJECT_SOURCE_DIR}/src/qdmi/devices/dd/WorkerProtocol.cpp
-  ${PROJECT_SOURCE_DIR}/src/qdmi/devices/dd/WorkerTransport.cpp
   test_worker_protocol.cpp
   helpers/test_utils.cpp
   test_device_properties.cpp
@@ -42,7 +40,7 @@ target_include_directories(
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src/qdmi/devices/dd)
 
 llvm_map_components_to_libnames(llvm_native_libs asmparser bitwriter core support)
-target_link_libraries(${TARGET_NAME} PRIVATE ${llvm_native_libs})
+target_link_libraries(${TARGET_NAME} PRIVATE mqt-core-ddsim-worker ${llvm_native_libs})
 mqt_llvm_target_disable_rtti(${TARGET_NAME})
 
 if(WIN32)
