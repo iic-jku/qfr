@@ -35,6 +35,7 @@
 #include "gtest/gtest.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -3171,6 +3172,41 @@ TEST_F(TargetSynthesisTest, PropagatesZFramesOnControlsOfCX) {
       *actual, target, mlir::qco::createTargetNativeSynthesis())));
   EXPECT_EQ(countOps<RZOp>(*actual), 2U);
   expectEquivalent(expected, actual);
+}
+
+TEST_F(TargetSynthesisTest, PreservesZFrameAcrossBlockBoundary) {
+  context->loadDialect<mlir::cf::ControlFlowDialect>();
+  auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @main() attributes {mqt.entry_point} {
+        %wire = qco.static 0 : !qco.qubit
+        %angle = arith.constant 0.375 : f64
+        %rotated = qco.rz(%angle) %wire : !qco.qubit
+        cf.br ^next
+      ^next:
+        qco.sink %rotated : !qco.qubit
+        return
+      }
+    }
+  )mlir",
+                                                    context.get());
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
+  const auto target =
+      valid(Target::create(1, Connectivity::allToAll(),
+                           NativeOperations::fromOperations({
+                               valid(OperationCapability::create("r", 1, 2)),
+                               valid(OperationCapability::create("rz", 1, 1)),
+                           })));
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *moduleOp, target, mlir::qco::createTargetNativeSynthesis())));
+  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
+  auto sinks = mainFunction(*moduleOp).getOps<mlir::qco::SinkOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(sinks));
+  auto sink = *sinks.begin();
+  auto rotation = sink.getQubit().getDefiningOp<RZOp>();
+  ASSERT_TRUE(rotation);
+  EXPECT_EQ(mlir::mqt::valueToConstantDouble(rotation.getTheta()), 0.375);
 }
 
 TEST_F(TargetSynthesisTest, ZFramesRequireUnrestrictedRZOnEverySite) {
