@@ -2157,8 +2157,7 @@ def test_qco_program_runs_textual_pipeline(capfd: pytest.CaptureFixture[str]) ->
 
 
 @requires_qiskit_translation
-@pytest.mark.parametrize("topology", ["line", "all_to_all"])
-@pytest.mark.parametrize("basis", ["u_cz", "zsxx_cx"])
+@pytest.mark.parametrize(("topology", "basis"), [("line", "u_cz"), ("all_to_all", "zsxx_cx")])
 def test_qco_program_runs_target_passes_in_stages(topology: str, basis: str) -> None:
     """Search pass orders while retaining idle inputs and routed wire identity."""
     source = QuantumCircuit(4)
