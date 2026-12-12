@@ -824,15 +824,12 @@ nameOpaqueQIRGates(ModuleOp moduleOp,
   if (opaque.empty()) {
     return success();
   }
-  // One walk serves the native-name checks of every opaque function.
-  DenseMap<StringAttr, SmallVector<func::CallOp>> calls;
-  if (target) {
-    moduleOp.walk([&](func::CallOp call) {
-      calls[call.getCalleeAttr().getAttr()].push_back(call);
-    });
-  }
+  struct GateName {
+    StringAttr source;
+    StringAttr symbol;
+  };
   DenseSet<Operation*> named;
-  DenseMap<StringAttr, StringAttr> renames;
+  DenseMap<StringAttr, GateName> renames;
   for (auto function : opaque) {
     auto source = function->getAttrOfType<StringAttr>(
         mqt::MQTDialect::SourceNameAttrHelper::getNameStr());
@@ -865,29 +862,6 @@ nameOpaqueQIRGates(ModuleOp moduleOp,
       return function.emitError("unsupported opaque QIR gate signature: ")
              << name;
     }
-    for (auto call : calls.lookup(function.getSymNameAttr())) {
-      SmallVector<CompilerTarget::SiteId> sites;
-      SmallVector<std::optional<double>> values;
-      for (auto operand : call.getOperands()) {
-        if (operand.getType().isF64()) {
-          values.push_back(mqt::valueToDouble(operand));
-        } else if (auto site = operand.getDefiningOp<qc::StaticOp>()) {
-          sites.push_back(static_cast<CompilerTarget::SiteId>(site.getIndex()));
-        } else {
-          return call.emitError("native QIR gates require static target sites");
-        }
-      }
-      const auto* capability =
-          target->findNativeCall(name, sites.size(), values, sites);
-      if (capability == nullptr) {
-        return call.emitError("external gate is not native for the target: ")
-               << name;
-      }
-      call->setAttr(qir::QIR_NATIVE_NAME_ATTR,
-                    StringAttr::get(ctx, (Twine("__quantum__qis__") +
-                                          capability->name() + "__body")
-                                             .str()));
-    }
     auto* existing = moduleOp.lookupSymbol(symbol);
     if (existing != nullptr && existing != function) {
       auto declaration = dyn_cast<func::FuncOp>(existing);
@@ -899,7 +873,10 @@ nameOpaqueQIRGates(ModuleOp moduleOp,
       }
     }
     const auto symbolAttr = StringAttr::get(ctx, symbol);
-    renames[function.getSymNameAttr()] = symbolAttr;
+    renames[function.getSymNameAttr()] = {
+        source ? source : function.getSymNameAttr(),
+        symbolAttr,
+    };
     if (existing != nullptr && existing != function) {
       function.erase();
       continue;
@@ -910,19 +887,54 @@ nameOpaqueQIRGates(ModuleOp moduleOp,
     }
     named.insert(function);
   }
-  // Rename all uses in one walk instead of one module walk per function.
+  const auto nameNativeCall = [&](func::CallOp call,
+                                  StringRef name) -> LogicalResult {
+    SmallVector<CompilerTarget::SiteId> sites;
+    SmallVector<std::optional<double>> values;
+    for (auto operand : call.getOperands()) {
+      if (operand.getType().isF64()) {
+        values.push_back(mqt::valueToDouble(operand));
+      } else if (auto site = operand.getDefiningOp<qc::StaticOp>()) {
+        sites.push_back(static_cast<CompilerTarget::SiteId>(site.getIndex()));
+      } else {
+        return call.emitError("native QIR gates require static target sites");
+      }
+    }
+    const auto* capability =
+        target->findNativeCall(name, sites.size(), values, sites);
+    if (capability == nullptr) {
+      return call.emitError("external gate is not native for the target: ")
+             << name;
+    }
+    call->setAttr(
+        qir::QIR_NATIVE_NAME_ATTR,
+        StringAttr::get(
+            ctx,
+            (Twine("__quantum__qis__") + capability->name() + "__body").str()));
+
+    return success();
+  };
+
+  // Validate calls by their source name before rewriting all symbol uses.
   AttrTypeReplacer replacer;
   replacer.addReplacement(
       [&](FlatSymbolRefAttr reference) -> std::optional<Attribute> {
-        if (auto renamed = renames.lookup(reference.getAttr())) {
+        if (auto renamed = renames.lookup(reference.getAttr()).symbol) {
           return FlatSymbolRefAttr::get(renamed);
         }
         return std::nullopt;
       });
-  replacer.recursivelyReplaceElementsIn(moduleOp, /*replaceAttrs=*/true,
-                                        /*replaceLocs=*/false,
-                                        /*replaceTypes=*/false);
-  return success();
+  auto walk = moduleOp.walk([&](Operation* op) {
+    if (auto call = dyn_cast<func::CallOp>(op); target && call) {
+      if (auto source = renames.lookup(call.getCalleeAttr().getAttr()).source;
+          source && failed(nameNativeCall(call, source.getValue()))) {
+        return WalkResult::interrupt();
+      }
+    }
+    replacer.replaceElementsIn(op);
+    return WalkResult::advance();
+  });
+  return failure(walk.wasInterrupted());
 }
 
 SmallVector<cbit::StoreOp> getFusedStores(qc::MeasureOp measure) {
