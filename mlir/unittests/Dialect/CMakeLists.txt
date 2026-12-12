@@ -38,6 +38,7 @@ add_executable(
   QCO/Transforms/Optimizations/test_qco_combine_controlled.cpp
   QCO/Transforms/Optimizations/test_qco_context_sensitive_specialization.cpp
   QCO/Transforms/Optimizations/test_qco_quantum_argument_promotion.cpp
+  QCO/Transforms/Optimizations/test_qco_auxiliary_qubit_hoisting.cpp
   QCO/Transforms/Optimizations/test_qco_elide_permutations.cpp
   QCO/Transforms/Optimizations/test_qco_hadamard_lifting.cpp
   QCO/Transforms/Optimizations/test_qco_measurement_lifting.cpp
