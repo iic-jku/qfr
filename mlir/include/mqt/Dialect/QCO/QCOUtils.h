@@ -20,6 +20,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
+#include "mlir/Support/TypeID.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -30,6 +31,9 @@
 #include <optional>
 
 namespace mlir::qco {
+
+/// Return the exact named inverse of a fixed QCO gate on the same wires.
+[[nodiscard]] std::optional<TypeID> getFixedGateInverseType(Operation* op);
 
 /// Eliminate a rotation within the explicit optimization tolerance.
 template <typename Op>

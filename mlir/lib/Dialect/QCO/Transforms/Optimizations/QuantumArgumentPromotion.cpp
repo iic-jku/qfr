@@ -26,6 +26,7 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -108,7 +109,7 @@ analyzeArgument(BlockArgument argument, const DenseMap<Value, Value>& origins,
 // Build the replacement entry block in signature order. Repeated positional
 // insertion into an MLIR block shifts and renumbers the remaining arguments.
 static void promoteArguments(func::FuncOp function,
-                             ArrayRef<func::CallOp> calls,
+                             ArrayRef<CallOpInterface> calls,
                              ArrayRef<Promotion> promotions) {
   Block& entry = function.getBody().front();
   auto returnOp = cast<func::ReturnOp>(entry.getTerminator());
@@ -181,7 +182,7 @@ static void promoteArguments(func::FuncOp function,
     SmallVector<Value> residuals(byResult.size());
     llvm::SmallDenseMap<int64_t, Value, 4> indices;
     for (auto [input, promotion] :
-         llvm::zip_equal(call.getOperands(), byArgument)) {
+         llvm::zip_equal(call.getArgOperands(), byArgument)) {
       if (promotion == nullptr) {
         operands.push_back(input);
         continue;

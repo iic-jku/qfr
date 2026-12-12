@@ -10,12 +10,15 @@
 
 #pragma once
 
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Visitors.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -46,7 +49,7 @@ public:
       if (!calls) {
         continue;
       }
-      auto call = dyn_cast<func::CallOp>(use.getUser());
+      auto call = dyn_cast<CallOpInterface>(use.getUser());
       if (isDirectCall(call, symbol)) {
         calls->push_back(call);
       } else {
@@ -55,19 +58,22 @@ public:
     }
   }
 
-  /// The view lasts until the callee's calls are replaced.
-  [[nodiscard]] ArrayRef<func::CallOp> getCalls(func::FuncOp callee) const {
+  /// The view lasts until the callee's calls are replaced. Only func.call
+  /// can target a helper with register arguments or local allocations.
+  [[nodiscard]] ArrayRef<CallOpInterface> getCalls(func::FuncOp callee) const {
     auto it = calls_.find(callee.getSymNameAttr());
-    return it != calls_.end() && it->second
-               ? ArrayRef<func::CallOp>(*it->second)
-               : ArrayRef<func::CallOp>();
+    if (it == calls_.end() || !it->second) {
+      return {};
+    }
+    return *it->second;
   }
 
 private:
-  [[nodiscard]] static bool isDirectCall(func::CallOp call,
+  [[nodiscard]] static bool isDirectCall(CallOpInterface call,
                                          SymbolRefAttr symbol) {
-    if (!call || call.getCalleeAttr() != symbol || call.getArgAttrsAttr() ||
-        call.getResAttrsAttr()) {
+    if (!call || !isa<func::CallOp, qco::CallOp>(call.getOperation()) ||
+        cast<SymbolRefAttr>(call.getCallableForCallee()) != symbol ||
+        call.getArgAttrsAttr() || call.getResAttrsAttr()) {
       return false;
     }
     auto attributes = call->getDiscardableAttrDictionary();
@@ -84,7 +90,7 @@ private:
                 .wasInterrupted();
   }
 
-  DenseMap<StringAttr, std::optional<SmallVector<func::CallOp>>> calls_;
+  DenseMap<StringAttr, std::optional<SmallVector<CallOpInterface>>> calls_;
 };
 
 } // namespace mlir::qco

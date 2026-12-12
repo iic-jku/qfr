@@ -67,18 +67,8 @@ struct SimplifyAdjacentControls final : OpRewritePattern<CtrlOp> {
         !llvm::equal(second.getInputQubits(), next.getBody()->getArguments())) {
       return failure();
     }
-    const auto inverse =
-        TypeSwitch<Operation*, bool>(first)
-            .Case<HOp, XOp, YOp, ZOp, SWAPOp, ECROp, RCCXOp>([&](auto gate) {
-              return isa<decltype(gate)>(second.getOperation());
-            })
-            .Case([&](SOp) { return isa<SdgOp>(second.getOperation()); })
-            .Case([&](SdgOp) { return isa<SOp>(second.getOperation()); })
-            .Case([&](TOp) { return isa<TdgOp>(second.getOperation()); })
-            .Case([&](TdgOp) { return isa<TOp>(second.getOperation()); })
-            .Case([&](SXOp) { return isa<SXdgOp>(second.getOperation()); })
-            .Case([&](SXdgOp) { return isa<SXOp>(second.getOperation()); })
-            .Default(false);
+    const bool inverse = getFixedGateInverseType(first.getOperation()) ==
+                         second->getName().getTypeID();
     const auto rotation =
         TypeSwitch<Operation*, bool>(first)
             .Case<POp, RXOp, RYOp, RZOp, RXXOp, RYYOp, RZZOp, RZXOp>(
