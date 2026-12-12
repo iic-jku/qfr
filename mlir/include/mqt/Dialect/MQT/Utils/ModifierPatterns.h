@@ -17,7 +17,6 @@
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
@@ -119,10 +118,11 @@ struct FoldPowIntoGate final : OpRewritePattern<typename Ops::PowOp> {
 
     // pow(r) { iswap } → xx_plus_yy(−r·π, 0): β = 0 aligns the axis with XX.
     if (isa<iSWAPOp>(inner)) {
-      const auto targets = inputs(op, inner);
-      return replace(op, inner,
-                     XXPlusYYOp::create(rewriter, op.getLoc(), targets[0],
-                                        targets[1], -r * std::numbers::pi, 0.),
+      auto first = getValueFromBlockArgument(inner->getOperand(0), qubits(op));
+      auto second = getValueFromBlockArgument(inner->getOperand(1), qubits(op));
+      return replace(op,
+                     XXPlusYYOp::create(rewriter, op.getLoc(), first, second,
+                                        -r * std::numbers::pi, 0.),
                      rewriter);
     }
 
@@ -180,24 +180,18 @@ private:
     return op->getOperands().drop_front();
   }
 
-  /// Resolve the qubit operands of a parameterless body gate to @p op's.
-  static SmallVector<Value, 2> inputs(PowOp op, Operation* gate) {
-    return llvm::map_to_vector<2>(gate->getOperands(), [&](Value qubit) {
-      return getValueFromBlockArgument(qubit, qubits(op));
-    });
-  }
-
-  /// Replace @p op by @p replacement of its body gate @p gate.
-  static LogicalResult replace(PowOp op, Operation* gate,
-                               Operation* replacement,
+  /// Each yield is an idle qubit or a result of the sole body gate.
+  static LogicalResult replace(PowOp op, Operation* replacement,
                                PatternRewriter& rewriter) {
-    IRMapping mapping;
-    mapping.map(op.getBody()->getArguments(), qubits(op));
-    mapping.map(gate->getResults(), replacement->getResults());
-    rewriter.replaceOp(
-        op, llvm::map_to_vector(
-                op.getBody()->getTerminator()->getOperands(),
-                [&](Value yielded) { return mapping.lookup(yielded); }));
+    auto outputs = llvm::map_to_vector(
+        op.getBody()->getTerminator()->getOperands(),
+        [&](Value yielded) -> Value {
+          if (auto result = dyn_cast<OpResult>(yielded)) {
+            return replacement->getResult(result.getResultNumber());
+          }
+          return getValueFromBlockArgument(yielded, qubits(op));
+        });
+    rewriter.replaceOp(op, outputs);
     return success();
   }
 
@@ -221,9 +215,9 @@ private:
                                      unsigned period,
                                      PatternRewriter& rewriter) {
     const auto loc = op.getLoc();
-    Value qubit = inputs(op, gate).front();
+    Value qubit = getValueFromBlockArgument(gate->getOperand(0), qubits(op));
     const auto done = [&](Operation* replacement) {
-      return replace(op, gate, replacement, rewriter);
+      return replace(op, replacement, rewriter);
     };
     const double sign = isa<SdgOp, TdgOp, SXdgOp>(gate) ? -1. : 1.;
     const double scale =
@@ -242,7 +236,7 @@ private:
         return done(XOp::create(rewriter, loc, qubit));
       }
       if (isa<ZOp, SOp, SdgOp, TOp, TdgOp>(gate)) {
-        return foldPhaseGate(op, gate, qubit, r * scale, rewriter);
+        return foldPhaseGate(op, qubit, r * scale, rewriter);
       }
       angle = constantFromScalar(rewriter, loc, r * scale);
     } else {
@@ -276,11 +270,11 @@ private:
   }
 
   /// Replace a power of a diagonal phase gate by a named gate or a P gate.
-  static LogicalResult foldPhaseGate(PowOp op, Operation* gate, Value qubit,
-                                     double angle, PatternRewriter& rewriter) {
+  static LogicalResult foldPhaseGate(PowOp op, Value qubit, double angle,
+                                     PatternRewriter& rewriter) {
     const auto loc = op.getLoc();
     const auto done = [&](Operation* replacement) {
-      return replace(op, gate, replacement, rewriter);
+      return replace(op, replacement, rewriter);
     };
     const auto phaseGate = classifyPhaseGate(angle);
     if (!phaseGate) {
