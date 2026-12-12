@@ -1101,6 +1101,21 @@ int64_t NativeCostTracker::swapCostAdjustment(size_t first, size_t second,
          static_cast<int64_t>(standaloneCost);
 }
 
+static bool canLowerSwapToCX(const CompilerTarget& target,
+                             NativeCostAnalysis::Sites sites) {
+  auto entanglers = target.synthesisEntanglers();
+  if (entanglers.size() != 1 ||
+      entanglers.front().gate != CompilerTarget::GateKind::CX) {
+    return false;
+  }
+  const auto cx = entanglers.front();
+  if (!sites) {
+    return target.supports(cx);
+  }
+  return target.supports(cx, *sites) &&
+         target.supports(cx, std::array{(*sites)[1], (*sites)[0]});
+}
+
 static LogicalResult synthesizeTargetOperation(
     IRRewriter& rewriter, UnitaryOpInterface op, const CompilerTarget& target,
     std::optional<CompilerTarget::SynthesisBasis> basis,
@@ -1153,16 +1168,10 @@ static LogicalResult synthesizeTargetOperation(
     return success();
   }
 
-  needsOrientation = true;
   if (!basis->entangler) {
     return unsupported("the target has no usable two-qubit entangler");
   }
-  if (isa<SWAPOp>(operation) && target.synthesisEntanglers().size() == 1 &&
-      basis->entangler->gate == CompilerTarget::GateKind::CX &&
-      (sites ? target.supports(*basis->entangler, *sites) &&
-                   target.supports(*basis->entangler,
-                                   std::array{(*sites)[1], (*sites)[0]})
-             : target.supports(*basis->entangler))) {
+  if (isa<SWAPOp>(operation) && canLowerSwapToCX(target, sites)) {
     // SWAP = CX(0,1) CX(1,0) CX(0,1), with no local gates or global phase.
     const auto cx = [&](Value control, Value targetQubit) {
       return CtrlOp::create(
@@ -1176,6 +1185,8 @@ static LogicalResult synthesizeTargetOperation(
     rewriter.replaceOp(operation, last.getResults());
     return success();
   }
+
+  needsOrientation = true;
   if (const auto sequence = decomposition::getPauliRotations(operation)) {
     const auto counts = decomposition::countPauliRotations(*sequence);
     if (const auto choice =
