@@ -23,6 +23,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/SmallVector.h"
@@ -103,6 +104,13 @@ TEST(GenerateProgramTest, KeepsConcatenatedMagicStateDistillationCompact) {
     MQT_ASSERT_SUCCESS(restored);
     EXPECT_EQ(restored->toBytes(), bytes);
   }
+
+  // The metadata can describe more qubits than the compiler can represent.
+  const auto maxQubits = SmallVector<Value>().max_size();
+  auto oversized =
+      MagicStateDistillation::create({.levels = maxQubits / 5 + 1});
+  MQT_ASSERT_SUCCESS(oversized);
+  EXPECT_TRUE(failed(generate(*oversized)));
 }
 
 TEST(GenerateProgramTest,

@@ -21,11 +21,11 @@ namespace mqt::bench {
 
 using namespace mlir;
 
+// Each emitter returns the benchmark outputs, or an empty list on failure.
 // Class names in forward declarations cannot be parenthesized.
 // NOLINTBEGIN(bugprone-macro-parentheses)
 #define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
   class TYPE;                                                                  \
-  /** Emit the configured benchmark. */                                        \
   SmallVector<Value> STEM(qc::QCProgramBuilder& builder, const TYPE& benchmark);
 // NOLINTEND(bugprone-macro-parentheses)
 #include "bench/BenchmarkFamilies.inc"
