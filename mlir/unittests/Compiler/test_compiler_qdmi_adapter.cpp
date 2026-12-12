@@ -1627,8 +1627,10 @@ TEST(CompilerQDMIAdapterTest, NativeAliasQIRPreservesGlobalPhase) {
           llvm::cantFail(Capability::create("gphase", 0, 1)),
       })));
   auto compiled = mlir::CompiledProgram::compile(
-      mlir::OpenQASMProgram(
-          "OPENQASM 3; include \"stdgates.inc\"; qubit q; x q;"),
+      // The square is exactly X, including the phase from the inlined gate.
+      mlir::OpenQASMProgram("OPENQASM 3; include \"stdgates.inc\"; "
+                            "gate root q { gphase(pi/4); rx(pi/2) q; } qubit "
+                            "q; pow(2) @ root q;"),
       mlir::TargetEnvironment(
           target, llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
                       QDMI_PROGRAM_FORMAT_QIRBASESTRING))));
