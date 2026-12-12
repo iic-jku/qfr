@@ -1091,6 +1091,24 @@ module attributes {{mqt.target_env = #mqt.target_env<
     EXPECT_EQ(releases, 4);
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
   }
+  auto scoped = parseProgram(R"mlir(
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      scf.for %i = %zero to %one step %one {
+        %scratch = qtensor.alloc(%one) : tensor<1x!qco.qubit>
+        %rest, %q = qtensor.extract %scratch[%zero] : tensor<1x!qco.qubit>
+        %out = qco.x %q : !qco.qubit
+        %full = qtensor.insert %out into %rest[%zero] : tensor<1x!qco.qubit>
+        qtensor.dealloc %full : tensor<1x!qco.qubit>
+      }
+    )mlir");
+  ASSERT_TRUE(scoped);
+  ASSERT_TRUE(succeeded(runQCOToQCConversion(*scoped)));
+  auto loops = scoped->lookupSymbol<func::FuncOp>("main").getOps<scf::ForOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(loops));
+  auto allocations = (*loops.begin()).getBody()->getOps<memref::AllocOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(allocations));
+  EXPECT_TRUE(qc::hasLocalRelease(*allocations.begin()));
   for (const bool placed : {false, true}) {
     auto moduleOp =
         parseProgram(llvm::formatv(R"mlir(
