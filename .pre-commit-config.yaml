@@ -211,7 +211,7 @@ repos:
 
   ## Keep deferred Python imports in sync with their uses
   - repo: https://github.com/henryiii/flake8-lazy
-    rev: v0.11.0
+    rev: v1.0.0
     hooks:
       - id: flake8-lazy
         files: ^python/
