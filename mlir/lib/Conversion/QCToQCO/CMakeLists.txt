@@ -10,6 +10,7 @@ file(GLOB CONVERSION_SOURCES *.cpp)
 
 add_mlir_conversion_library(
   MLIRQCToQCO
+  EXCLUDE_FROM_LIBMLIR
   ${CONVERSION_SOURCES}
   DEPENDS
   QCToQCOIncGen

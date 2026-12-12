@@ -78,7 +78,7 @@ foreach(format IN ITEMS qc jeff qir-base qir-adaptive)
   foreach(extension IN LISTS extensions)
     set(program "${OUTPUT_DIR}/${format}.${extension}")
     run_ok(compile "${source}" "--emit=${format}" -o "${program}")
-    run_ok(run "${program}" --qdmi-device=mqt.ddsim.default --shots=16)
+    run_ok(run "${program}" --qdmi-device=mqt.ddsim.default --shots=16 --seed=0)
     string(JSON width LENGTH "${result}" counts)
     if(NOT width EQUAL 1)
       message(FATAL_ERROR "Expected deterministic counts: ${result}")
@@ -94,7 +94,6 @@ endforeach()
 run_bad("run requires --qdmi-device" run "${source}")
 run_bad(
   "simulate requires --qdmi-device=mqt.ddsim.default" simulate "${source}" --qdmi-device=other)
-run_ok(run "${source}" --qdmi-device=mqt.ddsim.default --shots=16 --seed=0)
 run_bad("value invalid" simulate "${source}" --seed=-1)
 run_bad("must be positive" simulate "${source}" --shots=0)
 file(WRITE "${source}" "OPENQASM 3; qubit[4] q; x q[2];")
@@ -106,14 +105,15 @@ foreach(extension IN ITEMS json qpy)
   file(WRITE "${OUTPUT_DIR}/unsupported.${extension}" "{}")
   run_bad("." simulate "${OUTPUT_DIR}/unsupported.${extension}")
 endforeach()
-foreach(
-  ir
-  IN
-  ITEMS
-  "not LLVM IR"
-  "define void @main() { ret void }"
-  "define void @main() \"entry_point\" { ret void }"
-  "define void @main() \"entry_point\" \"qir_profiles\"=\"invalid\" { ret void }")
+file(WRITE "${OUTPUT_DIR}/failed.ll"
+     "define i64 @main() \"entry_point\" \"qir_profiles\"=\"adaptive_profile\" { ret i64 7 }")
+run_bad("QDMI job did not complete successfully" simulate "${OUTPUT_DIR}/failed.ll")
+file(WRITE "${OUTPUT_DIR}/invalid.ll" "not LLVM IR")
+run_bad("error" simulate "${OUTPUT_DIR}/invalid.ll")
+file(WRITE "${OUTPUT_DIR}/invalid.ll" "define void @main() { ret void }")
+run_bad("QIR requires exactly one entry point" simulate "${OUTPUT_DIR}/invalid.ll")
+foreach(ir IN ITEMS "define void @main() \"entry_point\" { ret void }"
+        "define void @main() \"entry_point\" \"qir_profiles\"=\"invalid\" { ret void }")
   file(WRITE "${OUTPUT_DIR}/invalid.ll" "${ir}")
-  run_bad("." simulate "${OUTPUT_DIR}/invalid.ll")
+  run_bad("requires a Base or Adaptive profile" simulate "${OUTPUT_DIR}/invalid.ll")
 endforeach()

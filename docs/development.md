@@ -457,7 +457,7 @@ Doxygen configuration is validated with Ubuntu 24.04's version 1.9.8 and version
 1.17. Use `uvx nox --non-interactive -s docs` to build generated references and
 execute the MyST notebooks. This command fails on Sphinx and Doxygen diagnostics
 and checks local links, scripts, and stylesheets in the generated HTML,
-including the native C++ reference. Use
+including the native C and C++ reference. Use
 `uvx nox --non-interactive -s docs -- -b linkcheck` to check external links
 separately.
 

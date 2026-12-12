@@ -1,10 +1,8 @@
 # Run CUDA-Q kernels on QDMI devices
 
-For Python, install `mqt-core[cudaq]` and select a device with
-`mqt.core.plugins.cudaq.set_target("mqt.ddsim.default")`. This works with the
-CUDA-Q 0.17 wheel. The
-[QDMI guide](../../../../docs/qdmi/index.md#sample-a-cuda-q-kernel) shows how to
-sample a kernel.
+To sample a kernel with the CUDA-Q 0.17 Python wheel, follow the
+[QDMI guide](../../../../docs/qdmi/index.md#sample-a-cuda-q-kernel).
+The Python endpoint works without a native CUDA-Q build.
 
 ## Build the native target for nvq++
 
@@ -30,17 +28,35 @@ cmake --build "$cudaq_build" --target cudaq-qdmi-qpu nvq++
 
 The adapter builds MQT Core with its own LLVM/MLIR toolchain. Set
 `CUDAQ_MQT_CORE_TOOLCHAIN_FILE` if CMake needs help locating that toolchain.
-CUDA-Q's runtime installation includes the bridge in this directory, the QDMI
-driver and the DDSIM device.
+CUDA-Q installs the bridge, the QDMI driver and the DDSIM device together in
+`lib/mqt-qdmi`.
 
-With the resulting toolchain on your path, compile and run a kernel on DDSIM.
+With the resulting toolchain on your path, save this kernel as `bell.cpp`.
+
+```cpp
+#include <cudaq.h>
+
+int main() {
+  auto bell = []() __qpu__ {
+    cudaq::qvector q(2);
+    h(q[0]);
+    x<cudaq::ctrl>(q[0], q[1]);
+    mz(q);
+  };
+  cudaq::sample(bell).dump();
+}
+```
+
+Compile and run the kernel on DDSIM. The two possible outcomes are `00` and
+`11`.
 
 ```sh
 nvq++ --target qdmi --qdmi-device mqt.ddsim.default bell.cpp -o bell
 ./bell
 ```
 
-Use the same target from Python with
-`cudaq.set_target("qdmi", device="mqt.ddsim.default")`. The native target
-supports sampling, observable estimation and live asynchronous results.
-Reopening a saved QDMI future requires support in CUDA-Q's future loader.
+The native target supports sampling, observable estimation and asynchronous
+results in the process that submitted the job. A saved QDMI future cannot be
+reopened. To use the native target from Python, install a CUDA-Q Python build
+that includes the adapter and call
+`cudaq.set_target("qdmi", device="mqt.ddsim.default")`.

@@ -8,6 +8,7 @@
 
 add_mlir_library(
   MLIRQIRTranslation
+  EXCLUDE_FROM_LIBMLIR
   Capabilities.cpp
   Export.cpp
   LINK_LIBS

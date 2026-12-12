@@ -8,6 +8,7 @@
 
 add_mlir_library(
   MLIRQCQuakeTranslation
+  EXCLUDE_FROM_LIBMLIR
   TranslateQuakeToQC.cpp
   LINK_LIBS
   PUBLIC

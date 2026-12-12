@@ -21,7 +21,6 @@
 
 #include <cstddef>
 #include <tuple>
-#include <variant>
 
 namespace mlir {
 
@@ -107,7 +106,7 @@ struct PatternOps {
   /// Create a power modifier with the body that @p bodyBuilder builds.
   static PowOp
   createPow(OpBuilder& builder, Location loc, ValueRange qubits,
-            const std::variant<double, Value>& exponent,
+            double exponent,
             function_ref<SmallVector<Value>(ValueRange)> bodyBuilder) {
     return PowOp::create(builder, loc, exponent, qubits, [&](ValueRange args) {
       std::ignore = bodyBuilder(args);
@@ -121,12 +120,6 @@ struct PatternOps {
     return InvOp::create(builder, loc, qubits, [&](ValueRange args) {
       std::ignore = bodyBuilder(args);
     });
-  }
-
-  /// Replace @p op by a modifier on a permutation of its qubits.
-  static void replacePermuted(Operation* op, Operation* replacement,
-                              RewriterBase& rewriter) {
-    rewriter.replaceOp(op, replacement);
   }
 };
 

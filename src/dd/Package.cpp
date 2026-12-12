@@ -27,6 +27,9 @@
 #include "dd/UniqueTable.hpp"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -35,7 +38,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <bitset>
 #include <cassert>
 #include <charconv>
 #include <cmath>
@@ -46,16 +48,11 @@
 #include <limits>
 #include <map>
 #include <memory>
-#include <memory_resource>
-#include <numeric>
-#include <queue>
 #include <random>
 #include <span>
 #include <string>
 #include <system_error>
 #include <tuple>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -704,40 +701,39 @@ void Package::clearComputeTables() {
   matrixKronecker.clear();
   matrixTrace.clear();
 }
-Expected<std::string> Package::measureAll(vEdge& rootEdge, const bool collapse,
-                                          std::mt19937_64& mt,
-                                          const fp epsilon) {
-  if (auto error = checkMeasurementNormalization(rootEdge, epsilon)) {
+Error Package::sampleBasis(const vEdge& state, std::string& result,
+                           std::mt19937_64& mt, fp epsilon) {
+  if (auto error = checkMeasurementNormalization(state, epsilon)) {
     return error;
   }
-
-  if (rootEdge.isTerminal()) {
-    return std::string{};
-  }
-
-  vEdge cur = rootEdge;
-  const auto numberOfQubits = static_cast<std::size_t>(rootEdge.p->v) + 1U;
-
-  std::string result(numberOfQubits, '0');
-
+  const auto width = state.minWidth();
+  result.assign(width, '0');
+  auto* node = state.p;
   std::uniform_real_distribution<fp> dist(0.0, 1.0);
-
-  for (auto i = numberOfQubits; i > 0; --i) {
-    auto p0 = measurementProbabilityZero(*cur.p, epsilon);
+  for (size_t i = 0; i < width; ++i) {
+    auto p0 = measurementProbabilityZero(*node, epsilon);
     if (!p0) {
       return p0.takeError();
     }
-
-    const fp threshold = dist(mt);
-    if (threshold < *p0) {
-      cur = cur.p->e.at(0);
+    if (dist(mt) < *p0) {
+      node = node->e[0].p;
     } else {
-      result[numberOfQubits - 1U - cur.p->v] = '1';
-      cur = cur.p->e.at(1);
+      result[i] = '1';
+      node = node->e[1].p;
     }
   }
+  return Error::success();
+}
 
-  if (collapse) {
+Expected<std::string> Package::measureAll(vEdge& rootEdge, const bool collapse,
+                                          std::mt19937_64& mt,
+                                          const fp epsilon) {
+  std::string result;
+  if (auto error = sampleBasis(rootEdge, result, mt, epsilon)) {
+    return error;
+  }
+  if (collapse && !result.empty()) {
+    const auto numberOfQubits = result.size();
     vEdge e = vEdge::one();
     std::array<vEdge, 2> edges{};
     for (std::size_t p = 0U; p < numberOfQubits; ++p) {
@@ -762,7 +758,7 @@ Expected<std::map<std::string, size_t>> Package::sampleCounts(
     const vEdge& state, const std::span<const SamplingOutput> outputs,
     const size_t shots, std::mt19937_64& mt, const fp epsilon) {
   const size_t width = state.isTerminal() ? 0 : size_t{state.p->v} + 1;
-  std::vector<std::vector<size_t>> positions(width);
+  std::vector<llvm::SmallVector<size_t, 1>> positions(width);
   std::string outcome(outputs.size(), '0');
   size_t lowest = width;
   for (size_t i = 0; i < outputs.size(); ++i) {
@@ -854,22 +850,6 @@ Expected<std::map<std::string, size_t>> Package::sampleCounts(
   }
   return counts;
 }
-fp Package::assignProbabilities(const vEdge& edge,
-                                std::unordered_map<const vNode*, fp>& probs) {
-  auto const it = probs.find(edge.p);
-  if (it != probs.end()) {
-    return ComplexNumbers::mag2(edge.w) * it->second;
-  }
-  double sum{1};
-  if (!edge.isTerminal()) {
-    sum = assignProbabilities(edge.p->e[0], probs) +
-          assignProbabilities(edge.p->e[1], probs);
-  }
-
-  probs.insert({edge.p, sum});
-
-  return ComplexNumbers::mag2(edge.w) * sum;
-}
 std::pair<fp, fp>
 Package::determineMeasurementProbabilities(const vEdge& rootEdge,
                                            const Qubit index) {
@@ -882,60 +862,30 @@ Package::determineMeasurementProbabilities(const vEdge& rootEdge,
                      one.approximatelyZero() ? 0. : probability * one.mag2()};
   }
 
-#ifdef __cpp_lib_memory_resource
-  std::pmr::monotonic_buffer_resource memory;
-  std::pmr::unordered_map<const vNode*, fp> measurementProbabilities{&memory};
-#else
-  // macOS deployment targets before 14 do not provide memory resources.
-  std::unordered_map<const vNode*, fp> measurementProbabilities;
-#endif
-  std::queue<const vNode*> q;
-
-  measurementProbabilities.try_emplace(rootEdge.p,
-                                       ComplexNumbers::mag2(rootEdge.w));
-  q.push(rootEdge.p);
-
-  while (q.front()->v != index) {
-    const auto* ptr = q.front();
-    q.pop();
-    const fp prob = measurementProbabilities.at(ptr);
-
-    for (const auto& edge : ptr->e) {
+  // Insertion order gives a breadth-first traversal. Every parent has
+  // contributed before we read a node's probability.
+  llvm::SmallMapVector<const vNode*, fp, 16> probabilities;
+  probabilities[rootEdge.p] = ComplexNumbers::mag2(rootEdge.w);
+  std::array<fp, RADIX> outcomes{};
+  for (size_t i = 0; i < probabilities.size(); ++i) {
+    // Inserting children can invalidate references into the map.
+    const auto [node, probability] = probabilities.getArrayRef()[i];
+    for (size_t bit = 0; bit < RADIX; ++bit) {
+      const auto& edge = node->e[bit];
       const auto weight = static_cast<ComplexValue>(edge.w);
       if (weight.approximatelyZero()) {
         continue;
       }
-      assert(!edge.isTerminal() && "Measurement qubit must be in the state.");
-      const fp contribution = prob * weight.mag2();
-      auto [it, inserted] =
-          measurementProbabilities.try_emplace(edge.p, contribution);
-      if (inserted) {
-        q.push(edge.p);
+      const auto contribution = probability * weight.mag2();
+      if (node->v == index) {
+        outcomes[bit] += contribution;
       } else {
-        it->second += contribution;
+        assert(!edge.isTerminal() && "Measurement qubit must be in the state.");
+        probabilities[edge.p] += contribution;
       }
     }
   }
-
-  fp pzero{0};
-  fp pone{0};
-  while (!q.empty()) {
-    const auto* ptr = q.front();
-    q.pop();
-    const fp prob = measurementProbabilities.at(ptr);
-    const auto& s0 = ptr->e[0];
-    if (const auto s0w = static_cast<ComplexValue>(s0.w);
-        !s0w.approximatelyZero()) {
-      pzero += prob * s0w.mag2();
-    }
-    const auto& s1 = ptr->e[1];
-    if (const auto s1w = static_cast<ComplexValue>(s1.w);
-        !s1w.approximatelyZero()) {
-      pone += prob * s1w.mag2();
-    }
-  }
-
-  return std::pair{pzero, pone};
+  return {outcomes[0], outcomes[1]};
 }
 Expected<char> Package::measureOneCollapsing(vEdge& rootEdge, const Qubit index,
                                              std::mt19937_64& mt,
@@ -1068,6 +1018,88 @@ mCachedEdge Package::conjugateTransposeRec(const mEdge& a) {
   // adjust top weight including conjugate
   return {res.p, res.w * ComplexNumbers::conj(a.w)};
 }
+template <class Node>
+CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y,
+                                    Qubit var) {
+  using ResultEdge = CachedEdge<Node>;
+
+  if (x.w.exactlyZero() || y.w.exactlyZero()) {
+    return ResultEdge::zero();
+  }
+
+  const auto xWeight = static_cast<ComplexValue>(x.w);
+  const auto yWeight = static_cast<ComplexValue>(y.w);
+  const auto rWeight = xWeight * yWeight;
+  if (dd::isIdentity(x)) {
+    return {y.p, rWeight};
+  }
+
+  if constexpr (IsMatrix<Node>) {
+    if (dd::isIdentity(y)) {
+      return {x.p, rWeight};
+    }
+  }
+
+  auto& computeTable = getMultiplicationComputeTable<Node>();
+  const auto key = computeTable.hash(x.p, y.p);
+  if (const auto* r = computeTable.lookupAt(key, x.p, y.p); r != nullptr) {
+    return {r->p, r->w * rWeight};
+  }
+
+  if constexpr (IsMatrix<Node>) {
+    var = std::max(x.p->v, y.p->v);
+  }
+
+  const auto successor = [var]<class T>(const Edge<T>& edge, size_t index) {
+    if (!edge.isTerminal() && edge.p->v == var) {
+      return edge.p->e[index];
+    }
+    return index == 0 || index == 3 ? Edge<T>{edge.p, Complex::one()}
+                                    : Edge<T>::zero();
+  };
+  constexpr std::size_t n = std::tuple_size_v<decltype(y.p->e)>;
+
+  constexpr std::size_t rows = RADIX;
+  constexpr std::size_t cols = n == NEDGE ? RADIX : 1U;
+
+  std::array<ResultEdge, n> edge{};
+  if (x.p->v < var && !y.isTerminal() && y.p->v == var) {
+    // The left operand acts as identity at this level.
+    for (std::size_t i = 0; i < n; ++i) {
+      edge[i] =
+          multiply2(mEdge{.p = x.p, .w = Complex::one()}, y.p->e[i], var - 1);
+    }
+  } else {
+    for (auto i = 0U; i < rows; i++) {
+      for (auto j = 0U; j < cols; j++) {
+        const auto idx = (cols * i) + j;
+        edge[idx] = ResultEdge::zero();
+        for (auto k = 0U; k < rows; k++) {
+          const auto e1 = successor(x, (rows * i) + k);
+          const auto e2 = successor(y, j + (cols * k));
+          const auto v = static_cast<Qubit>(var - 1);
+          const auto m = multiply2(e1, e2, v);
+
+          if (k == 0 || edge[idx].w.exactlyZero()) {
+            edge[idx] = m;
+          } else if (!m.w.exactlyZero()) {
+            edge[idx] = add2(edge[idx], m, v);
+          }
+        }
+      }
+    }
+  }
+
+  auto e = makeDDNode(var, edge);
+  computeTable.insertAt(key, x.p, y.p, e);
+
+  e.w = e.w * rWeight;
+  return e;
+}
+
+template vCachedEdge Package::multiply2(const mEdge&, const vEdge&, Qubit);
+template mCachedEdge Package::multiply2(const mEdge&, const mEdge&, Qubit);
+
 VectorDD Package::applyOperation(const MatrixDD& operation, const VectorDD& e) {
   const auto tmp = multiply(operation, e);
   incRef(tmp);
@@ -1085,16 +1117,11 @@ MatrixDD Package::applyOperation(const MatrixDD& operation, const MatrixDD& e,
   return tmp;
 }
 ComplexValue Package::innerProduct(const vEdge& x, const vEdge& y) {
-  if (x.isTerminal() || y.isTerminal() || x.w.approximatelyZero() ||
-      y.w.approximatelyZero()) { // the 0 case
-    return 0;
+  if (x.isTerminal() != y.isTerminal()) {
+    return 0.;
   }
-
-  const auto w = std::max(x.p->v, y.p->v);
-  // Overall normalization factor needs to be conjugated
-  // before input into recursive private function
-  auto const xCopy = vEdge{.p = x.p, .w = ComplexNumbers::conj(x.w)};
-  return innerProduct(xCopy, y, w + 1U);
+  return innerProduct({.p = x.p, .w = ComplexNumbers::conj(x.w)}, y,
+                      std::max(x.minWidth(), y.minWidth()));
 }
 fp Package::fidelity(const vEdge& x, const vEdge& y) {
   return innerProduct(x, y).mag2();
@@ -1125,7 +1152,7 @@ Package::fidelityOfMeasurementOutcomes(const vEdge& e, const SparsePVec& probs,
 }
 
 ComplexValue Package::innerProduct(const vEdge& x, const vEdge& y,
-                                   const Qubit var) {
+                                   const size_t var) {
   const auto xWeight = static_cast<ComplexValue>(x.w);
   if (xWeight.approximatelyZero()) {
     return 0;
@@ -1207,13 +1234,11 @@ fp Package::fidelityOfMeasurementOutcomesRecursive(
   return top * (leftContribution + rightContribution);
 }
 Expected<fp> Package::expectationValue(const mEdge& x, const vEdge& y) {
-  assert(!x.isZeroTerminal() && !y.isTerminal());
-  if (!x.isTerminal() && x.p->v > y.p->v) {
+  if (x.minWidth() > y.minWidth()) {
     return createStringError(
         std::make_error_code(std::errc::invalid_argument),
         "Observable must not act on more qubits than the state to "
-        "compute the"
-        "expectation value.");
+        "compute the expectation value.");
   }
 
   const auto yPrime = multiply(x, y);
@@ -1325,517 +1350,231 @@ Expected<mEdge> Package::partialTrace(const mEdge& a,
     eliminatedBelow[q + 1] =
         eliminatedBelow[q] + static_cast<size_t>(eliminate[q]);
   }
-  auto const r = trace(a, eliminatedBelow);
-  return cn.lookup(r);
+  return cn.lookup(traceImpl(a, eliminatedBelow));
 }
-Expected<ComplexValue> Package::trace(const mEdge& a,
-                                      const std::size_t numQubits) {
-  if (a.isTerminal()) {
-    return static_cast<ComplexValue>(a.w);
-  }
+
+Expected<ComplexValue> Package::trace(const mEdge& a, size_t numQubits) {
   if (auto error = a.checkWidth(numQubits)) {
     return error;
   }
-  const auto width = a.minWidth();
-  std::vector<size_t> eliminatedBelow(width + 1);
-  std::iota(eliminatedBelow.begin(), eliminatedBelow.end(), size_t{0});
-  return trace(a, eliminatedBelow).w;
+  return traceImpl(a, {}).w;
 }
+
+mCachedEdge Package::traceImpl(const mEdge& root,
+                               std::span<const size_t> eliminatedBelow) {
+  // The mask is fixed for this call. Store each node without its incoming
+  // weight, including complete traces that can collide in the package cache.
+  llvm::SmallDenseMap<const mNode*, mCachedEdge> memo;
+  const auto visit = [&](const auto& self, const mEdge& edge) -> mCachedEdge {
+    const auto levels = edge.minWidth();
+    const auto through =
+        eliminatedBelow.empty() ? levels : eliminatedBelow[levels];
+    if (through == 0) {
+      return {edge.p, edge.w};
+    }
+    const auto complete = through == levels;
+    auto* node = edge.p;
+    if (complete) {
+      if (const auto* cached = matrixTrace.lookup(node)) {
+        return {cached->p, cached->w * edge.w};
+      }
+    }
+    if (const auto it = memo.find(node); it != memo.end()) {
+      return {it->second.p, it->second.w * edge.w};
+    }
+
+    mCachedEdge result{};
+    if (complete || through != eliminatedBelow[node->v]) {
+      const auto left = self(self, node->e[0]);
+      const auto right = self(self, node->e[3]);
+      // The remaining width can be zero when both operands are scalars.
+      const auto width = levels - through;
+      result =
+          add2(left, right, static_cast<Qubit>(width == 0 ? 0 : width - 1));
+      result.w = result.w / 2.;
+      if (complete) {
+        matrixTrace.insert(node, result);
+      }
+    } else {
+      std::array<mCachedEdge, NEDGE> children{};
+      std::ranges::transform(
+          node->e, children.begin(),
+          [&](const mEdge& child) { return self(self, child); });
+      result = makeDDNode(static_cast<Qubit>(node->v - through), children);
+    }
+    memo.try_emplace(node, result);
+    result.w = result.w * edge.w;
+    return result;
+  };
+  return visit(visit, root);
+}
+
 bool Package::isCloseToIdentity(const mEdge& m, const fp tol,
                                 const std::vector<bool>& garbage,
                                 const bool checkCloseToOne) {
-  std::unordered_set<decltype(m.p)> visited{};
-  return isCloseToIdentityRecursive(m, visited, tol, garbage, checkCloseToOne);
-}
-mCachedEdge Package::trace(const mEdge& a,
-                           const std::span<const size_t> eliminatedBelow) {
-  const auto aWeight = static_cast<ComplexValue>(a.w);
-  if (aWeight.exactlyZero()) {
-    return mCachedEdge::zero();
-  }
-  if (dd::isIdentity(a)) {
-    return {a.p, aWeight};
-  }
+  llvm::SmallPtrSet<const mNode*, 32> visited;
+  llvm::SmallVector<const mNode*> pending{m.p};
+  while (!pending.empty()) {
+    const auto* node = pending.pop_back_val();
+    if (node == nullptr || !visited.insert(node).second) {
+      continue;
+    }
+    if (node->v < garbage.size() && garbage[node->v]) {
+      for (const auto& edge : node->e) {
+        pending.push_back(edge.p);
+      }
+      continue;
+    }
+    const auto mag1 = dd::ComplexNumbers::mag(node->e[1U].w);
+    const auto mag2 = dd::ComplexNumbers::mag(node->e[2U].w);
+    if (mag1 > tol || mag2 > tol) {
+      return false;
+    }
 
-  const auto v = a.p->v;
-  const auto below = eliminatedBelow[v];
-  const auto through = eliminatedBelow[static_cast<size_t>(v) + 1];
-  if (through == 0) {
-    return {a.p, aWeight};
-  }
+    if (checkCloseToOne) {
+      const auto weight0 = static_cast<ComplexValue>(node->e[0U].w);
+      if (std::hypot(weight0.r - 1.0, weight0.i) > tol) {
+        return false;
+      }
 
-  if (through != below) {
-    // Only complete traces are independent of the elimination mask.
-    const bool eliminateAll = through == static_cast<size_t>(v) + 1;
-    if (eliminateAll) {
-      if (const auto* r = getTraceComputeTable().lookup(a.p); r != nullptr) {
-        return {r->p, r->w * aWeight};
+      // Ancillary qubits also permit a zero lower diagonal weight.
+      const auto weight3 = static_cast<ComplexValue>(node->e[3U].w);
+      if (weight3.mag() > tol && std::hypot(weight3.r - 1.0, weight3.i) > tol) {
+        return false;
       }
     }
-
-    const auto nextLevel = static_cast<Qubit>(v == below ? 0 : v - below - 1);
-    auto r = add2(trace(a.p->e[0], eliminatedBelow),
-                  trace(a.p->e[3], eliminatedBelow), nextLevel);
-    r.w = r.w / 2.0;
-    if (eliminateAll) {
-      getTraceComputeTable().insert(a.p, r);
-    }
-    r.w = r.w * aWeight;
-    return r;
+    pending.push_back(node->e[3].p);
+    pending.push_back(node->e[0].p);
   }
-
-  std::array<mCachedEdge, NEDGE> edge{};
-  std::ranges::transform(a.p->e, edge.begin(),
-                         [this, eliminatedBelow](const mEdge& e) {
-                           return trace(e, eliminatedBelow);
-                         });
-  auto r = makeDDNode(static_cast<Qubit>(v - below), edge);
-  r.w = r.w * aWeight;
-  return r;
-}
-bool Package::isCloseToIdentityRecursive(
-    const mEdge& m, std::unordered_set<decltype(m.p)>& visited, const fp tol,
-    const std::vector<bool>& garbage, const bool checkCloseToOne) {
-  // immediately return if this node is identical to the identity or zero
-  if (m.isTerminal()) {
-    return true;
-  }
-
-  if (visited.contains(m.p)) {
-    return true;
-  }
-
-  const auto n = m.p->v;
-
-  if (garbage.size() > n && garbage[n]) {
-    return isCloseToIdentityRecursive(m.p->e[0U], visited, tol, garbage,
-                                      checkCloseToOne) &&
-           isCloseToIdentityRecursive(m.p->e[1U], visited, tol, garbage,
-                                      checkCloseToOne) &&
-           isCloseToIdentityRecursive(m.p->e[2U], visited, tol, garbage,
-                                      checkCloseToOne) &&
-           isCloseToIdentityRecursive(m.p->e[3U], visited, tol, garbage,
-                                      checkCloseToOne);
-  }
-
-  // check whether any of the middle successors is non-zero, i.e., m = [ x 0 0
-  // y ]
-  const auto mag1 = dd::ComplexNumbers::mag(m.p->e[1U].w);
-  const auto mag2 = dd::ComplexNumbers::mag(m.p->e[2U].w);
-  if (mag1 > tol || mag2 > tol) {
-    return false;
-  }
-
-  if (checkCloseToOne) {
-    // check whether  m = [ ~1 0 0 y ]
-    const auto weight0 = static_cast<ComplexValue>(m.p->e[0U].w);
-    if (std::hypot(weight0.r - 1.0, weight0.i) > tol) {
-      return false;
-    }
-
-    // Ancillary qubits also permit a zero lower diagonal weight.
-    const auto weight3 = static_cast<ComplexValue>(m.p->e[3U].w);
-    if (weight3.mag() > tol && std::hypot(weight3.r - 1.0, weight3.i) > tol) {
-      return false;
-    }
-  }
-  // m either has the form [ ~1 0 0 ~1 ] or [ ~1 0 0 ~0 ]
-  const auto ident0 = isCloseToIdentityRecursive(m.p->e[0U], visited, tol,
-                                                 garbage, checkCloseToOne);
-
-  if (!ident0) {
-    return false;
-  }
-  // m either has the form [ I 0 0 ~1 ] or [ I 0 0 ~0 ]
-  const auto ident3 = isCloseToIdentityRecursive(m.p->e[3U], visited, tol,
-                                                 garbage, checkCloseToOne);
-
-  visited.insert(m.p);
-  return ident3;
+  return true;
 }
 mEdge Package::makeIdent() { return mEdge::one(); }
 mEdge Package::createInitialMatrix(const std::vector<bool>& ancillary) {
   return reduceAncillae(makeIdent(), ancillary);
 }
-mEdge Package::reduceAncillae(mEdge e, const std::vector<bool>& ancillary,
-                              const bool regular) {
-  if (std::ranges::none_of(ancillary, [](const bool v) { return v; }) ||
-      e.isZeroTerminal()) {
-    return e;
-  }
+namespace {
+enum class Reduction : uint8_t { Ancilla, Garbage };
 
-  if (dd::isIdentity(e)) {
-    auto g = e;
-    for (auto i = 0U; i < ancillary.size(); ++i) {
-      if (ancillary[i]) {
-        g = makeDDNode(
-            static_cast<Qubit>(i),
-            std::array{g, mEdge::zero(), mEdge::zero(), mEdge::zero()});
-      }
+mEdge reduceMatrix(Package& package, const mEdge& input,
+                   const std::vector<bool>& mask, Reduction kind, bool regular,
+                   bool normalizeWeights) {
+  const auto first = std::ranges::find(mask, true);
+  if (input.isZeroTerminal() || (!normalizeWeights && first == mask.end())) {
+    return input;
+  }
+  const auto lower = static_cast<size_t>(first - mask.begin());
+  const auto ancillary = kind == Reduction::Ancilla;
+  llvm::SmallDenseMap<const mNode*, mCachedEdge> memo;
+  const auto visit = [&](const auto& self, const mEdge& edge,
+                         size_t upper) -> mCachedEdge {
+    if (edge.isZeroTerminal()) {
+      return mCachedEdge::zero();
     }
-    incRef(g);
-    return g;
-  }
-
-  Qubit lowerbound = 0;
-  for (auto i = 0U; i < ancillary.size(); ++i) {
-    if (ancillary[i]) {
-      lowerbound = static_cast<Qubit>(i);
-      break;
-    }
-  }
-
-  auto g = CachedEdge<mNode>{e.p, 1.};
-  if (e.p->v >= lowerbound) {
-    g = reduceAncillaeRecursion(e.p, ancillary, lowerbound, regular);
-  }
-
-  for (std::size_t i = e.p->v + 1; i < ancillary.size(); ++i) {
-    if (ancillary[i]) {
-      g = makeDDNode(static_cast<Qubit>(i), std::array{
-                                                g,
-                                                mCachedEdge::zero(),
-                                                mCachedEdge::zero(),
-                                                mCachedEdge::zero(),
-                                            });
-    }
-  }
-  const auto res = cn.lookup(mCachedEdge{g.p, g.w * e.w});
-  incRef(res);
-  decRef(e);
-  return res;
-}
-vEdge Package::reduceGarbage(vEdge& e, const std::vector<bool>& garbage,
-                             const bool normalizeWeights) {
-  if (!normalizeWeights &&
-      (std::ranges::none_of(garbage, [](bool v) { return v; }) ||
-       e.isTerminal())) {
-    return e;
-  }
-  Qubit lowerbound = 0;
-  for (std::size_t i = 0U; i < garbage.size(); ++i) {
-    if (garbage[i]) {
-      lowerbound = static_cast<Qubit>(i);
-      break;
-    }
-  }
-  if (!normalizeWeights && e.p->v < lowerbound) {
-    return e;
-  }
-  const auto f =
-      reduceGarbageRecursion(e.p, garbage, lowerbound, normalizeWeights);
-  auto weight = e.w * f.w;
-  if (normalizeWeights) {
-    weight = weight.mag();
-  }
-  const auto res = vEdge{.p = f.p, .w = cn.lookup(weight)};
-  incRef(res);
-  decRef(e);
-  return res;
-}
-mEdge Package::reduceGarbage(const mEdge& e, const std::vector<bool>& garbage,
-                             const bool regular, const bool normalizeWeights) {
-  if (!normalizeWeights &&
-      (std::ranges::none_of(garbage, [](bool v) { return v; }) ||
-       e.isZeroTerminal())) {
-    return e;
-  }
-
-  if (dd::isIdentity(e)) {
-    auto g = e;
-    for (auto i = 0U; i < garbage.size(); ++i) {
-      if (garbage[i]) {
-        if (regular) {
-          g = makeDDNode(static_cast<Qubit>(i),
-                         std::array{g, g, mEdge::zero(), mEdge::zero()});
-        } else {
-          g = makeDDNode(static_cast<Qubit>(i),
-                         std::array{g, mEdge::zero(), g, mEdge::zero()});
-        }
-      }
-    }
-    incRef(g);
-    return g;
-  }
-
-  Qubit lowerbound = 0;
-  for (auto i = 0U; i < garbage.size(); ++i) {
-    if (garbage[i]) {
-      lowerbound = static_cast<Qubit>(i);
-      break;
-    }
-  }
-
-  auto g = CachedEdge<mNode>{e.p, 1.};
-  if (e.p->v >= lowerbound || normalizeWeights) {
-    g = reduceGarbageRecursion(e.p, garbage, lowerbound, regular,
-                               normalizeWeights);
-  }
-
-  for (std::size_t i = e.p->v + 1; i < garbage.size(); ++i) {
-    if (garbage[i]) {
-      if (regular) {
-        g = makeDDNode(
-            static_cast<Qubit>(i),
-            std::array{g, g, mCachedEdge::zero(), mCachedEdge::zero()});
+    mCachedEdge result{edge.p, 1.};
+    if (!edge.isTerminal() && (normalizeWeights || edge.p->v >= lower)) {
+      const auto* node = edge.p;
+      if (const auto it = memo.find(node); it != memo.end()) {
+        result = it->second;
       } else {
-        g = makeDDNode(
-            static_cast<Qubit>(i),
-            std::array{g, mCachedEdge::zero(), g, mCachedEdge::zero()});
-      }
-    }
-  }
-
-  auto weight = g.w * e.w;
-  if (normalizeWeights) {
-    weight = weight.mag();
-  }
-  const auto res = cn.lookup(mCachedEdge{g.p, weight});
-
-  incRef(res);
-  decRef(e);
-  return res;
-}
-mCachedEdge Package::reduceAncillaeRecursion(mNode* p,
-                                             const std::vector<bool>& ancillary,
-                                             const Qubit lowerbound,
-                                             const bool regular) {
-  if (p->v < lowerbound) {
-    return {p, 1.};
-  }
-
-  std::array<mCachedEdge, NEDGE> edges{};
-  std::bitset<NEDGE> handled{};
-  for (auto i = 0U; i < NEDGE; ++i) {
-    // no need to reduce ancillaries for entries that will be zeroed anyway
-    if (ancillary[p->v] &&
-        ((i == 3) || (i == 1 && regular) || (i == 2 && !regular))) {
-      continue;
-    }
-    if (handled.test(i)) {
-      continue;
-    }
-
-    if (p->e[i].isZeroTerminal()) {
-      edges[i] = {p->e[i].p, p->e[i].w};
-      handled.set(i);
-      continue;
-    }
-
-    if (dd::isIdentity(p->e[i])) {
-      auto g = mCachedEdge::one();
-      for (auto j = lowerbound; j < p->v; ++j) {
-        if (ancillary[j]) {
-          g = makeDDNode(j, std::array{
-                                g,
-                                mCachedEdge::zero(),
-                                mCachedEdge::zero(),
-                                mCachedEdge::zero(),
-                            });
+        const auto q = node->v;
+        const bool selected = q < mask.size() && mask[q];
+        std::array<mCachedEdge, NEDGE> children{};
+        for (size_t i = 0; i < NEDGE; ++i) {
+          // An ancillary input fixes the column bit, or the row bit in reverse.
+          if (selected && ancillary && (i & (regular ? 1U : 2U)) != 0) {
+            continue;
+          }
+          children[i] = self(self, node->e[i], q);
         }
-      }
-      edges[i] = {g.p, p->e[i].w};
-      handled.set(i);
-      continue;
-    }
-
-    edges[i] =
-        reduceAncillaeRecursion(p->e[i].p, ancillary, lowerbound, regular);
-    for (Qubit j = p->e[i].p->v + 1U; j < p->v; ++j) {
-      if (ancillary[j]) {
-        edges[i] = makeDDNode(j, std::array{
-                                     edges[i],
-                                     mCachedEdge::zero(),
-                                     mCachedEdge::zero(),
-                                     mCachedEdge::zero(),
-                                 });
-      }
-    }
-
-    for (auto j = i + 1U; j < NEDGE; ++j) {
-      if (p->e[i].p == p->e[j].p) {
-        edges[j] = edges[i];
-        edges[j].w = edges[j].w * p->e[j].w;
-        handled.set(j);
-      }
-    }
-    edges[i].w = edges[i].w * p->e[i].w;
-    handled.set(i);
-  }
-  if (!ancillary[p->v]) {
-    return makeDDNode(p->v, edges);
-  }
-
-  // something to reduce for this qubit
-  if (regular) {
-    return makeDDNode(p->v, std::array{
-                                edges[0],
-                                mCachedEdge::zero(),
-                                edges[2],
-                                mCachedEdge::zero(),
-                            });
-  }
-  return makeDDNode(p->v, std::array{
-                              edges[0],
-                              edges[1],
-                              mCachedEdge::zero(),
-                              mCachedEdge::zero(),
-                          });
-}
-vCachedEdge Package::reduceGarbageRecursion(vNode* p,
-                                            const std::vector<bool>& garbage,
-                                            const Qubit lowerbound,
-                                            const bool normalizeWeights) {
-  if (!normalizeWeights && p->v < lowerbound) {
-    return {p, 1.};
-  }
-
-  std::array<vCachedEdge, RADIX> edges{};
-  std::bitset<RADIX> handled{};
-  for (auto i = 0U; i < RADIX; ++i) {
-    if (!handled.test(i)) {
-      if (p->e[i].isTerminal()) {
-        const auto weight = normalizeWeights
-                                ? ComplexNumbers::mag(p->e[i].w)
-                                : static_cast<ComplexValue>(p->e[i].w);
-        edges[i] = {p->e[i].p, weight};
-      } else {
-        edges[i] = reduceGarbageRecursion(p->e[i].p, garbage, lowerbound,
-                                          normalizeWeights);
-        for (auto j = i + 1; j < RADIX; ++j) {
-          if (p->e[i].p == p->e[j].p) {
-            edges[j] = edges[i];
-            edges[j].w = edges[j].w * p->e[j].w;
-            if (normalizeWeights) {
-              edges[j].w = edges[j].w.mag();
+        if (selected && !ancillary) {
+          const auto bit = regular ? 2U : 1U;
+          for (size_t i = 0; i < NEDGE; ++i) {
+            if ((i & bit) == 0) {
+              children[i] =
+                  package.addMagnitudes(children[i], children[i | bit], q - 1);
+              children[i | bit] = mCachedEdge::zero();
             }
-            handled.set(j);
           }
         }
-        edges[i].w = edges[i].w * p->e[i].w;
-        if (normalizeWeights) {
-          edges[i].w = edges[i].w.mag();
+        result = package.makeDDNode(q, children);
+        memo.try_emplace(node, result);
+      }
+    }
+
+    // Skipped levels represent identities. Only selected ones need nodes.
+    for (auto q = std::max(lower, edge.minWidth());
+         q < std::min(upper, mask.size()); ++q) {
+      if (mask[q]) {
+        std::array<mCachedEdge, NEDGE> children{};
+        children[0] = result;
+        if (!ancillary) {
+          children[regular ? 1 : 2] = result;
         }
-      }
-      handled.set(i);
-    }
-  }
-  if (!garbage[p->v]) {
-    return makeDDNode(p->v, edges);
-  }
-  // something to reduce for this qubit
-  return makeDDNode(p->v, std::array{
-                              addMagnitudes(edges[0], edges[1], p->v - 1),
-                              vCachedEdge::zero(),
-                          });
-}
-mCachedEdge Package::reduceGarbageRecursion(mNode* p,
-                                            const std::vector<bool>& garbage,
-                                            const Qubit lowerbound,
-                                            const bool regular,
-                                            const bool normalizeWeights) {
-  if (!normalizeWeights && p->v < lowerbound) {
-    return {p, 1.};
-  }
-
-  std::array<mCachedEdge, NEDGE> edges{};
-  std::bitset<NEDGE> handled{};
-  for (auto i = 0U; i < NEDGE; ++i) {
-    if (handled.test(i)) {
-      continue;
-    }
-
-    if (p->e[i].isZeroTerminal()) {
-      edges[i] = mCachedEdge::zero();
-      handled.set(i);
-      continue;
-    }
-
-    if (dd::isIdentity(p->e[i])) {
-      edges[i] = mCachedEdge::one();
-      for (auto j = lowerbound; j < p->v; ++j) {
-        if (garbage[j]) {
-          if (regular) {
-            edges[i] = makeDDNode(j, std::array{
-                                         edges[i],
-                                         edges[i],
-                                         mCachedEdge::zero(),
-                                         mCachedEdge::zero(),
-                                     });
-          } else {
-            edges[i] = makeDDNode(j, std::array{
-                                         edges[i],
-                                         mCachedEdge::zero(),
-                                         edges[i],
-                                         mCachedEdge::zero(),
-                                     });
-          }
-        }
-      }
-      if (normalizeWeights) {
-        edges[i].w = edges[i].w * ComplexNumbers::mag(p->e[i].w);
-      } else {
-        edges[i].w = edges[i].w * p->e[i].w;
-      }
-      handled.set(i);
-      continue;
-    }
-
-    edges[i] = reduceGarbageRecursion(p->e[i].p, garbage, lowerbound, regular,
-                                      normalizeWeights);
-    for (Qubit j = p->e[i].p->v + 1U; j < p->v; ++j) {
-      if (garbage[j]) {
-        if (regular) {
-          edges[i] = makeDDNode(j, std::array{
-                                       edges[i],
-                                       edges[i],
-                                       mCachedEdge::zero(),
-                                       mCachedEdge::zero(),
-                                   });
-        } else {
-          edges[i] = makeDDNode(j, std::array{
-                                       edges[i],
-                                       mCachedEdge::zero(),
-                                       edges[i],
-                                       mCachedEdge::zero(),
-                                   });
-        }
+        result = package.makeDDNode(static_cast<Qubit>(q), children);
       }
     }
-
-    for (auto j = i + 1; j < NEDGE; ++j) {
-      if (p->e[i].p == p->e[j].p) {
-        edges[j] = edges[i];
-        edges[j].w = edges[j].w * p->e[j].w;
-        if (normalizeWeights) {
-          edges[j].w = edges[j].w.mag();
-        }
-        handled.set(j);
-      }
-    }
-    edges[i].w = edges[i].w * p->e[i].w;
+    result.w = result.w * edge.w;
     if (normalizeWeights) {
-      edges[i].w = edges[i].w.mag();
+      result.w = result.w.mag();
     }
-    handled.set(i);
-  }
-  if (!garbage[p->v]) {
-    return makeDDNode(p->v, edges);
-  }
+    return result;
+  };
 
-  if (regular) {
-    return makeDDNode(p->v, std::array{
-                                addMagnitudes(edges[0], edges[2], p->v - 1),
-                                addMagnitudes(edges[1], edges[3], p->v - 1),
-                                mCachedEdge::zero(),
-                                mCachedEdge::zero(),
-                            });
+  const auto result = package.cn.lookup(visit(visit, input, mask.size()));
+  package.incRef(result);
+  if (!input.isTerminal()) {
+    package.decRef(input);
   }
-  return makeDDNode(p->v, std::array{
-                              addMagnitudes(edges[0], edges[1], p->v - 1),
-                              mCachedEdge::zero(),
-                              addMagnitudes(edges[2], edges[3], p->v - 1),
-                              mCachedEdge::zero(),
-                          });
+  return result;
+}
+} // namespace
+
+mEdge Package::reduceAncillae(mEdge e, const std::vector<bool>& ancillary,
+                              bool regular) {
+  return reduceMatrix(*this, e, ancillary, Reduction::Ancilla, regular, false);
+}
+
+mEdge Package::reduceGarbage(const mEdge& e, const std::vector<bool>& garbage,
+                             bool regular, bool normalizeWeights) {
+  return reduceMatrix(*this, e, garbage, Reduction::Garbage, regular,
+                      normalizeWeights);
+}
+
+vEdge Package::reduceGarbage(vEdge& e, const std::vector<bool>& garbage,
+                             bool normalizeWeights) {
+  const auto first = std::ranges::find(garbage, true);
+  const auto lower = static_cast<size_t>(first - garbage.begin());
+  if (!normalizeWeights && (first == garbage.end() || lower >= e.minWidth())) {
+    return e;
+  }
+  llvm::SmallDenseMap<const vNode*, vCachedEdge> memo;
+  const auto visit = [&](const auto& self, const vEdge& edge) -> vCachedEdge {
+    vCachedEdge result{edge.p, 1.};
+    if (!edge.isTerminal() && (normalizeWeights || edge.p->v >= lower)) {
+      const auto* node = edge.p;
+      if (const auto it = memo.find(node); it != memo.end()) {
+        result = it->second;
+      } else {
+        const auto q = node->v;
+        auto left = self(self, node->e[0]);
+        auto right = self(self, node->e[1]);
+        if (q < garbage.size() && garbage[q]) {
+          left = addMagnitudes(left, right, q - 1);
+          right = vCachedEdge::zero();
+        }
+        result = makeDDNode(q, std::array{left, right});
+        memo.try_emplace(node, result);
+      }
+    }
+    result.w = result.w * edge.w;
+    if (normalizeWeights) {
+      result.w = result.w.mag();
+    }
+    return result;
+  };
+  const auto result = cn.lookup(visit(visit, e));
+  incRef(result);
+  decRef(e);
+  return result;
 }
 } // namespace dd

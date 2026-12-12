@@ -606,11 +606,7 @@ class CompilerTarget:
         username: str | None = None,
         password: str | None = None,
         project_id: str | None = None,
-        custom1: str | None = None,
-        custom2: str | None = None,
-        custom3: str | None = None,
-        custom4: str | None = None,
-        custom5: str | None = None,
+        custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str] | None = None,
     ) -> CompilerTarget:
         """Open a device through :func:`mqt.core.qdmi.open_device` and snapshot its compiler target."""
 
@@ -1364,10 +1360,11 @@ class QCOProgram(Program):
         """Simulate a QCO program on a DD state.
 
         Args:
-            initial_state: Input state DD that spans at least the program's qubits and
-                has a live reference in ``dd_package``. Higher wires are preserved. A
-                valid input reference is consumed.
-            dd_package: DD package with enough qubits for the program.
+            initial_state: State covering the program's qubit arguments and static sites.
+                Allocations append new zero qubits above the input wires. Use
+                ``dd_package.zero_state(0)`` when the program allocates all its qubits.
+                Simulation consumes one live input reference from ``dd_package``.
+            dd_package: DD package that grows as needed.
             seed: Optional unsigned 32-bit seed. An explicit value produces reproducible results.
 
         Returns:
@@ -2094,18 +2091,15 @@ def submit_program(
     num_shots: int = 1024,
     program_format: mqt.core.qdmi.ProgramFormat | None = None,
     seed: int | None = None,
-    custom1: str | bool | float | bytes | None = None,
-    custom2: str | bool | float | bytes | None = None,
-    custom3: str | bool | float | bytes | None = None,
-    custom4: str | bool | float | bytes | None = None,
-    custom5: str | bool | float | bytes | None = None,
+    custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
     options: CompilationOptions | None = None,
 ) -> mqt.core.qdmi.Job:
     """Compile source or submit a compiled program to a device.
 
     ``target`` accepts a registered device ID or an open device. For source input,
     ``program_format`` selects the exact QDMI execution format, including text or
-    binary QIR; omitting it selects a supported native format.
+    binary QIR; omitting it selects a supported native format. Pass provider
+    settings in ``custom_parameters`` with ``CustomJobParameter`` keys.
 
     A compiled program reuses its serialized data after checking compatibility with
     the destination. Job results use the device's measurement order. When

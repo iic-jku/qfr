@@ -28,10 +28,11 @@ def LowerQuantumModifiers : Pass<"lower-quantum-modifiers"> {
   let summary = "Lower quantum modifiers to supported gate forms";
   let description = [{
     Lowers nested controls, inverses and supported powers, preserving controlled
-    relative phase and folding generated arithmetic. Fixed single-qubit QCO
-    gates support runtime powers; other powers require constant parameters.
-    A fractional power can scale a constant rotation angle when its magnitude is
-    below 2π, or below π for phase gates (`p` and `gphase`).
+    relative phase and folding generated arithmetic. Fixed single-qubit gates
+    in QC and QCO support runtime powers. For fractional powers of constant
+    rotations, the pass reduces the angle modulo 4π (2π for `p` and `gphase`)
+    before scaling it. An angle at half the period stays on the branch cut
+    and is left unchanged.
     Unsupported powers remain for the consuming conversion to diagnose.
 
     Run after inlining and modifier unrolling to prepare gates for conversion.

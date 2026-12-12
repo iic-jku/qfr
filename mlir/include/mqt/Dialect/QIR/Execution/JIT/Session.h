@@ -8,7 +8,7 @@
  * Licensed under the MIT License
  */
 
-/// @file Session.hpp
+/// @file Session.h
 /// QIR JIT session interface.
 
 #pragma once
@@ -17,8 +17,6 @@
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/ExecutionEngine/Orc/LLJIT.h"
-#include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -30,6 +28,11 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace llvm::orc {
+class LLJIT;
+class ThreadSafeModule;
+} // namespace llvm::orc
 
 namespace qir {
 
@@ -162,8 +165,9 @@ public:
 
   /// Whether sampling may share the compiled entry point.
   ///
-  /// Eligible modules have only constant globals and calls to the QIR runtime
-  /// or LLVM intrinsics.
+  /// Eligible modules have no global constructors or destructors, use only
+  /// constant globals, and call only the QIR runtime or LLVM intrinsics
+  /// outside the module.
   [[nodiscard]] bool canShareCompiledCode() const;
 
   /// Number of direct quantum instruction calls in the loaded module.
@@ -214,8 +218,7 @@ private:
   llvm::Expected<int64_t> runWithRuntime(Runtime& runtime);
   llvm::Expected<int64_t>
   sampleWithRuntimeImpl(Runtime& runtime, size_t shots,
-                        llvm::function_ref<void(std::string&&)> emitOwned,
-                        llvm::function_ref<void(std::string_view)> emitBorrowed,
+                        llvm::function_ref<void(std::string_view)> emit,
                         bool emitHeader, bool* stateAvailable,
                         std::optional<SampledOutput>* terminalOutput);
 

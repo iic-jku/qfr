@@ -14,7 +14,7 @@
 #pragma once
 
 #include "dd/DDDefinitions.hpp"
-#include "dd/Package.hpp"
+#include "dd/Package_fwd.hpp"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
 #include "llvm/ADT/ArrayRef.h"

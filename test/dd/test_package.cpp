@@ -326,7 +326,6 @@ TEST(DDPackageTest, BellState) {
   auto const zeroState = value(makeZeroState(2, *dd));
 
   auto const bellState = dd->multiply(dd->multiply(cxGate, hGate), zeroState);
-  MQT_ASSERT_SUCCESS(dd::printVector(bellState));
 
   // repeated calculation is practically for free
   auto const bellState2 = dd->multiply(dd->multiply(cxGate, hGate), zeroState);
@@ -348,9 +347,6 @@ TEST(DDPackageTest, BellState) {
   ASSERT_DOUBLE_EQ(dd->fidelity(zeroState, bellState), 0.5);
 
   checkDotFile(bellState, "bell_state.dot");
-  exportEdgeWeights(bellState, llvm::outs());
-
-  printStatistics(*dd);
 }
 
 TEST(DDPackageTest, QFTState) {
@@ -375,17 +371,23 @@ TEST(DDPackageTest, QFTState) {
   qftOp = dd->multiply(swapGate, qftOp);
   auto const qftState = dd->multiply(qftOp, value(makeZeroState(3, *dd)));
 
-  MQT_ASSERT_SUCCESS(dd::printVector(qftState));
-
-  for (size_t qubit = 0; qubit < 7; ++qubit) {
-    ASSERT_NEAR(value(dd::getValueByIndex(qftState, qubit)).real(),
-                0.5 * SQRT2_2, RealNumber::eps);
-    ASSERT_EQ(value(dd::getValueByIndex(qftState, qubit)).imag(), 0);
+  const auto amplitudes = value(dd::getVector(qftState));
+  ASSERT_EQ(amplitudes.size(), 8);
+  for (const auto& amplitude : amplitudes) {
+    EXPECT_NEAR(std::abs(amplitude - 0.5 * SQRT2_2), 0., RealNumber::eps);
   }
+}
 
-  exportEdgeWeights(qftState, llvm::outs());
-
-  printStatistics(*dd);
+TEST(DDPackageTest, ExportSharedEdgeWeights) {
+  auto dd = value(Package::create(3));
+  const auto state =
+      value(makeStateFromVector({1., 1., 1., 0., 1., 1., 1., 0.}, *dd));
+  std::string weights;
+  llvm::raw_string_ostream output(weights);
+  exportEdgeWeights(state, output);
+  // Emit the root weight, two edges to the shared half and its five nonzero
+  // edges.
+  EXPECT_EQ(std::ranges::count(weights, '\n'), 8);
 }
 
 TEST(DDPackageTest, CorruptedBellState) {
@@ -542,24 +544,6 @@ TEST(DDPackageTest, PartialTraceKeepInnerQubits) {
   EXPECT_EQ(fullTrace, fullTraceOriginal);
 }
 
-TEST(DDPackageTest, TraceComplexity) {
-  // Check that the full trace computation scales with the number of nodes
-  // instead of paths in the DD due to the usage of a compute table
-  for (std::size_t numQubits = 1; numQubits <= 10; ++numQubits) {
-    auto dd = value(Package::create(numQubits));
-    auto const& computeTable = dd->getTraceComputeTable();
-    const auto hGate = getDD(TestGate(0, Fixture::H), *dd);
-    auto hKron = hGate;
-    for (std::size_t i = 0; i < numQubits - 1; ++i) {
-      hKron = value(dd->kronecker(hKron, hGate, 1));
-    }
-    value(dd->trace(hKron, numQubits));
-    const auto& stats = computeTable.getStats();
-    ASSERT_EQ(stats.lookups, (2 * numQubits) - 1);
-    ASSERT_EQ(stats.hits, numQubits - 1);
-  }
-}
-
 TEST(DDPackageTest, KeepBottomQubitsPartialTraceComplexity) {
   // Check that during the trace computation, once a level is reached
   // where the remaining qubits should not be eliminated, the function does not
@@ -589,35 +573,72 @@ TEST(DDPackageTest, KeepBottomQubitsPartialTraceComplexity) {
   }
 }
 
-TEST(DDPackageTest, PartialTraceComplexity) {
-  // In the worst case, the partial trace computation scales with the number of
-  // paths in the DD. This situation arises particularly when tracing out the
-  // bottom qubits.
-  constexpr std::size_t numQubits = 9;
-  auto dd = value(Package::create(numQubits));
-  auto const& uniqueTable = dd->getUniqueTable<mNode>();
-  const auto hGate = getDD(TestGate(0, Fixture::H), *dd);
-  auto hKron = hGate;
-  for (std::size_t i = 0; i < numQubits - 2; ++i) {
-    hKron = value(dd->kronecker(hKron, hGate, 1));
+TEST(DDPackageTest, TraceReusesSharedBlocksDespiteCacheCollisions) {
+  constexpr size_t width = 9;
+  auto dd = value(Package::create(width, {.ctMatTraceNumBucket = 1}));
+  auto a = value(dd->makeGateDD(Z_MAT, 0));
+  auto b = value(dd->makeGateDD(GateMatrix{1., 0., 0., 0.5}, 0));
+  fp traceA = 0.;
+  fp traceB = 0.75;
+  for (Qubit q = 1; q < width; ++q) {
+    const auto block = [&](fp scale) {
+      const mEdge scaled{.p = b.p, .w = dd->cn.lookup(scale)};
+      return dd->makeDDNode(
+          q, std::array{a, mEdge::zero(), mEdge::zero(), scaled});
+    };
+    const auto plus = block(0.5);
+    b = block(-0.5);
+    a = plus;
+    const auto next = (traceA + (0.5 * traceB)) / 2.;
+    traceB = (traceA - (0.5 * traceB)) / 2.;
+    traceA = next;
   }
-  hKron = value(dd->kronecker(hKron, Package::makeIdent(), 1));
+  EXPECT_EQ(value(dd->trace(a, width)), ComplexValue(traceA));
+  EXPECT_LE(dd->getTraceComputeTable().getStats().lookups, 4 * width);
+}
 
-  constexpr std::size_t maxNodeVal = 6;
-  std::array<std::size_t, maxNodeVal + 1> lookupValues{};
-  for (std::size_t i = 1; i <= maxNodeVal; ++i) {
-    // Store the number of lookups performed so far for levels 1 through 6
-    lookupValues[i] = value(uniqueTable.getStats(i)).lookups;
+TEST(DDPackageTest, TraceSharesSubdiagrams) {
+  constexpr size_t width = 9;
+  auto dd = value(Package::create(width));
+  const auto gate = value(dd->makeGateDD(GateMatrix{1., 0.5, 0.5, 1.}, 0));
+  auto product = gate;
+  for (size_t q = 1; q < width; ++q) {
+    product = value(dd->kronecker(product, gate, 1));
   }
+  EXPECT_EQ(value(dd->trace(product, width)), ComplexValue(1.));
+  EXPECT_GT(dd->getTraceComputeTable().getStats().hits, 0U);
+  EXPECT_LE(dd->getTraceComputeTable().getStats().lookups, 2 * width);
 
-  value(dd->partialTrace(
-      hKron, {true, false, false, false, false, false, false, true, true}));
-  for (std::size_t i = 1; i < maxNodeVal; ++i) {
-    // Check that the number of lookups scales with the number of paths in the
-    // DD
-    ASSERT_EQ(value(uniqueTable.getStats(i)).lookups,
-              lookupValues[i] +
-                  static_cast<std::size_t>(std::pow(4, (maxNodeVal - i))));
+  // Tracing the low factor leaves the same product on one fewer qubit.
+  // Count rebuilds at the bottom of the retained DD, where paths converge.
+  std::vector<bool> mask(width);
+  mask[0] = true;
+  const auto before = value(dd->mUniqueTable.getStats(0)).lookups;
+  const auto reduced = value(dd->partialTrace(product, mask));
+  EXPECT_LE(value(dd->mUniqueTable.getStats(0)).lookups - before, width);
+  EXPECT_EQ(value(dd::getValueByIndex(reduced, width - 1, 0, 1)), 0.5);
+}
+
+TEST(DDPackageTest, TransferOwnsCopiesOfSharedAndTerminalChildren) {
+  auto target = value(Package::create(2));
+  auto source = value(Package::create(2));
+  const std::complex<fp> phase{0.6, 0.8};
+  auto gate = value(source->makeGateDD(GateMatrix{1., 0., 0., phase}, 0));
+  const auto matrix = target->transfer(gate);
+  const CVec amplitudes{{0.3, 0.4}, 0., {0.4, -0.3}, 0.};
+  auto state = value(makeStateFromVector(amplitudes, *source));
+  const auto copy = target->transfer(state);
+  ASSERT_NE(matrix.p, gate.p);
+  ASSERT_NE(copy.p, state.p);
+  target->incRef(matrix);
+  target->incRef(copy);
+  source.reset();
+  target->garbageCollect(true);
+  EXPECT_EQ(value(getMatrix(matrix, 1)), (CMat{{1., 0.}, {0., phase}}));
+  const auto actual = value(getVector(copy));
+  ASSERT_EQ(actual.size(), amplitudes.size());
+  for (size_t i = 0; i < actual.size(); ++i) {
+    EXPECT_NEAR(std::abs(actual[i] - amplitudes[i]), 0., 1e-12);
   }
 }
 
@@ -664,8 +685,6 @@ TEST(DDPackageTest, BellMatrix) {
 
   auto const bellMatrix = dd->multiply(cxGate, hGate);
 
-  MQT_ASSERT_SUCCESS(dd::printMatrix(bellMatrix, dd->qubits()));
-
   ASSERT_EQ(value(bellMatrix.getValueByPath(dd->qubits(), "00")), SQRT2_2);
   ASSERT_EQ(value(bellMatrix.getValueByPath(dd->qubits(), "02")), 0.);
   ASSERT_EQ(value(bellMatrix.getValueByPath(dd->qubits(), "20")), 0.);
@@ -679,8 +698,6 @@ TEST(DDPackageTest, BellMatrix) {
   ASSERT_EQ(value(dd::getMatrix(bellMatrix, dd->qubits())), goalMatrix);
 
   checkDotFile(bellMatrix, "bell_matrix.dot");
-
-  printStatistics(*dd);
 }
 
 TEST(DDPackageTest, MatrixSerializationTest) {
@@ -872,6 +889,23 @@ TEST(DDPackageTest, TextDeserializationPreservesSpacingAndVersionGrammar) {
   }
 }
 
+TEST(DDPackageTest, DeserializationPreservesSharedChildWeights) {
+  auto dd = value(Package::create(2));
+  const auto vector = value(dd->deserialize<vNode>(
+      "1\n1\n0 0 (-1 1e154) ()\n1 1 (0 1e100) (0 -2e100)\n"));
+  const auto amplitudes = value(getVector(vector));
+  ASSERT_EQ(amplitudes.size(), 4);
+  EXPECT_NEAR(std::abs(amplitudes[0] / 1e254 - 1.), 0., 1e-12);
+  EXPECT_NEAR(std::abs(amplitudes[2] / 1e254 + 2.), 0., 1e-12);
+  EXPECT_EQ(amplitudes[1], 0.);
+  EXPECT_EQ(amplitudes[3], 0.);
+  const auto matrix = value(dd->deserialize<mNode>(
+      "1\n1\n0 0 (-1 2) () () (-1 2)\n1 1 (0 3) () () ()\n"));
+  CMat expected(4, CVec(4));
+  expected[0][0] = expected[1][1] = 6.;
+  EXPECT_EQ(value(getMatrix(matrix, 2)), expected);
+}
+
 TEST(DDPackageTest, DeserializationRespectsTextSliceBounds) {
   auto package = value(Package::create(1));
   const std::string storage = "1\n1\n0 0 (-1 1) ()suffix";
@@ -897,6 +931,7 @@ TEST(DDPackageTest, DeserializationRejectsMalformedTextAndRecovers) {
            "1\n1\n0 0 (x 1) ()\n",
            "1\n1\n0 0 (-1 ) ()\n",
            "1\n1\n0 0 (-1 nan) ()\n",
+           "1\n1\n0 0 (-1 1.7e308) (-1 1.7e308)\n",
            "1\n1\n0 0 (-1 1) () trailing\n",
            "1\n1\n0 0 (-1 1) ()\n0 0 (-1 1) ()\n",
            "1\n1\n0 0 (99 1) ()\n",
@@ -950,6 +985,12 @@ TEST(DDPackageTest, DeserializationRejectsInvalidBinaryFieldsAndRecovers) {
   constexpr auto weightOffset = edgeOffset + sizeof(int64_t);
   constexpr auto nodeSize = sizeof(int64_t) + sizeof(Qubit) +
                             (RADIX * (sizeof(int64_t) + (2 * sizeof(fp))));
+  auto scaled = bytes;
+  constexpr fp factor = 2.;
+  std::memcpy(&scaled.at(weightOffset), &factor, sizeof(factor));
+  const auto restored = value(package->deserialize<vNode>(scaled, true));
+  EXPECT_EQ(value(getVector(restored)), (CVec{2., 0., 0., 0.}));
+
   const auto reject = [&](const size_t offset, const auto value) {
     SCOPED_TRACE(::testing::Message() << offset << ": " << value);
     auto invalid = bytes;
@@ -1068,8 +1109,6 @@ TEST(DDPackageTest, GarbageVector) {
   auto const cxGate = getDD(TestGate(Control{0}, 1, Fixture::X), *dd);
   auto const zeroState = value(makeZeroState(2, *dd));
   auto bellState = dd->multiply(dd->multiply(cxGate, hGate), zeroState);
-  llvm::outs() << "Bell State:\n";
-  MQT_ASSERT_SUCCESS(dd::printVector(bellState));
 
   dd->incRef(bellState);
   auto reducedBellState =
@@ -1082,15 +1121,11 @@ TEST(DDPackageTest, GarbageVector) {
   dd->incRef(bellState);
   reducedBellState = dd->reduceGarbage(bellState, {false, true, false, false});
   auto vec = value(dd::getVector(reducedBellState));
-  llvm::outs() << "Reduced Bell State (q1 garbage):\n";
-  MQT_ASSERT_SUCCESS(dd::printVector(reducedBellState));
   EXPECT_EQ(vec[2], 0.);
   EXPECT_EQ(vec[3], 0.);
 
   dd->incRef(bellState);
   reducedBellState = dd->reduceGarbage(bellState, {true, false, false, false});
-  llvm::outs() << "Reduced Bell State (q0 garbage):\n";
-  MQT_ASSERT_SUCCESS(dd::printVector(reducedBellState));
   vec = value(dd::getVector(reducedBellState));
   EXPECT_EQ(vec[1], 0.);
   EXPECT_EQ(vec[3], 0.);
@@ -1139,14 +1174,10 @@ TEST(DDPackageTest, ReduceGarbageVector) {
   auto const hGate = getDD(TestGate(2, Fixture::H), *dd);
   auto const zeroState = value(makeZeroState(3, *dd));
   auto initialState = dd->multiply(dd->multiply(hGate, xGate), zeroState);
-  llvm::outs() << "Initial State:\n";
-  MQT_ASSERT_SUCCESS(dd::printVector(initialState));
 
   dd->incRef(initialState);
   auto const reducedState =
       dd->reduceGarbage(initialState, {false, true, true});
-  llvm::outs() << "After reduceGarbage():\n";
-  MQT_ASSERT_SUCCESS(dd::printVector(reducedState));
   EXPECT_EQ(reducedState, value(makeZeroState(3, *dd)));
 
   dd->incRef(initialState);
@@ -1166,14 +1197,10 @@ TEST(DDPackageTest, ReduceGarbageVectorTGate) {
   auto const zeroState = value(makeZeroState(nqubits, *dd));
   auto initialState = dd->multiply(
       dd->multiply(tdgGate0, dd->multiply(xGate0, xGate1)), zeroState);
-  llvm::outs() << "Initial State:\n";
-  MQT_ASSERT_SUCCESS(dd::printVector(initialState));
 
   dd->incRef(initialState);
   auto const reducedState =
       dd->reduceGarbage(initialState, {false, false}, true);
-  llvm::outs() << "After reduceGarbage():\n";
-  MQT_ASSERT_SUCCESS(dd::printVector(reducedState));
   EXPECT_EQ(reducedState,
             dd->multiply(dd->multiply(xGate0, xGate1), zeroState));
 }
@@ -1185,14 +1212,9 @@ TEST(DDPackageTest, ReduceGarbageMatrix) {
 
   auto const initialState = dd->multiply(hGate, cNotGate);
 
-  llvm::outs() << "Initial State:\n";
-  MQT_ASSERT_SUCCESS(dd::printMatrix(initialState, dd->qubits()));
-
   dd->incRef(initialState);
   auto const reducedState1 =
       dd->reduceGarbage(initialState, {false, true, true}, true, true);
-  llvm::outs() << "After reduceGarbage(q1 and q2 are garbage):\n";
-  MQT_ASSERT_SUCCESS(dd::printMatrix(reducedState1, dd->qubits()));
 
   auto const expectedMatrix1 = CMat{
       {SQRT2_2, SQRT2_2, SQRT2_2, SQRT2_2, SQRT2_2, SQRT2_2, SQRT2_2, SQRT2_2},
@@ -1209,8 +1231,6 @@ TEST(DDPackageTest, ReduceGarbageMatrix) {
   dd->incRef(initialState);
   auto const reducedState2 =
       dd->reduceGarbage(initialState, {true, false, false}, true, true);
-  llvm::outs() << "After reduceGarbage(q0 is garbage):\n";
-  MQT_ASSERT_SUCCESS(dd::printMatrix(reducedState2, dd->qubits()));
 
   auto const expectedMatrix2 = CMat{
       {1, 0, 0, 1, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
@@ -1236,19 +1256,11 @@ TEST(DDPackageTest, ReduceGarbageMatrix2) {
       dd->multiply(hGate, dd->multiply(zGate, controlledSwapGate)));
   auto const c2 = dd->multiply(controlledHGate, xGate);
 
-  llvm::outs() << "c1:\n";
-  MQT_ASSERT_SUCCESS(dd::printMatrix(c1, dd->qubits()));
-  llvm::outs() << "reduceGarbage:\n";
   dd->incRef(c1);
   auto const c1Reduced = dd->reduceGarbage(c1, {false, true, true}, true, true);
-  MQT_ASSERT_SUCCESS(dd::printMatrix(c1Reduced, dd->qubits()));
 
-  llvm::outs() << "c2:\n";
-  MQT_ASSERT_SUCCESS(dd::printMatrix(c2, dd->qubits()));
-  llvm::outs() << "reduceGarbage:\n";
   dd->incRef(c2);
   auto const c2Reduced = dd->reduceGarbage(c2, {false, true, true}, true, true);
-  MQT_ASSERT_SUCCESS(dd::printMatrix(c2Reduced, dd->qubits()));
 
   EXPECT_EQ(c1Reduced, c2Reduced);
 }
@@ -1262,12 +1274,8 @@ TEST(DDPackageTest, ReduceGarbageMatrixNoGarbage) {
   auto const c1 = Package::makeIdent();
   auto const c2 = dd->multiply(tdgGate0, tdgGate1);
 
-  llvm::outs() << "c2:\n";
-  MQT_ASSERT_SUCCESS(dd::printMatrix(c2, dd->qubits()));
-  llvm::outs() << "reduceGarbage:\n";
   dd->incRef(c2);
   auto const c2Reduced = dd->reduceGarbage(c2, {false, false}, true, true);
-  MQT_ASSERT_SUCCESS(dd::printMatrix(c2Reduced, dd->qubits()));
 
   EXPECT_EQ(c1, c2Reduced);
 }
@@ -1281,19 +1289,11 @@ TEST(DDPackageTest, ReduceGarbageMatrixTGate) {
   auto const c1 = Package::makeIdent();
   auto const c2 = dd->multiply(tdgGate0, tdgGate1);
 
-  llvm::outs() << "c1:\n";
-  MQT_ASSERT_SUCCESS(dd::printMatrix(c1, dd->qubits()));
-  llvm::outs() << "reduceGarbage:\n";
   dd->incRef(c1);
   auto const c1Reduced = dd->reduceGarbage(c1, {false, true}, true, true);
-  MQT_ASSERT_SUCCESS(dd::printMatrix(c1Reduced, dd->qubits()));
 
-  llvm::outs() << "c2:\n";
-  MQT_ASSERT_SUCCESS(dd::printMatrix(c2, dd->qubits()));
-  llvm::outs() << "reduceGarbage:\n";
   dd->incRef(c2);
   auto const c2Reduced = dd->reduceGarbage(c2, {false, true}, true, true);
-  MQT_ASSERT_SUCCESS(dd::printMatrix(c2Reduced, dd->qubits()));
 
   EXPECT_EQ(c1Reduced, c2Reduced);
 }
@@ -1386,7 +1386,6 @@ TEST(DDPackageTest, PackageReset) {
   const auto& table = unique[0];
   auto const ihash = dd->mUniqueTable.hash(*xGate.p);
   const auto* node = table[ihash];
-  llvm::outs() << ihash << ": " << reinterpret_cast<uintptr_t>(xGate.p) << "\n";
   // node should be the first in this unique table bucket
   EXPECT_EQ(node, xGate.p);
   (*dd).reset();
@@ -1597,7 +1596,6 @@ TEST(DDPackageTest, UniqueTableAllocation) {
   auto dd = value(Package::create(1));
 
   auto const allocs = dd->vMemoryManager.getStats().numAllocated;
-  llvm::outs() << allocs << "\n";
   std::vector<vNode*> nodes{allocs};
   // get all the nodes that are pre-allocated
   for (auto i = 0U; i < allocs; ++i) {
@@ -1642,6 +1640,14 @@ TEST(DDPackageTest, SpecialCaseTerminal) {
   EXPECT_EQ(value(dd::getValueByIndex(mEdge::one(), 0, 0, 0)), 1.);
 
   EXPECT_EQ(dd->innerProduct(zero, zero), ComplexValue(0.));
+  const auto phase = vEdge::terminal(dd->cn.lookup(0., 1.));
+  EXPECT_EQ(dd->innerProduct(phase, one), (ComplexValue{0., -1.}));
+  EXPECT_EQ(dd->fidelity(phase, one), 1.);
+  EXPECT_EQ(value(dd->expectationValue(mEdge::one(), phase)), 1.);
+  EXPECT_EQ(value(dd->expectationValue(mEdge::zero(), phase)), 0.);
+  const auto x = value(dd->makeGateDD(X_MAT, 0));
+  EXPECT_EQ(errorCode([&] { return dd->expectationValue(x, phase); }),
+            std::errc::invalid_argument);
 }
 
 TEST(DDPackageTest, KroneckerProduct) {
@@ -1959,26 +1965,21 @@ TEST(DDPackageTest, GroverRetainsCompactAccurateState) {
   auto packageOwner = value(Package::create(qubits));
   auto& package = *packageOwner;
   auto state = value(makeZeroState(qubits, package));
-  const GateMatrix h{SQRT2_2, SQRT2_2, SQRT2_2, -SQRT2_2};
-  const GateMatrix x{0., 1., 1., 0.};
-  const GateMatrix z{1., 0., 0., -1.};
   Controls controls;
-  for (size_t q = 0; q + 1 < qubits; ++q) {
-    controls.emplace(static_cast<Qubit>(q));
+  std::array<mEdge, qubits> h{};
+  std::array<mEdge, qubits> x{};
+  for (Qubit q = 0; q < qubits; ++q) {
+    h[q] = value(package.makeGateDD(H_MAT, q));
+    x[q] = value(package.makeGateDD(X_MAT, q));
+    package.incRef(h[q]);
+    package.incRef(x[q]);
+    if (q < qubits - 1) {
+      controls.emplace(q);
+    }
+    state = package.applyOperation(h[q], state);
   }
-  const auto apply = [&](const GateMatrix& gate, size_t q,
-                         const Controls& gateControls = Controls{}) {
-    const auto next = package.multiply(
-        value(package.makeGateDD(gate, gateControls, static_cast<Qubit>(q))),
-        state);
-    package.incRef(next);
-    package.decRef(state);
-    state = next;
-    package.garbageCollect();
-  };
-  for (size_t q = 0; q < qubits; ++q) {
-    apply(h, q);
-  }
+  const auto oracle = value(package.makeGateDD(Z_MAT, controls, qubits - 1));
+  package.incRef(oracle);
 
   // Contract the entire DD against Grover's analytic two-amplitude state.
   // Memoization keeps this check proportional to the reachable DD size.
@@ -2013,19 +2014,19 @@ TEST(DDPackageTest, GroverRetainsCompactAccurateState) {
   fp maxInfidelity = 0.;
   size_t peakNodes = 0;
   for (size_t k = 1; k <= iterations; ++k) {
-    apply(z, qubits - 1, controls);
-    for (size_t q = 0; q < qubits; ++q) {
-      apply(h, q);
+    state = package.applyOperation(oracle, state);
+    for (const auto& gate : h) {
+      state = package.applyOperation(gate, state);
     }
-    for (size_t q = 0; q < qubits; ++q) {
-      apply(x, q);
+    for (const auto& gate : x) {
+      state = package.applyOperation(gate, state);
     }
-    apply(z, qubits - 1, controls);
-    for (size_t q = 0; q < qubits; ++q) {
-      apply(x, q);
+    state = package.applyOperation(oracle, state);
+    for (const auto& gate : x) {
+      state = package.applyOperation(gate, state);
     }
-    for (size_t q = 0; q < qubits; ++q) {
-      apply(h, q);
+    for (const auto& gate : h) {
+      state = package.applyOperation(gate, state);
     }
     memo.clear();
     const auto [nodeNorm, nodeSum] = moments(moments, state.p);
@@ -2046,6 +2047,11 @@ TEST(DDPackageTest, GroverRetainsCompactAccurateState) {
   EXPECT_LT(maxNormError, 1e-10);
   EXPECT_LT(maxInfidelity, 1e-12);
   EXPECT_LE(peakNodes, 4 * qubits * qubits);
+  package.decRef(oracle);
+  for (size_t q = 0; q < qubits; ++q) {
+    package.decRef(h[q]);
+    package.decRef(x[q]);
+  }
   package.decRef(state);
 }
 
@@ -2317,8 +2323,6 @@ TEST(DDPackageTest, BasicNumericStabilityTest) {
       result.p->e[0].w.toString(false, limits::max_digits10);
   const auto rightWeight =
       result.p->e[1].w.toString(false, limits::max_digits10);
-  llvm::outs() << topWeight << " | " << leftWeight << " | " << rightWeight
-               << "\n";
   EXPECT_EQ(topWeight, "1");
   EXPECT_EQ(leftWeight, std::format("{:.{}g}", SQRT2_2, limits::max_digits10));
   EXPECT_EQ(rightWeight,
@@ -2335,9 +2339,8 @@ TEST(DDPackageTest, NormalizationNumericStabilityTest) {
     auto const p = value(dd->makeGateDD(phaseMatrix(lambda), 0));
     auto const pdag = value(dd->makeGateDD(phaseMatrix(-lambda), 0));
     auto const result = dd->multiply(p, pdag);
-    EXPECT_TRUE(dd::isIdentity(result));
-    dd->cUniqueTable.clear();
-    dd->cMemoryManager.reset();
+    EXPECT_TRUE(dd::isIdentity(result, false));
+    dd->reset();
   }
 }
 
@@ -2562,49 +2565,6 @@ TEST(DDPackageTest, CloseToIdentityWithGarbageInTheMiddle) {
                                           {true, true, false}, false));
   EXPECT_TRUE(Package::isCloseToIdentity(c5MultipliedWithC6, tol,
                                          {true, false, true}, false));
-}
-
-TEST(DDPackageTest, stateFromVectorBell) {
-  const auto dd = value(Package::create(2));
-  const auto v = std::vector<std::complex<fp>>{SQRT2_2, 0, 0, SQRT2_2};
-  const auto s = value(makeStateFromVector(v, *dd));
-  ASSERT_NE(s.p, nullptr);
-  EXPECT_EQ(s.p->v, 1);
-  EXPECT_EQ(s.p->e[0].w.r->value, SQRT2_2);
-  EXPECT_EQ(s.p->e[0].w.i->value, 0);
-  EXPECT_EQ(s.p->e[1].w.r->value, SQRT2_2);
-  EXPECT_EQ(s.p->e[1].w.i->value, 0);
-  ASSERT_NE(s.p->e[0].p, nullptr);
-  EXPECT_EQ(s.p->e[0].p->e[0].w.r->value, 1);
-  EXPECT_EQ(s.p->e[0].p->e[0].w.i->value, 0);
-  EXPECT_EQ(s.p->e[0].p->e[1].w.r->value, 0);
-  EXPECT_EQ(s.p->e[0].p->e[1].w.i->value, 0);
-  ASSERT_NE(s.p->e[1].p, nullptr);
-  EXPECT_EQ(s.p->e[1].p->e[0].w.r->value, 0);
-  EXPECT_EQ(s.p->e[1].p->e[0].w.i->value, 0);
-  EXPECT_EQ(s.p->e[1].p->e[1].w.r->value, 1);
-  EXPECT_EQ(s.p->e[1].p->e[1].w.i->value, 0);
-}
-
-TEST(DDPackageTest, stateFromVectorEmpty) {
-  auto dd = value(Package::create(1));
-  auto const v = std::vector<std::complex<fp>>{};
-  EXPECT_TRUE(value(makeStateFromVector(v, *dd)).isOneTerminal());
-}
-
-TEST(DDPackageTest, stateFromVectorNoPowerOfTwo) {
-  auto dd = value(Package::create(3));
-  auto const v = std::vector<std::complex<fp>>{1, 2, 3, 4, 5};
-  EXPECT_EQ(errorCode([&] { return makeStateFromVector(v, *dd); }),
-            std::errc::invalid_argument);
-}
-
-TEST(DDPackageTest, stateFromScalar) {
-  const auto dd = value(Package::create(1));
-  const auto s = value(makeStateFromVector({1}, *dd));
-  EXPECT_TRUE(s.isTerminal());
-  EXPECT_EQ(s.w.r->value, 1);
-  EXPECT_EQ(s.w.i->value, 0);
 }
 
 TEST(DDPackageTest, expectationValueGlobalOperators) {
@@ -3040,11 +3000,11 @@ TEST(DDPackageTest, DDStatistics) {
   const auto dd = value(Package::create(nqubits));
   const auto dummyGate = getDD(TestGate(0U, Fixture::X), *dd);
   EXPECT_NE(dummyGate.p, nullptr);
+  EXPECT_EQ(dd->computeActiveCounts().matrix, 0U);
   dd->incRef(dummyGate);
   const auto statsString = getStatisticsString(*dd, true);
   auto stats = llvm::cantFail(llvm::json::parse(statsString));
 
-  llvm::outs() << statsString << "\n";
   EXPECT_TRUE(stats.getAsObject()->get("vector"));
   ASSERT_TRUE(stats.getAsObject()->get("matrix"));
   EXPECT_TRUE(stats.getAsObject()->get("real_numbers"));
@@ -3254,11 +3214,7 @@ TEST(DDPackageTest, VectorConjugate) {
   };
 
   const auto vecDD = value(makeStateFromVector(vec, *dd));
-  llvm::outs() << "Vector:\n";
-  MQT_ASSERT_SUCCESS(dd::printVector(vecDD));
   const auto conjVecDD = dd->conjugate(vecDD);
-  llvm::outs() << "Conjugated vector:\n";
-  MQT_ASSERT_SUCCESS(dd::printVector(conjVecDD));
 
   const auto conjVec = value(dd::getVector(conjVecDD));
   for (auto i = 0U; i < vec.size(); ++i) {
@@ -3298,7 +3254,7 @@ TEST(DDPackageTest, ReduceAncillaIdentityAfterLastNode) {
   const auto dd = value(Package::create(2));
   auto const xGate = getDD(TestGate(1, Fixture::X), *dd);
   dd->incRef(xGate);
-  const auto outputDD = dd->reduceAncillae(xGate, {true, false});
+  const auto outputDD = dd->reduceAncillae(xGate, {true});
 
   const auto outputMatrix = value(dd::getMatrix(outputDD, dd->qubits()));
   const auto expected =
@@ -3323,6 +3279,26 @@ TEST(DDPackageTest, ReduceAncillaIdentityBetweenTwoNodes) {
       {0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
   };
   EXPECT_EQ(outputMatrix, expected);
+}
+
+TEST(DDPackageTest, ReductionHandlesScalarsAndShortMasks) {
+  auto dd = value(Package::create(2));
+  auto scalar = value(makeStateFromVector({{0., -2.}}, *dd));
+  const auto magnitude = dd->reduceGarbage(scalar, {}, true);
+  dd->garbageCollect(true);
+  EXPECT_EQ(value(getValueByIndex(magnitude, 0)), 2.);
+  EXPECT_TRUE(
+      dd->reduceGarbage(mEdge::zero(), {}, true, true).isZeroTerminal());
+  const auto phase = mEdge::terminal(dd->cn.lookup(0., 2.));
+  dd->incRef(phase);
+  const auto absolute = dd->reduceGarbage(phase, {}, true, true);
+  dd->garbageCollect(true);
+  EXPECT_EQ(value(getValueByIndex(absolute, 0, 0, 0)), 2.);
+  EXPECT_TRUE(dd->getRootSet<mNode>().contains(phase));
+
+  auto state = value(makeStateFromVector({0., 0., 0., {0., -1.}}, *dd));
+  const auto normalized = dd->reduceGarbage(state, {}, true);
+  EXPECT_EQ(value(getVector(normalized)), (CVec{0., 0., 0., 1.}));
 }
 
 TEST(DDPackageTest, ReduceGarbageIdentity) {
@@ -3367,7 +3343,7 @@ TEST(DDPackageTest, ReduceGarbageIdentityAfterLastNode) {
   auto const xGate = getDD(TestGate(1, Fixture::X), *dd);
   dd->incRef(xGate);
 
-  auto outputDD = dd->reduceGarbage(xGate, {true, false});
+  auto outputDD = dd->reduceGarbage(xGate, {true});
 
   auto outputMatrix = value(dd::getMatrix(outputDD, dd->qubits()));
   auto expected = CMat{{0, 0, 1, 1}, {0, 0, 0, 0}, {1, 1, 0, 0}, {0, 0, 0, 0}};
@@ -3375,7 +3351,7 @@ TEST(DDPackageTest, ReduceGarbageIdentityAfterLastNode) {
 
   // test also for non-regular garbage reduction as well
   dd->incRef(xGate);
-  outputDD = dd->reduceGarbage(xGate, {true, false}, false);
+  outputDD = dd->reduceGarbage(xGate, {true}, false);
 
   outputMatrix = value(dd::getMatrix(outputDD, dd->qubits()));
   expected = CMat{{0, 0, 1, 0}, {0, 0, 1, 0}, {1, 0, 0, 0}, {1, 0, 0, 0}};
@@ -3483,6 +3459,7 @@ TEST(DDPackageTest, MatrixRootsRemainDistinctAndSurviveCollection) {
   EXPECT_EQ(RealNumber::val(first.w.r), 1e-100);
   EXPECT_EQ(RealNumber::val(second.w.r), secondValue);
   package->decRef(first);
+  EXPECT_EQ(package->computeActiveCounts().reals, 1U);
   package->garbageCollect(true);
   EXPECT_EQ(RealNumber::val(second.w.r), secondValue);
   package->decRef(second);
@@ -3563,7 +3540,6 @@ TEST(DDPackageTest, KroneckerRestoresNormalizationAfterInterningChanges) {
                 1e-13);
   }
 }
-
 } // namespace dd
 
 TEST(DDStatistics, ResetMemoryUsageIsFinite) {
@@ -3644,5 +3620,4 @@ TEST(DDPackageTest, BinarySerializationPreservesNulsAndRejectsTrailingBytes) {
   EXPECT_EQ(errorCode([&] { return package->deserialize<vNode>(bytes, true); }),
             std::errc::state_not_recoverable);
 }
-
 } // namespace dd

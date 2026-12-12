@@ -160,7 +160,6 @@ LogicalResult PowOp::verify() {
 
 void PowOp::getLoweringPatterns(RewritePatternSet& results,
                                 MLIRContext* context) {
-  results.add(mqt::foldTrivialPower<UnitaryOpInterface, PowOp>);
   results.add<FoldPowIntoGate<detail::PatternOps>,
               mqt::MergeNestedPow<detail::PatternOps>, MoveCtrlOutsidePow,
               mqt::NegPowToInvPow<detail::PatternOps>>(context);
