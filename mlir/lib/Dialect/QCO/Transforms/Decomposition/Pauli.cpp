@@ -222,6 +222,7 @@ static CliffordPaulis conjugatedPaulis(CompilerTarget::GateKind gate) {
   switch (gate) {
   case Gate::CX:
     return {.first = {X, X}, .second = {Z, Z}, .local = {X, Z}};
+  case Gate::CP:
   case Gate::CZ:
     return {.first = {X, Z}, .second = {Z, X}, .local = {X, X}};
   case Gate::ECR:

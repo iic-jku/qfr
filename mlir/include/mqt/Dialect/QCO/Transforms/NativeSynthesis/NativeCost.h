@@ -147,7 +147,8 @@ private:
       const Matrix4x4& matrix,
       std::optional<decomposition::TwoQubitWeylDecomposition>* computed =
           nullptr);
-  SmallVector<Selection, 9> candidates(
+  using Candidates = SmallVector<Selection, 10>;
+  Candidates candidates(
       const Matrix4x4& matrix, const CompilerTarget& target, Sites sites,
       MutableArrayRef<std::optional<decomposition::TwoQubitWeylDecomposition>>
           computed = {});

@@ -441,6 +441,8 @@ class CompilerTarget:
 
         SQRTISWAP = 15
 
+        CP = 16
+
     class SingleQubitBasis(enum.Enum):
         """Recognized target-wide single-qubit synthesis basis."""
 

@@ -1463,6 +1463,7 @@ TEST(CompilerTargetTest, ClassifiesEveryEntangler) {
   using Entangler = std::tuple<GateKind, std::string_view, size_t>;
   const std::array entanglers{
       Entangler{GateKind::CZ, "cz", 0},
+      Entangler{GateKind::CP, "cp", 1},
       Entangler{GateKind::RXX, "rxx", 1},
       Entangler{GateKind::RYY, "ryy", 1},
       Entangler{GateKind::RZZ, "rzz", 1},

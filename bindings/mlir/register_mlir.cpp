@@ -1587,7 +1587,8 @@ Returns:
       .value("CZ", mlir::CompilerTarget::GateKind::CZ)
       .value("CX", mlir::CompilerTarget::GateKind::CX)
       .value("ECR", mlir::CompilerTarget::GateKind::ECR)
-      .value("SQRTISWAP", mlir::CompilerTarget::GateKind::SQRTISWAP);
+      .value("SQRTISWAP", mlir::CompilerTarget::GateKind::SQRTISWAP)
+      .value("CP", mlir::CompilerTarget::GateKind::CP);
 
   nb::enum_<mlir::CompilerTarget::SingleQubitBasis>(
       compilerTarget, "SingleQubitBasis",

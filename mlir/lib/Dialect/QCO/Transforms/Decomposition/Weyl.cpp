@@ -11,6 +11,8 @@
 #include "mqt/Dialect/QCO/Transforms/Decomposition/Weyl.h"
 
 #include "mqt/Compiler/Target.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Decomposition/Euler.h"
 #include "mqt/Dialect/QCO/Transforms/Decomposition/Pauli.h"
@@ -21,6 +23,7 @@
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/SmallVector.h"
@@ -116,6 +119,7 @@ cachedNativeBasisDecomposer(const CompilerTarget::GateKind entangler) {
         TwoQubitBasisDecomposer::create(iSWAPOp::getUnitaryMatrix(), 1.0);
     return DECOMPOSER;
   }
+  case GateKind::CP:
   case GateKind::CZ: {
     static const TwoQubitBasisDecomposer DECOMPOSER =
         TwoQubitBasisDecomposer::create(CANONICAL_CONTROLLED_Z, 1.0);
@@ -1056,6 +1060,10 @@ emitUnitary2QWeyl(OpBuilder& builder, Location loc, Value qubit0, Value qubit1,
       return XXPlusYYOp::create(builder, loc, wire0, wire1, -WEYL_PI / 2., 0.);
     case CompilerTarget::GateKind::ISWAP:
       return iSWAPOp::create(builder, loc, wire0, wire1);
+    case CompilerTarget::GateKind::CP:
+      return mqt::createControlledPhase<CtrlOp, POp>(
+          builder, loc, ValueRange{wire0, wire1},
+          mqt::constantFromScalar(builder, loc, WEYL_PI));
     case CompilerTarget::GateKind::CZ:
     case CompilerTarget::GateKind::CX:
       return CtrlOp::create(builder, loc, wire0, wire1, [&](Value targetQubit) {
