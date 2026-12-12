@@ -8,20 +8,29 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Compiler/Target.h"
+#include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
+#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/DenseUnitary.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Visitors.h"
+#include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
+#include <optional>
 #include <utility>
 
 namespace mlir::mqt {
@@ -69,6 +78,42 @@ protected:
     }
   }
 };
+
+template <typename Gate>
+struct MergeNativeRotations final : OpRewritePattern<Gate> {
+  MergeNativeRotations(MLIRContext* context, const CompilerTarget& target)
+      : OpRewritePattern<Gate>(context), target_(target) {}
+
+  LogicalResult matchAndRewrite(Gate op,
+                                PatternRewriter& rewriter) const override {
+    const auto accepts = [&](double lhs, double rhs, double sum) {
+      SmallVector<std::optional<double>, 2> params{sum};
+      if constexpr (requires { op.getBeta(); }) {
+        params.push_back(valueToConstantDouble(op.getBeta()));
+      }
+      const auto name = Gate::getBaseSymbol();
+      const auto merged = target_.findOperation(name, 2, params, std::nullopt);
+      if (merged.capability != nullptr) {
+        return true;
+      }
+      // Preserve legal inputs even before placement. Non-native rotations
+      // can still combine with later terms and cancel.
+      const auto native = [&](double angle) {
+        params.front() = angle;
+        return target_.supportsOperation(name, 2, params.size(), std::nullopt,
+                                         params);
+      };
+      return !native(lhs) || !native(rhs);
+    };
+    return qco::mergeTwoTargetOneParameter(
+        op, rewriter, !isa<qco::RZXOp, qco::XXPlusYYOp>(op.getOperation()),
+        accepts);
+  }
+
+private:
+  const CompilerTarget& target_;
+};
+
 struct SimplifyQuantum final : impl::SimplifyQuantumBase<SimplifyQuantum> {
   using SimplifyQuantumBase::SimplifyQuantumBase;
 
@@ -97,13 +142,11 @@ protected:
       qco::POp::getOptimizationPatterns(patterns, &getContext());
       qco::RCCXOp::getOptimizationPatterns(patterns, &getContext());
       qco::ROp::getOptimizationPatterns(patterns, &getContext());
+      addRotations<qco::RXXOp, qco::RYYOp, qco::RZXOp, qco::RZZOp,
+                   qco::XXPlusYYOp, qco::XXMinusYYOp>(patterns);
       qco::RXOp::getOptimizationPatterns(patterns, &getContext());
-      qco::RXXOp::getOptimizationPatterns(patterns, &getContext());
       qco::RYOp::getOptimizationPatterns(patterns, &getContext());
-      qco::RYYOp::getOptimizationPatterns(patterns, &getContext());
       qco::RZOp::getOptimizationPatterns(patterns, &getContext());
-      qco::RZXOp::getOptimizationPatterns(patterns, &getContext());
-      qco::RZZOp::getOptimizationPatterns(patterns, &getContext());
       qco::SOp::getOptimizationPatterns(patterns, &getContext());
       qco::SWAPOp::getOptimizationPatterns(patterns, &getContext());
       qco::SXOp::getOptimizationPatterns(patterns, &getContext());
@@ -114,8 +157,6 @@ protected:
       qco::U2Op::getOptimizationPatterns(patterns, &getContext());
       qco::UOp::getOptimizationPatterns(patterns, &getContext());
       qco::XOp::getOptimizationPatterns(patterns, &getContext());
-      qco::XXMinusYYOp::getOptimizationPatterns(patterns, &getContext());
-      qco::XXPlusYYOp::getOptimizationPatterns(patterns, &getContext());
       qco::YOp::getOptimizationPatterns(patterns, &getContext());
       qco::ZOp::getOptimizationPatterns(patterns, &getContext());
 
@@ -138,6 +179,23 @@ protected:
                                      config))) {
       signalPassFailure();
     }
+  }
+
+private:
+  template <typename... Gates> void addRotations(RewritePatternSet& patterns) {
+    if (isa<ModuleOp>(getOperation())) {
+      const auto& env = getAnalysis<TargetEnvironmentAnalysis>();
+      if (env && env.environment().target().synthesisEntanglers().empty() &&
+          env.environment().target().nativeOperationsKind() ==
+              CompilerTarget::NativeOperations::Kind::Explicit) {
+        // No common entangler can implement a non-native sum.
+        (patterns.add(qco::removeZeroRotation<Gates>), ...);
+        patterns.add<MergeNativeRotations<Gates>...>(
+            &getContext(), env.environment().target());
+        return;
+      }
+    }
+    (Gates::getOptimizationPatterns(patterns, &getContext()), ...);
   }
 };
 } // namespace

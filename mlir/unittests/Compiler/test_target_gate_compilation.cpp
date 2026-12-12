@@ -495,6 +495,28 @@ TEST_F(CompilerPipelineTest, TargetPipelinesRequireSynthesisBasis) {
   }
 }
 
+TEST_F(CompilerPipelineTest, TargetCompilationKeepsFixedAngleRotations) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      2, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("rzz", 2, 1, {}, std::nullopt,
+                                            std::nullopt, {0.25})),
+      })));
+  auto input = QCProgram::fromOpenQASMString(
+      "OPENQASM 3.1; include \"stdgates.inc\"; qubit[2] q; "
+      "rzz(0.25) q[0], q[1]; rzz(0.25) q[1], q[0]; "
+      "rxx(0.25) q[0], q[1]; rxx(-0.125) q[0], q[1]; rxx(-0.125) q[0], q[1];");
+  MQT_ASSERT_SUCCESS(input);
+  auto program = std::move(*input).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  auto expected = program->copy();
+  ASSERT_TRUE(succeeded(program->compileForTarget(
+      TargetEnvironment(target, makePayloadSpecification()))));
+  expectFullUnitaryEqual(expected.module(), program->module(), 2);
+}
+
 TEST_F(CompilerPipelineTest, TargetCompilationFusesOnlyWithUsableNativeBasis) {
   using NativeOperations = CompilerTarget::NativeOperations;
   using OperationCapability = CompilerTarget::OperationCapability;
