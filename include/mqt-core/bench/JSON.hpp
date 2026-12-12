@@ -11,6 +11,8 @@
 #pragma once
 
 #include "bench/BV.hpp"
+#include "bench/Bell.hpp"
+#include "bench/DJ.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/FanOut.hpp"
 #include "bench/GHZ.hpp"
@@ -26,6 +28,8 @@
 #include "bench/QPE.hpp"
 #include "bench/RepeatUntilSuccess.hpp"
 #include "bench/Shor.hpp"
+#include "bench/Simon.hpp"
+#include "bench/SuperdenseCoding.hpp"
 #include "bench/Teleportation.hpp"
 #include "bench/WState.hpp"
 #include "bench/mqt_core_bench_export.h"
@@ -40,10 +44,10 @@ namespace mqt::bench {
 
 /// One validated benchmark instance from the JSON registry.
 using BenchmarkInstance =
-    std::variant<BV, FanOut, GHZ, Grover, GroverWeakMeasurement,
+    std::variant<Bell, BV, DJ, FanOut, GHZ, Grover, GroverWeakMeasurement,
                  MagicStateDistillation, ModularMultiplier, Multiplexer, QAE,
-                 QAOA, QFT, QFTAdder, QPE, RepeatUntilSuccess, Shor,
-                 Teleportation, WState>;
+                 QAOA, QFT, QFTAdder, QPE, RepeatUntilSuccess, Shor, Simon,
+                 SuperdenseCoding, Teleportation, WState>;
 
 /// Owns a validated benchmark and its canonical manifest metadata.
 struct ParsedBenchmark {

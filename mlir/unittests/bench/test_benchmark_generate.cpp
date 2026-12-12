@@ -8,6 +8,8 @@
  * Licensed under the MIT License
  */
 
+#include "bench/Bell.hpp"
+#include "bench/DJ.hpp"
 #include "bench/GHZ.hpp"
 #include "bench/JSON.hpp"
 #include "bench/ModularMultiplier.hpp"
@@ -15,7 +17,11 @@
 #include "bench/QFTAdder.hpp"
 #include "bench/QPE.hpp"
 #include "bench/Shor.hpp"
+#include "bench/Simon.hpp"
+#include "bench/SuperdenseCoding.hpp"
 #include "bench/WState.hpp"
+#include "dd/Edge.hpp"
+#include "dd/Package.hpp"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
@@ -35,9 +41,11 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <string>
 #include <utility>
 #include <variant>
@@ -134,6 +142,94 @@ static void expectPortableExecution(const Benchmark& benchmark, size_t shots) {
   MQT_ASSERT_SUCCESS(compiled);
   expectQIRSampling(benchmark, std::get<QIRProgram>(std::move(*compiled)),
                     shots);
+}
+
+TEST(GenerateProgramTest,
+     SamplesIndependentBellPairsThroughJeffAndAdaptiveQIR) {
+  expectPortableExecution(llvm::cantFail(Bell::create({.pairs = 2})), 2048);
+}
+
+TEST(GenerateProgramTest, DecodesConstantAndBalancedDeutschJozsaOracles) {
+  expectPortableExecution(
+      llvm::cantFail(DJ::create({.mask = "000", .offset = true})), 1);
+  expectPortableExecution(llvm::cantFail(DJ::create({.mask = "011"})), 1);
+}
+
+TEST(GenerateProgramTest, DeutschJozsaOffsetChangesTheOraclePhase) {
+  // For a zero mask the state is (-1)^offset |0>|->. Counts lose the sign.
+  for (const bool offset : {false, true}) {
+    SCOPED_TRACE(offset);
+    auto program = test::generateQCO(
+        llvm::cantFail(DJ::create({.mask = "0", .offset = offset})));
+    ASSERT_TRUE(succeeded(program));
+    auto package = llvm::cantFail(dd::Package::create(0));
+    auto state = qco::simulateStatevector(
+        mlir::mqt::getEntryPoint(program->module()), *package);
+    ASSERT_TRUE(succeeded(state));
+    const auto amplitude = llvm::cantFail(state->getValueByPath(2, "00"));
+    EXPECT_NEAR(amplitude.real(), (offset ? -1. : 1.) / std::numbers::sqrt2,
+                1e-10);
+  }
+}
+
+TEST(GenerateProgramTest,
+     SamplesSimonsOrthogonalSubspaceThroughJeffAndAdaptiveQIR) {
+  expectPortableExecution(
+      llvm::cantFail(Simon::create({.hiddenBitstring = "110"})), 2048);
+}
+
+TEST(GenerateProgramTest, SimonUsesLowestSetBitAsOracleControl) {
+  auto program = test::generateQCO(
+      llvm::cantFail(Simon::create({.hiddenBitstring = "110"})));
+  ASSERT_TRUE(succeeded(program));
+  auto package = llvm::cantFail(dd::Package::create(0));
+  auto state = qco::simulateStatevector(
+      mlir::mqt::getEntryPoint(program->module()), *package);
+  ASSERT_TRUE(succeeded(state));
+  // For s=110 the oracle clears output bit 1. With query 000, output 100
+  // is possible and 010 is forbidden. Output wires occupy odd positions.
+  EXPECT_NEAR(llvm::cantFail(dd::getValueByIndex(*state, 0b10'00'00)).real(),
+              0.25, 1e-10);
+  EXPECT_NEAR(llvm::cantFail(dd::getValueByIndex(*state, 0b00'10'00)).real(),
+              0., 1e-10);
+}
+
+TEST(GenerateProgramTest, KeepsSimonsDecisionDiagramCompact) {
+  const std::string hidden(10, '1');
+  auto program = test::generateQCO(
+      llvm::cantFail(Simon::create({.hiddenBitstring = hidden})));
+  ASSERT_TRUE(succeeded(program));
+  auto package = llvm::cantFail(dd::Package::create(0));
+  auto state = qco::simulateStatevector(
+      mlir::mqt::getEntryPoint(program->module()), *package);
+  ASSERT_TRUE(succeeded(state));
+  // Even a dense period needs only a few nodes per interleaved pair.
+  EXPECT_LE(state->size(), 8 * hidden.size());
+}
+
+TEST(GenerateProgramTest, RecoversTwoBitAndMultipartiteSuperdenseMessages) {
+  for (const auto* message : {"01", "1010", "0111"}) {
+    SCOPED_TRACE(message);
+    expectPortableExecution(
+        llvm::cantFail(SuperdenseCoding::create({.message = message})), 1);
+  }
+}
+
+TEST(GenerateProgramTest, KeepsPairAndBitstringCircuitsStructured) {
+  const auto expectCompact = [](const auto& benchmark) {
+    auto program = generate(benchmark);
+    ASSERT_TRUE(mlir::succeeded(program));
+    EXPECT_GT(test::countOps<scf::ForOp>(program->module()), 0U);
+    EXPECT_LT(test::countOperations(program->module()), 100U);
+  };
+  std::string bits(512, '0');
+  for (size_t index = 0; index < bits.size(); index += 2) {
+    bits[index] = '1';
+  }
+  expectCompact(llvm::cantFail(Bell::create({.pairs = 256})));
+  expectCompact(llvm::cantFail(DJ::create({.mask = bits})));
+  expectCompact(llvm::cantFail(Simon::create({.hiddenBitstring = bits})));
+  expectCompact(llvm::cantFail(SuperdenseCoding::create({.message = bits})));
 }
 
 TEST(GenerateProgramTest, ExecutesRuntimePhasesThroughJeffAndAdaptiveQIR) {

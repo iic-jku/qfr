@@ -26,6 +26,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace mqt::bench {
@@ -55,6 +56,61 @@ TEST(BenchmarkJSON, ReportsParameterErrorsAtTheirSource) {
     EXPECT_THAT(message, testing::HasSubstr(std::string_view(pointer).substr(
                              std::string_view("$/parameters/").size())));
   }
+}
+
+TEST(BenchmarkJSON, MatchesRequiredParametersToAnalyticReferences) {
+  for (
+      const auto& [specification, key, model] : {
+          std::tuple{
+              R"({"schema_version":1,"benchmark":"bell","parameters":{"pairs":2}})",
+              "pairs", "bell_pairs"},
+          std::tuple{
+              R"({"schema_version":1,"benchmark":"dj","parameters":{"mask":"011"}})",
+              "mask", "deutsch_jozsa"},
+          std::tuple{
+              R"({"schema_version":1,"benchmark":"simon","parameters":{"hidden_bitstring":"101"}})",
+              "hidden_bitstring", "simon"},
+          std::tuple{
+              R"({"schema_version":1,"benchmark":"superdense-coding","parameters":{"message":"01"}})",
+              "message", "superdense_coding"},
+      }) {
+    SCOPED_TRACE(specification);
+    const auto parsed =
+        llvm::cantFail(parseInstanceSpecificationJSON(specification));
+    const auto schema = llvm::cantFail(llvm::json::parse(
+        llvm::cantFail(describeBenchmarkJSON(parsed.benchmarkId))));
+    const auto* parameters =
+        schema.getAsObject()->getObject("properties")->getObject("parameters");
+    ASSERT_NE(parameters, nullptr);
+    const auto* required = parameters->getArray("required");
+    ASSERT_NE(required, nullptr);
+    ASSERT_EQ(required->size(), 1U);
+    EXPECT_EQ(required->front().getAsString(), key);
+    EXPECT_NE(parameters->getObject("properties")->getObject(key), nullptr);
+
+    const auto manifest =
+        llvm::cantFail(llvm::json::parse(parsed.manifestJSON));
+    const auto* reference = manifest.getAsObject()->getObject("reference");
+    ASSERT_NE(reference, nullptr);
+    EXPECT_EQ(reference->getString("model"), model);
+  }
+}
+
+TEST(BenchmarkJSON, ResolvesTheDeutschJozsaOffset) {
+  const auto benchmark = llvm::cantFail(djFromInstanceSpecificationJSON(
+      R"({"schema_version":1,"benchmark":"dj","parameters":{"mask":"011"}})"));
+  EXPECT_EQ(
+      toInstanceSpecificationJSON(benchmark),
+      R"({"benchmark":"dj","parameters":{"mask":"011","offset":false},"schema_version":1})");
+  const auto inverted = llvm::cantFail(djFromInstanceSpecificationJSON(
+      R"({"schema_version":1,"benchmark":"dj","parameters":{"mask":"011","offset":true}})"));
+  EXPECT_NE(caseId(benchmark), caseId(inverted));
+  expectInvalidJSON(
+      [] {
+        return djFromInstanceSpecificationJSON(
+            R"({"schema_version":1,"benchmark":"dj","parameters":{"mask":"011","offset":1}})");
+      },
+      "offset");
 }
 
 TEST(BenchmarkJSON, RejectsInvalidInstanceEnvelopes) {
@@ -218,7 +274,7 @@ TEST(BenchmarkJSON, EvaluatesAResolvedManifest) {
 TEST(BenchmarkJSON, ListsBenchmarksAndRejectsUnknownSchemas) {
   EXPECT_EQ(
       listBenchmarksJSON(),
-      R"({"benchmarks":[{"definition_version":1,"id":"bv"},{"definition_version":1,"id":"fan-out"},{"definition_version":1,"id":"ghz"},{"definition_version":1,"id":"grover"},{"definition_version":1,"id":"grover-weak-measurement"},{"definition_version":1,"id":"magic-state-distillation"},{"definition_version":1,"id":"modular-multiplier"},{"definition_version":1,"id":"multiplexer"},{"definition_version":1,"id":"qae"},{"definition_version":1,"id":"qaoa"},{"definition_version":1,"id":"qft"},{"definition_version":1,"id":"qft-adder"},{"definition_version":1,"id":"qpe"},{"definition_version":1,"id":"repeat-until-success"},{"definition_version":1,"id":"shor"},{"definition_version":1,"id":"teleportation"},{"definition_version":1,"id":"w-state"}],"schema_version":1})");
+      R"({"benchmarks":[{"definition_version":1,"id":"bell"},{"definition_version":1,"id":"bv"},{"definition_version":1,"id":"dj"},{"definition_version":1,"id":"fan-out"},{"definition_version":1,"id":"ghz"},{"definition_version":1,"id":"grover"},{"definition_version":1,"id":"grover-weak-measurement"},{"definition_version":1,"id":"magic-state-distillation"},{"definition_version":1,"id":"modular-multiplier"},{"definition_version":1,"id":"multiplexer"},{"definition_version":1,"id":"qae"},{"definition_version":1,"id":"qaoa"},{"definition_version":1,"id":"qft"},{"definition_version":1,"id":"qft-adder"},{"definition_version":1,"id":"qpe"},{"definition_version":1,"id":"repeat-until-success"},{"definition_version":1,"id":"shor"},{"definition_version":1,"id":"simon"},{"definition_version":1,"id":"superdense-coding"},{"definition_version":1,"id":"teleportation"},{"definition_version":1,"id":"w-state"}],"schema_version":1})");
   test::expectInvalidJSON([&] { return describeBenchmarkJSON("unknown"); }, "");
 }
 
