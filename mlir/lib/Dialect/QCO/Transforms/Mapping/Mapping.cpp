@@ -587,7 +587,11 @@ private:
 
       // Uniform SWAP costs keep the distance heuristic in native-gate units.
       NativeCostAnalysis analysis(seed, nativeCosts.get());
-      for (const auto& [a, b] : target.couplings()) {
+      auto couplings = target.couplings();
+      if (target.hasUniformOperationSupport()) {
+        couplings = couplings.take_front(1);
+      }
+      for (const auto& [a, b] : couplings) {
         const auto next = analysis.swapCost(target, std::array{a, b});
         if (!next || (nativeSwapCost && nativeSwapCost != next)) {
           nativeSwapCost = std::nullopt;
@@ -1664,8 +1668,6 @@ private:
     if (primary && primary->adjacent && !rankAdjacent) {
       return {std::move(primary->layout), std::nullopt};
     }
-    env.prepareNativeCosts(func);
-
     // Avoid embedding a layout in the vector object.
     SmallVector<Trial, 0> trials;
     trials.reserve(ntrials);
@@ -1702,6 +1704,11 @@ private:
       }
     }
 
+    // A sole complete embedding needs neither ranking nor SWAP guidance.
+    if (trials.size() == 1 && trials.front().adjacent) {
+      return {std::move(trials.front().layout), std::nullopt};
+    }
+    env.prepareNativeCosts(func);
     if (trials.size() == 1 && niterations == 0) {
       return {std::move(trials.front().layout), std::nullopt};
     }
