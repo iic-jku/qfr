@@ -23,6 +23,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/ADT/ilist.h"
 #include "llvm/ADT/ilist_node.h"
 #include "llvm/Support/Error.h"
@@ -80,8 +81,6 @@ struct DeviceSessionConfig {
   std::optional<std::string> projectId;
   /// Provider backend within this device implementation.
   std::optional<std::string> backend;
-  /// An explicit backend override takes precedence over legacy selectors.
-  bool backendIsOverride = false;
   /// Typed runtime device-description source.
   std::optional<DeviceConfigurationSource> deviceConfiguration;
   /// Custom configuration parameter 1
@@ -94,6 +93,12 @@ struct DeviceSessionConfig {
   std::optional<std::string> custom4;
   /// Custom configuration parameter 5
   std::optional<std::string> custom5;
+
+  /// Replace only fields present in the override, including empty strings.
+  void applyOverrides(const DeviceSessionConfig& overrides);
+
+  /// Check a session patch or the settings after merging overrides.
+  llvm::Error validate(const llvm::Twine& path = "Device session") const;
 };
 
 /// Stable registration for a QDMI device.
@@ -202,6 +207,9 @@ enum class SessionStatus : uint8_t {
 
 /// Definition of the QDMI Device.
 struct QDMI_Device_impl_d {
+  /// Only a per-open backend takes precedence over legacy selectors.
+  enum class OpenMode : uint8_t { Catalog, Fresh, FreshWithBackend };
+
 private:
   /// Stable ID assigned by the driver.
   std::string id_;
@@ -223,7 +231,7 @@ private:
   explicit QDMI_Device_impl_d(const qdmi::DeviceAPI& library)
       : api_(&library) {}
   llvm::Error initialize(const qdmi::DeviceSessionConfig& config,
-                         QDMI_Child_Device childDevice, bool strict);
+                         QDMI_Child_Device childDevice, OpenMode mode);
 
 public:
   /// Open a device session and its children.
@@ -233,7 +241,7 @@ public:
   create(const qdmi::DeviceAPI& library,
          const qdmi::DeviceSessionConfig& config = {},
          QDMI_Child_Device childDevice = nullptr, std::string id = {},
-         bool strict = false);
+         OpenMode mode = OpenMode::Catalog);
 
   /// Destructor for the QDMI device.
   ///

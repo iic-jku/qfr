@@ -279,10 +279,15 @@ extern "C" int TEST_SESSION_QDMI_device_session_set_parameter(
     return QDMI_SUCCESS;
   }
   if (value != nullptr) {
-    const auto key = param == QDMI_DEVICE_SESSION_PARAMETER_BACKEND
-                         ? QDMI_DEVICE_SESSION_PARAMETER_BASEURL
-                         : param;
-    session->parameters[key] = static_cast<const char*>(value);
+    if (param == QDMI_DEVICE_SESSION_PARAMETER_BACKEND) {
+      if (std::memchr(value, '\0', size) == nullptr) {
+        return QDMI_ERROR_INVALIDARGUMENT;
+      }
+      // This provider also accepts the base URL as a legacy backend selector.
+      session->parameters[QDMI_DEVICE_SESSION_PARAMETER_BASEURL] =
+          static_cast<const char*>(value);
+    }
+    session->parameters[param] = static_cast<const char*>(value);
   }
   return QDMI_SUCCESS;
 }
@@ -402,6 +407,7 @@ extern "C" int TEST_SESSION_QDMI_device_session_query_device_property(
       ";token=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_TOKEN) +
       ";custom1=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1) +
       ";custom2=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM2) +
+      ";backend=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_BACKEND) +
       ";project=" +
       parameter(session, QDMI_DEVICE_SESSION_PARAMETER_PROJECTID) +
       ";active=" + std::to_string(activeSessions().load());

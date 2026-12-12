@@ -75,12 +75,17 @@ The builtin driver forwards the ID only to the configured device. Other drivers
 may map a client session project to a provider project according to their own
 accounting policy.
 
-Set `backend` to the provider's backend identifier for this device. In Python,
-pass `backend` to `builtin_driver.open_device` to override a manifest default.
-An explicit `backend` takes precedence over legacy selectors, which take
-precedence over a manifest `backend` default. The stable device ID still selects
-the device registration. Opening a session with `backend` fails if the device
-implementation cannot accept the parameter.
+The stable `id` selects a device registration. Set `backend` in its `session` to
+choose a backend offered by that provider. For example, if the provider accepts
+`simulator`, call
+`builtin_driver.open_device("example.device", backend="simulator")` to override
+the manifest default for one session. The device must accept the requested
+backend or the session fails to open.
+
+Some providers also accept a legacy setting such as `base-url` or `custom1` to
+select a backend. The driver sends the manifest `backend` before legacy settings
+and a per-call `backend` after them. Remove obsolete settings when you switch to
+`backend` because the provider can reject any value it receives.
 
 Set `request-timeout-ms` to a positive integer to bound each transport request
 on a device that supports the QDMI request timeout. In Python, pass
