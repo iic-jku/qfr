@@ -501,6 +501,11 @@ private:
                                            : GateAvailability::StandardLibrary);
   }
 
+  // These spellings have phase conventions that differ from QC.
+  [[nodiscard]] static bool hasSpecialUPhase(StringRef name) {
+    return name == "U" || name == "u2" || name == "u3";
+  }
+
   [[nodiscard]] bool hasCompatibleNativeMeaning(
       const CompilerTarget::OperationCapability& operation) const {
     const auto* declared = openqasm::frontend::lookupGate(operation.name());
@@ -868,23 +873,17 @@ private:
       if (!externalGateNames_.insert(name).second) {
         return fail(declaration, "external gate names must be unique");
       }
-      const auto parameterCount =
-          llvm::count_if(declaration.getArgumentTypes(),
-                         [](Type type) { return type.isF64(); });
-      const auto* gate = openqasm::frontend::lookupGate(name);
-      if (gate != nullptr && isIncludedGate(*gate)) {
+      if (const auto* gate = openqasm::frontend::lookupGate(name);
+          gate != nullptr && isIncludedGate(*gate)) {
+        const auto parameterCount =
+            llvm::count_if(declaration.getArgumentTypes(),
+                           [](Type type) { return type.isF64(); });
         if (!std::cmp_equal(parameterCount, gate->parameterCount) ||
             declaration.getNumArguments() !=
                 gate->parameterCount + gate->qubitCount()) {
           return fail(declaration,
                       "external gate conflicts with its OpenQASM signature");
         }
-      } else if (version2_ && failed(recordOpaqueGate(
-                                  name, static_cast<size_t>(parameterCount),
-                                  declaration.getNumArguments() -
-                                      static_cast<size_t>(parameterCount),
-                                  declaration))) {
-        return failure();
       }
       gateNames_.try_emplace(declaration, name.str());
       usedNames.insert(name);
@@ -3112,8 +3111,12 @@ private:
           sites.size() == arity
               ? std::optional<ArrayRef<CompilerTarget::SiteId>>(sites)
               : std::nullopt,
-          [this](const auto& capability) {
-            return hasCompatibleNativeMeaning(capability);
+          [this, &call](const auto& capability) {
+            const auto name = capability.name();
+            return (name == call.symbol || (!hasSpecialUPhase(name) &&
+                                            !hasSpecialUPhase(call.symbol))) &&
+                   isValidIdentifier(name) &&
+                   hasCompatibleNativeMeaning(capability);
           });
       if (selected == nullptr) {
         return fail(operation, "external gate is not native for the target: " +
@@ -3209,9 +3212,7 @@ private:
           return false;
         }
       }
-      // Standard U-family spellings differ from QC by a phase.
-      return operation.name() != "U" && operation.name() != "u2" &&
-             operation.name() != "u3" &&
+      return !hasSpecialUPhase(operation.name()) &&
              hasCompatibleNativeMeaning(operation) &&
              (isValidIdentifier(operation.name()) ||
               (symbol == "gphase" && operation.name() == "gphase"));
@@ -3566,7 +3567,8 @@ private:
         }
       }
     }
-    if (version2_ && nativeTarget_ &&
+    if (version2_ &&
+        (nativeTarget_ || isa<func::CallOp, qc::CallOp>(operation)) &&
         failed(recordOpaqueGate(call.symbol, call.parameters.size(),
                                 call.qubits.size(), operation))) {
       return failure();
