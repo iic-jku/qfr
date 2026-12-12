@@ -889,6 +889,23 @@ TEST(DDPackageTest, TextDeserializationPreservesSpacingAndVersionGrammar) {
   }
 }
 
+TEST(DDPackageTest, DeserializationPreservesSharedChildWeights) {
+  auto dd = value(Package::create(2));
+  const auto vector = value(dd->deserialize<vNode>(
+      "1\n1\n0 0 (-1 1e154) ()\n1 1 (0 1e100) (0 -2e100)\n"));
+  const auto amplitudes = value(getVector(vector));
+  ASSERT_EQ(amplitudes.size(), 4);
+  EXPECT_NEAR(std::abs(amplitudes[0] / 1e254 - 1.), 0., 1e-12);
+  EXPECT_NEAR(std::abs(amplitudes[2] / 1e254 + 2.), 0., 1e-12);
+  EXPECT_EQ(amplitudes[1], 0.);
+  EXPECT_EQ(amplitudes[3], 0.);
+  const auto matrix = value(dd->deserialize<mNode>(
+      "1\n1\n0 0 (-1 2) () () (-1 2)\n1 1 (0 3) () () ()\n"));
+  CMat expected(4, CVec(4));
+  expected[0][0] = expected[1][1] = 6.;
+  EXPECT_EQ(value(getMatrix(matrix, 2)), expected);
+}
+
 TEST(DDPackageTest, DeserializationRespectsTextSliceBounds) {
   auto package = value(Package::create(1));
   const std::string storage = "1\n1\n0 0 (-1 1) ()suffix";
@@ -914,6 +931,7 @@ TEST(DDPackageTest, DeserializationRejectsMalformedTextAndRecovers) {
            "1\n1\n0 0 (x 1) ()\n",
            "1\n1\n0 0 (-1 ) ()\n",
            "1\n1\n0 0 (-1 nan) ()\n",
+           "1\n1\n0 0 (-1 1.7e308) (-1 1.7e308)\n",
            "1\n1\n0 0 (-1 1) () trailing\n",
            "1\n1\n0 0 (-1 1) ()\n0 0 (-1 1) ()\n",
            "1\n1\n0 0 (99 1) ()\n",
@@ -967,6 +985,12 @@ TEST(DDPackageTest, DeserializationRejectsInvalidBinaryFieldsAndRecovers) {
   constexpr auto weightOffset = edgeOffset + sizeof(int64_t);
   constexpr auto nodeSize = sizeof(int64_t) + sizeof(Qubit) +
                             (RADIX * (sizeof(int64_t) + (2 * sizeof(fp))));
+  auto scaled = bytes;
+  constexpr fp factor = 2.;
+  std::memcpy(&scaled.at(weightOffset), &factor, sizeof(factor));
+  const auto restored = value(package->deserialize<vNode>(scaled, true));
+  EXPECT_EQ(value(getVector(restored)), (CVec{2., 0., 0., 0.}));
+
   const auto reject = [&](const size_t offset, const auto value) {
     SCOPED_TRACE(::testing::Message() << offset << ": " << value);
     auto invalid = bytes;

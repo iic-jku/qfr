@@ -25,6 +25,7 @@
 #include "llvm/Support/Regex.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -171,63 +172,86 @@ bool splitWeight(StringRef text, StringRef& real, StringRef& imaginary) {
 }
 } // namespace
 
-template <class Node, size_t N>
-Expected<CachedEdge<Node>>
-Package::deserializeNode(const int64_t index, const Qubit v,
-                         const std::array<int64_t, N>& edgeIdx,
-                         const std::array<ComplexValue, N>& edgeWeight,
-                         std::unordered_map<int64_t, Node*>& nodes) {
-  if (index < 0 || v >= qubits() || nodes.contains(index)) {
-    return createStringError(
-        std::make_error_code(std::errc::state_not_recoverable),
-        "Invalid serialized DD node index or qubit.");
-  }
-
-  std::array<CachedEdge<Node>, N> edges{};
-  for (auto i = 0U; i < N; ++i) {
-    if (edgeIdx[i] == -2) {
-      edges[i] = CachedEdge<Node>::zero();
-    } else {
-      if (edgeIdx[i] == -1) {
-        edges[i] = CachedEdge<Node>::one();
-      } else {
-        const auto child = nodes.find(edgeIdx[i]);
-        if (child == nodes.end() ||
-            (!Node::isTerminal(child->second) && child->second->v >= v)) {
-          return createStringError(
-              std::make_error_code(std::errc::state_not_recoverable),
-              "Serialized DD edges must refer to preceding nodes on "
-              "lower qubits.");
-        }
-        edges[i].p = child->second;
-      }
-      if (!std::isfinite(edgeWeight[i].r) || !std::isfinite(edgeWeight[i].i)) {
-        return createStringError(
-            std::make_error_code(std::errc::state_not_recoverable),
-            "Serialized DD weights must be finite.");
-      }
-      edges[i].w = edgeWeight[i];
-    }
-    if constexpr (IsVector<Node>) {
-      if (!edges[i].w.exactlyZero() &&
-          (edges[i].isTerminal() ? v != 0 : edges[i].p->v + 1 != v)) {
-        return createStringError(
-            std::make_error_code(std::errc::state_not_recoverable),
-            "Serialized vector DD edges must follow consecutive qubit "
-            "levels.");
-      }
-    }
-  }
-  auto r = makeDDNode(v, edges);
-  nodes[index] = r.p;
-  return r;
-}
-
 template <class Node, class Edge, size_t N>
 Expected<Edge> Package::deserialize(StringRef data, const bool readBinary) {
   auto result = CachedEdge<Node>::one();
   ComplexValue rootweight{};
-  std::unordered_map<int64_t, Node*> nodes;
+  // Normalization can move weight onto the incoming edge or remove an
+  // identity level. Validate links against the levels in the input.
+  struct Record {
+    Qubit level;
+    CachedEdge<Node> edge;
+  };
+  std::unordered_map<int64_t, Record> nodes;
+  const auto deserializeNode =
+      [&](int64_t index, Qubit level, const std::array<int64_t, N>& indices,
+          const std::array<ComplexValue, N>& weights) -> llvm::Error {
+    if (index < 0 || level >= qubits() || nodes.contains(index)) {
+      return createStringError(std::errc::state_not_recoverable,
+                               "Invalid serialized DD node index or qubit.");
+    }
+    std::array<CachedEdge<Node>, N> edges{};
+    for (size_t i = 0; i < N; ++i) {
+      if (indices[i] == -2) {
+        continue;
+      }
+      size_t childWidth = 0;
+      auto child = CachedEdge<Node>::one();
+      if (indices[i] != -1) {
+        const auto it = nodes.find(indices[i]);
+        if (it == nodes.end() || it->second.level >= level) {
+          return createStringError(std::errc::state_not_recoverable,
+                                   "Serialized DD edges must refer to "
+                                   "preceding nodes on lower qubits.");
+        }
+        childWidth = static_cast<size_t>(it->second.level) + 1;
+        child = it->second.edge;
+      }
+      if constexpr (IsVector<Node>) {
+        if (!weights[i].exactlyZero() && childWidth != level) {
+          return createStringError(std::errc::state_not_recoverable,
+                                   "Serialized vector DD edges must follow "
+                                   "consecutive qubit levels.");
+        }
+      }
+      const auto weight =
+          child.w.exactlyOne() ? weights[i] : weights[i] * child.w;
+      if (!std::isfinite(weight.r) || !std::isfinite(weight.i)) {
+        return createStringError(std::errc::state_not_recoverable,
+                                 "Serialized DD weights must be finite.");
+      }
+      edges[i] = {child.p, weight};
+    }
+    // Restoring child scales can produce finite vector components whose
+    // squares overflow. Normalize at a common power-of-two scale in that case.
+    const auto scale = [&edges] {
+      if constexpr (IsVector<Node>) {
+        const auto largest = std::max({
+            std::abs(edges[0].w.r),
+            std::abs(edges[0].w.i),
+            std::abs(edges[1].w.r),
+            std::abs(edges[1].w.i),
+        });
+        if (largest >= std::sqrt(std::numeric_limits<fp>::max()) / 2.) {
+          return std::scalbn(1., std::ilogb(largest));
+        }
+      }
+      return 1.;
+    }();
+    if (scale != 1.) {
+      for (auto& edge : edges) {
+        edge.w = edge.w / scale;
+      }
+    }
+    result = makeDDNode(level, edges);
+    result.w *= scale;
+    if (!std::isfinite(result.w.r) || !std::isfinite(result.w.i)) {
+      return createStringError(std::errc::state_not_recoverable,
+                               "Serialized DD node weight overflow.");
+    }
+    nodes.try_emplace(index, level, result);
+    return llvm::Error::success();
+  };
   const auto invalid = [] {
     return createStringError(std::errc::state_not_recoverable,
                              "Invalid or truncated serialized DD.");
@@ -270,11 +294,9 @@ Expected<Edge> Package::deserialize(StringRef data, const bool readBinary) {
           return invalid();
         }
       }
-      auto node = deserializeNode(index, wire, indices, weights, nodes);
-      if (!node) {
-        return node.takeError();
+      if (auto error = deserializeNode(index, wire, indices, weights)) {
+        return error;
       }
-      result = (*node);
     }
   } else {
     StringRef line;
@@ -348,15 +370,17 @@ Expected<Edge> Package::deserialize(StringRef data, const bool readBinary) {
           return error;
         }
       }
-      auto node = deserializeNode(index, static_cast<Qubit>(wire), indices,
-                                  weights, nodes);
-      if (!node) {
-        return node.takeError();
+      if (auto error = deserializeNode(index, static_cast<Qubit>(wire), indices,
+                                       weights)) {
+        return error;
       }
-      result = *node;
     }
   }
-  return cn.lookup(CachedEdge<Node>{result.p, result.w * rootweight});
+  result.w = result.w * rootweight;
+  if (!std::isfinite(result.w.r) || !std::isfinite(result.w.i)) {
+    return invalid();
+  }
+  return cn.lookup(result);
 }
 
 template <class Node, class Edge>
