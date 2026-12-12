@@ -1237,8 +1237,9 @@ TEST(CompilerQDMIAdapterTest, NativeOpenQASMDeclaresStandardGates) {
       compiled->payload(), mlir::openqasm::frontend::GatePolicy::Strict));
 }
 
-TEST(CompilerQDMIAdapterTest, RejectsNativeOpenQASMStandardGateConflicts) {
+TEST(CompilerQDMIAdapterTest, RejectsInvalidNativeOpenQASMNames) {
   struct Case {
+    const char* reported = "x";
     const char* canonical;
     size_t arity;
     const char* declaration;
@@ -1258,6 +1259,13 @@ TEST(CompilerQDMIAdapterTest, RejectsNativeOpenQASMStandardGateConflicts) {
                .call = "func.call @y(%q0) : (!qc.qubit) -> ()",
            },
            Case{
+               .reported = "pulse-with-dash",
+               .canonical = "x",
+               .arity = 1,
+               .declaration = "func.func private @x(!qc.qubit)",
+               .call = "func.call @x(%q0) : (!qc.qubit) -> ()",
+           },
+           Case{
                .canonical = "x",
                .arity = 2,
                .declaration = "func.func private @X(!qc.qubit, !qc.qubit)",
@@ -1269,8 +1277,8 @@ TEST(CompilerQDMIAdapterTest, RejectsNativeOpenQASMStandardGateConflicts) {
         2, CompilerTarget::Connectivity::allToAll(),
         CompilerTarget::NativeOperations::fromOperations({
             llvm::cantFail(CompilerTarget::OperationCapability::create(
-                "x", test.arity, 0, {}, std::nullopt, std::nullopt, {},
-                test.canonical)),
+                test.reported, test.arity, 0, {}, std::nullopt, std::nullopt,
+                {}, test.canonical)),
         })));
     auto program = llvm::cantFail(mlir::QCProgram::fromMLIRString(
         llvm::formatv("module {{ {0} func.func @main() attributes "
