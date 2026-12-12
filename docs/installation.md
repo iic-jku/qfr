@@ -237,11 +237,10 @@ pip install mqt.core --no-binary mqt.core
 
 ::::
 
-This requires a C++20-capable
-[C++ compiler](https://en.wikipedia.org/wiki/List_of_compilers#C++_compilers)
-and [CMake](https://cmake.org/) 3.29 or newer. CMake downloads a compatible
-LLVM/MLIR SDK when none is available; see {ref}`setting-up-mlir` for supported
-platforms and offline builds.
+You need a C++20 compiler and [CMake](https://cmake.org/) 3.29 or newer. The
+contributing guide lists the {ref}`compilers we test <tested-compilers>`. CMake
+downloads a compatible LLVM/MLIR SDK when none is available. See
+{ref}`setting-up-mlir` for supported platforms and offline builds.
 
 Local Release source builds default to `DEPLOY=OFF`, which enables native CPU
 tuning and LTO when the compiler supports them. To use mold from the SDK with

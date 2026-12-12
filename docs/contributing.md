@@ -189,12 +189,11 @@ perfect. We will guide you through the process.
 Check out our {ref}`installation guide for developers <development-setup>` for
 instructions on how to set up your development environment.
 
+(tested-compilers)=
 ## Working on the C++ Library
 
-Building the project requires a C++20-capable
-[C++ compiler](https://en.wikipedia.org/wiki/List_of_compilers#C++_compilers)
-and [CMake](https://cmake.org/) 3.29 or newer. As of November 2026, our CI
-pipeline on GitHub continuously tests the library across the following matrix of
+Building MQT Core requires a C++20 compiler and [CMake](https://cmake.org/) 3.29
+or newer. As of November 2026, our CI tests the library with the following
 systems and compilers:
 
 - {code}`ubuntu-26.04`: {code}`Debug` build with coverage using {code}`gcc`
