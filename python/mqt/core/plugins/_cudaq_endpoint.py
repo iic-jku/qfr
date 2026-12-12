@@ -40,6 +40,20 @@ if TYPE_CHECKING:
     from mqt.core.mlir import CompiledProgram
 
 
+def _quake_bytecode(module: CompiledModule) -> bytes | None:
+    # Version 4 exposes Quake's inherent attributes without loading its dialect.
+    if hasattr(module, "get_mlir_bytecode"):
+        return module.get_mlir_bytecode(desired_version=4)
+
+    # CUDA-Q 0.17 exposes only a Python-owned copy of the module.
+    mlir_module = module.mlir_module
+    if mlir_module is None:
+        return None
+    bytecode = BytesIO()
+    mlir_module.operation.write_bytecode(bytecode, desired_version=4)
+    return bytecode.getvalue()
+
+
 class _Endpoint:
     is_simulator = False
     supports_jit = False
@@ -66,14 +80,11 @@ class _Endpoint:
     ) -> SampleResult:
         # CUDA-Q checks the target capability before invoking the endpoint.
         del explicit_measurements
-        mlir_module = module.mlir_module if module.is_fully_specialized else None
-        if mlir_module is None:
+        bytecode = _quake_bytecode(module) if module.is_fully_specialized else None
+        if bytecode is None:
             msg = "QDMI sampling requires a fully specialized CUDA-Q kernel."
             raise ValueError(msg)
-        bytecode = BytesIO()
-        # Version 4 exposes Quake's inherent attributes without loading its dialect.
-        mlir_module.operation.write_bytecode(bytecode, desired_version=4)
-        program = self._compile(bytecode.getvalue())
+        program = self._compile(bytecode)
         width = program.result_width
         if width is None:
             msg = "QDMI sampling requires a compiled program with binary measurement results."

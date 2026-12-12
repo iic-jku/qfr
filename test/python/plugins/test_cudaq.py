@@ -32,8 +32,14 @@ if TYPE_CHECKING:
     mz: Callable[[object], None]
 
 
-@pytest.mark.filterwarnings(r"ignore:cudaq-logical is in preview\.:UserWarning:cudaq")
-@pytest.mark.filterwarnings("ignore:The CUDA-Q `sample` and `observe` algorithmic primitives will change:FutureWarning")
+pytestmark = [
+    pytest.mark.filterwarnings(r"ignore:cudaq-logical is in preview\.:UserWarning:cudaq"),
+    pytest.mark.filterwarnings(
+        "ignore:The CUDA-Q `sample` and `observe` algorithmic primitives will change:FutureWarning"
+    ),
+]
+
+
 def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> None:
     """Preserve rotation precision, implicit measurements, and sparse CUDA-Q columns."""
     cudaq = pytest.importorskip("cudaq")
@@ -95,6 +101,16 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
         failed.cancel.assert_called_once_with()
     finally:
         cudaq.reset_target()
+
+
+def test_cudaq_direct_bytecode() -> None:
+    """Get version 4 bytecode without requesting a Python copy of the MLIR module."""
+    pytest.importorskip("cudaq")
+    from mqt.core.plugins._cudaq_endpoint import _quake_bytecode  # ruff: ignore[import-private-name]
+
+    module = Mock(spec_set=["get_mlir_bytecode"])
+    assert _quake_bytecode(module) is module.get_mlir_bytecode.return_value
+    module.get_mlir_bytecode.assert_called_once_with(desired_version=4)
 
 
 def test_cudaq_delegates_to_native_target() -> None:
