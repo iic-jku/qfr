@@ -2672,8 +2672,8 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
   Block& entry = func.getBody().front();
   SymbolTableCollection symbols;
   GateCache gateCache(dd);
-  std::function<LogicalResult(Block::iterator, Group)> visit =
-      [&](Block::iterator current, Group group) -> LogicalResult {
+  const auto visit = [&](const auto& self, Block::iterator current,
+                         Group group) -> LogicalResult {
     const auto guard = llvm::scope_exit([&] { dd.decRef(group.state); });
     WalkState walk{
         .qubits = &group.qubits,
@@ -2865,10 +2865,9 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       }
       const auto oneCount = group.count - zeroCount;
       auto advance = std::next(current);
-      const auto collapse = [&](Group& branch, bool measuredZero,
-                                dd::fp probability) -> LogicalResult {
-        dd.performCollapsingMeasurement(branch.state, *q, probability,
-                                        measuredZero);
+      const auto collapse = [&](Group& branch, bool measuredZero) {
+        dd.performCollapsingMeasurement(
+            branch.state, *q, measuredZero ? pzero : pone, measuredZero);
         if (measure) {
           branch.classical.values[measure.getResult()] =
               BoolAttr::get(measure.getContext(), !measuredZero);
@@ -2881,23 +2880,13 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
           }
           branch.qubits.bind(reset.getQubitOut(), *q);
         }
-        branch.remainingWhileIterations = walk.remainingWhileIterations;
-        return success();
       };
-      if (zeroCount == 0) {
-        if (failed(collapse(group, false, pone))) {
-          return failure();
-        }
+      if (zeroCount == 0 || oneCount == 0) {
+        collapse(group, oneCount == 0);
         current = advance;
         continue;
       }
-      if (oneCount == 0) {
-        if (failed(collapse(group, true, pzero))) {
-          return failure();
-        }
-        current = advance;
-        continue;
-      }
+      group.remainingWhileIterations = walk.remainingWhileIterations;
       Group other{
           .state = group.state,
           .qubits = group.qubits,
@@ -2909,11 +2898,8 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       };
       dd.incRef(other.state);
       group.count = zeroCount;
-      if (failed(collapse(group, true, pzero)) ||
-          failed(collapse(other, false, pone))) {
-        dd.decRef(other.state);
-        return failure();
-      }
+      collapse(group, true);
+      collapse(other, false);
       // Equal nodes represent the same normalized state up to root phase.
       if (reset && group.state.p == other.state.p) {
         group.count += other.count;
@@ -2925,7 +2911,7 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       if (group.count < other.count) {
         std::swap(group, other);
       }
-      if (failed(visit(advance, std::move(other)))) {
+      if (failed(self(self, advance, std::move(other)))) {
         return failure();
       }
       current = advance;
@@ -2973,7 +2959,7 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
     }
     return success();
   };
-  if (failed(visit(entry.begin(), std::move(first)))) {
+  if (failed(visit(visit, entry.begin(), std::move(first)))) {
     return failure();
   }
   return counts;
