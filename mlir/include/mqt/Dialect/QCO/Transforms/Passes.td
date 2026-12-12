@@ -789,6 +789,38 @@ def DecomposeMultiControlled
                             "Minimum number of controls.">];
 }
 
+def ContextSensitiveSpecialization
+    : Pass<"quantum-context-sensitive-specialization", "mlir::ModuleOp"> {
+  let summary = "Specialize helpers for known qubit states and constant angles";
+  let description = [{
+    Suppose a helper applies a Z gate to its first argument. If the caller
+    passes a freshly allocated qubit, Z leaves its state `|0⟩` unchanged.
+    The pass gives that call a private copy of the helper with Z removed.
+    Calls that pass an unknown state can still use the original helper.
+
+    The pass tracks the six eigenstates of the Pauli gates. For example, H
+    takes `|0⟩` to `|+⟩`, and S takes `|+⟩` to `|+i⟩`. A reset establishes
+    `|0⟩` again. The pass also follows qubits inserted into or extracted from
+    a tensor when it can identify the slot's contents. It removes a gate only
+    if the state and its phase agree before and after the gate. A control in
+    `|1⟩` can be dropped. A control in `|0⟩` can skip the whole operation
+    when it is safe to skip the body's classical computations as well.
+
+    A caller can also supply an exact `f64` constant for a used parameter.
+    For 0, π/2, π, 3π/2, and 2π, the copy uses the caller's constant
+    throughout its body. This lets later passes fold rotations even when
+    different callers supply different angles.
+
+    Both direct function calls and unitary calls can share a copy. The first
+    two distinct contexts that simplify a helper get a copy by default. Set
+    `max-specializations` to change this limit or to zero to disable the pass.
+    Calls inside an inverse or a power other than one can specialize angles.
+    Qubit-state specialization requires a forward application of the helper.
+  }];
+  let options = [Option<"maxSpecializations", "max-specializations", "uint32_t",
+                        "2", "Maximum number of private copies per helper">];
+}
+
 //===----------------------------------------------------------------------===//
 // Verification Passes
 //===----------------------------------------------------------------------===//
