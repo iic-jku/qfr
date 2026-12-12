@@ -59,9 +59,9 @@ QCO, and `jeff` dialects, so each output checkpoint names its dialect.
 
 The frontend accepts OpenQASM 2 and 3 minor versions optimistically, assuming
 that later minor releases preserve existing constructs. Unsupported syntax still
-fails. Export uses known versions only: 2.0, 3.0, or 3.1. The OpenQASM 3 header
-uses `OPENQASM 3;` unless program features or the target's minimum accepted
-version require 3.1.
+fails. Export supports OpenQASM 2.0, 3.0, and 3.1. The OpenQASM 3 header is
+`OPENQASM 3;` unless the program uses `switch` or the target requires 3.1. This
+includes switches generated from indexed tables.
 
 | OpenQASM concept           | Support and restrictions                                                                                                                                                                                                                                           |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -318,10 +318,12 @@ expands slices and emits scalar measurements that follow the OpenQASM
 
 ### Representation in the compiler
 
-Bit registers use `!cbit.reg<N>` in QC. OpenQASM 2 initializes each register to
-zero. Whole-register reads and writes lower to `cbit.read` and `cbit.write`.
-Standard integer operations represent computation, including all comparisons:
-`cbit.read` produces the snapshot, `arith.constant` the comparison constant, and
+Bit registers use `!cbit.reg<N>` in QC. OpenQASM 2 import initializes each
+register to zero. In OpenQASM 3 compatibility mode, import requests zero
+initialization only when a read or output can observe an unwritten bit.
+Whole-register reads and writes lower to `cbit.read` and `cbit.write`. Standard
+integer operations represent computation, including all comparisons: `cbit.read`
+produces the snapshot, `arith.constant` the comparison constant, and
 `arith.cmpi` determines signedness. CBit operations carry storage memory
 effects. jeff legalization preserves native widths and promotes other widths up
 to 64 to 8, 16, 32, or 64 bits, masking results to retain exact-width semantics.
@@ -368,12 +370,12 @@ In C++, `QCProgram::intoOpenQASM3` and `intoOpenQASM2` consume the program. Call
 `qc.copy().intoOpenQASM3()` if you need `qc` again. Export starts from the
 function marked `mqt.entry_point`; functions it does not reach are not exported.
 
-To emit OpenQASM 3 from your own MLIR pipeline, add the preparation pass
-(`mqt-prepare-openqasm-export`) to your pass manager and emit the prepared
-module. The pass inlines helpers that cannot become gate definitions and folds
-array views. It does not discard global phases. The emitter borrows the module,
-so you can emit it again. It writes to the stream only after the complete
-program has been translated.
+To emit OpenQASM 3 from your own MLIR pipeline, start with a verified QC module
+with an `mqt.entry_point` function. Run classical memory promotion and OpenQASM
+export preparation in place. The preparation pass inlines helpers that cannot
+become gate definitions and folds array views. It preserves global phases. The
+emitter borrows the prepared module, so you can emit it again. It writes to the
+stream only after translating the complete program.
 
 ```cpp
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
@@ -550,17 +552,15 @@ target-specific diagnostic without writing partial output.
 
 #### Gate names and source names
 
-The exporter emits `OPENQASM 3;` for its OpenQASM 3.0 subset and `OPENQASM 3.1;`
-when it emits a `switch`, including switches generated from indexed tables. It
-includes `stdgates.inc`. Controlled gates use compact standard-library names
-such as `cx`, `cz`, and `ccx` when available, and `ctrl` modifiers otherwise.
-Gates in MQT Core's compatibility catalog, such as `r`, `rzz`, and `ecr`,
-receive definitions under their catalog names. Strict consumers use those
-definitions. MQT Core's default compatibility mode recognizes a definition with
-the catalog name and signature and imports calls directly as the corresponding
-native QC operation; the definition body is deliberately ignored. A same-name
-definition with a mismatched signature is rejected. Strict mode always analyzes
-the custom definition normally.
+OpenQASM 3 output includes `stdgates.inc`. Controlled gates use compact
+standard-library names such as `cx`, `cz`, and `ccx` when available, and `ctrl`
+modifiers otherwise. Gates in MQT Core's compatibility catalog, such as `r`,
+`rzz`, and `ecr`, receive definitions under their catalog names. Strict
+consumers use those definitions. MQT Core's default compatibility mode
+recognizes a definition with the catalog name and signature and imports calls
+directly as the corresponding native QC operation; the definition body is
+deliberately ignored. A same-name definition with a mismatched signature is
+rejected. Strict mode always analyzes the custom definition normally.
 
 The compatibility spelling `u(theta, phi, lambda)` has the exact QC and Qiskit
 U-gate matrix. OpenQASM 3's `stdgates.inc` defines the four-parameter
@@ -571,14 +571,15 @@ advertises `cu3` receives it under that name. The standardized `U`, `u2`, and
 `u3` spellings retain their OpenQASM phase conventions; use `u3` for the legacy
 OpenQASM 2 U matrix.
 
-The `_mqt_` prefix is reserved for generated composite-modifier gates,
-temporaries, and collision-safe identifiers. Existing classical-register
-allocation names are reused when valid and distinct from catalog gates; scalar
-output names are generated deterministically. Scalar qubits and scoped classical
-storage reuse valid, nonconflicting source-name hints from MLIR `NameLoc`
-locations. Explicit parameter and register names take precedence over these
-hints. If locations are discarded, exporters generate names for those resources;
-parameter binding and output labels remain unchanged.
+OpenQASM 3 export uses the `_mqt_` prefix for generated names and avoids
+collisions with custom gates. Input parameters cannot use this prefix. The
+exporter reuses valid classical register names that do not conflict with catalog
+gates. It generates scalar output names deterministically.
+
+Scalar qubits and scoped classical storage reuse valid, nonconflicting
+source-name hints from MLIR `NameLoc` locations. Explicit parameter and register
+names take precedence. If you discard locations, exporters generate names for
+those resources. Parameter binding and output labels stay the same.
 
 #### Classical outputs
 
