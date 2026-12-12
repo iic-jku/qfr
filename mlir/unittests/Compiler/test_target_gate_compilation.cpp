@@ -230,6 +230,35 @@ TEST_F(CompilerPipelineTest, TargetPipelinesSimplifyCombinedControls) {
   }
 }
 
+TEST_F(CompilerPipelineTest, PreservesNamedNativeThreeQubitControls) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      3, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("ccx", 3, 0)),
+          llvm::cantFail(Capability::create("cswap", 3, 0)),
+      })));
+  const TargetEnvironment environment(
+      target, llvm::cantFail(PayloadSpecification::forProgramFormat(
+                  ProgramFormat::OpenQASM3)));
+  auto qc = QCProgram::fromOpenQASMString(R"(OPENQASM 3.1;
+include "stdgates.inc";
+qubit[3] q;
+ccx q[0], q[1], q[2];
+cswap q[2], q[0], q[1];
+)");
+  MQT_ASSERT_SUCCESS(qc);
+  auto original = std::move(*qc).intoQCO();
+  ASSERT_TRUE(succeeded(original));
+  auto executable = runDefaultPipeline(original->copy(),
+                                       ProgramFormat::OpenQASM3, environment);
+  MQT_ASSERT_SUCCESS(executable);
+  const auto& source = std::get<OpenQASMProgram>(*executable).source();
+  EXPECT_NE(source.find("ccx "), std::string::npos);
+  EXPECT_NE(source.find("cswap "), std::string::npos);
+}
+
 TEST_F(CompilerPipelineTest, CombiningPreservesFixedAngleNativeControls) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
