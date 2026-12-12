@@ -970,6 +970,9 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
     }
     shareCompiledCode_ =
         execution == Execution::Sampling &&
+        // A shared entry point skips each peer runtime's lifecycle hooks.
+        module.getNamedGlobal("llvm.global_ctors") == nullptr &&
+        module.getNamedGlobal("llvm.global_dtors") == nullptr &&
         llvm::all_of(module.globals(),
                      [](const auto& global) {
                        return global.isConstant() && !global.isDeclaration();

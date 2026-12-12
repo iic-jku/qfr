@@ -100,9 +100,9 @@ protected:
 
 TEST_F(JitSessionTest, BindsRuntimeForStaticConstructorsAndDestructors) {
   constexpr llvm::StringRef ir = R"(
-@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }]
+@llvm.global_ctors = appending constant [1 x { i32, ptr, ptr }]
     [{ i32, ptr, ptr } { i32 65535, ptr @setup, ptr null }]
-@llvm.global_dtors = appending global [1 x { i32, ptr, ptr }]
+@llvm.global_dtors = appending constant [1 x { i32, ptr, ptr }]
     [{ i32, ptr, ptr } { i32 65535, ptr @cleanup, ptr null }]
 define void @setup() {
   call void @__quantum__qis__x__body(ptr null)
@@ -129,6 +129,7 @@ attributes #0 = { "entry_point" "qir_profiles"="adaptive_profile" }
     auto sessionOwner = value(qir::JitSession::create(
         ir, "static-lifecycle", qir::Execution::Sampling, 42, &sink));
     auto& session = *sessionOwner;
+    EXPECT_FALSE(session.canShareCompiledCode());
     EXPECT_EQ(value(session.run()), 1);
   }).get();
   EXPECT_EQ(sink.str(), "OUTPUT\tBOOL\ttrue\nOUTPUT\tBOOL\tfalse\n");
