@@ -2279,8 +2279,8 @@ The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb")
           R"pb(Lower this program to QIR for the requested profile.
 
 Entry results may be direct measurements or CBit registers. Adaptive Profile
-also supports computed Boolean (``i1``) results. Other scalar outputs are
-unsupported. The generated QIR returns a zero execution status.
+also records Boolean (``i1``) and integer (``i64``) scalars.
+The generated QIR returns a zero execution status.
 Both profiles lower supported controls, inverses, and powers on individual operations.
 Base requires straight-line quantum operations. Adaptive retains loops and promotes
 eligible classical memory to SSA values. Use ``compile_program`` to inline calls

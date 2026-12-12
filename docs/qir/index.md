@@ -265,9 +265,11 @@ program. To inspect more of the QIR output, capture its textual output stream.
 The stream includes labels, array and tuple structure, other recorded scalar
 values, and boundaries between shots.
 
-Adaptive compilation records computed Boolean results directly. For classical
-registers, it preserves both result order and the values at the time they were
-read. Registers containing only measurements can use QIR result arrays when
+Adaptive compilation records Boolean and 64-bit integer scalars directly. DDSIM
+prints each integer as a signed decimal value in the captured stream. For
+example, an OpenQASM `uint[64]` with all bits set prints as `-1`. For classical
+registers, the compiler preserves result order and the values at the time they
+were read. Registers containing only measurements can use QIR result arrays when
 stores can be combined safely; computed values and runtime-indexed stores use
 Boolean storage by default. If the target supports QIR 2.1 arrays and writable
 Results, the compiler can also use a Result array for a register that contains
@@ -332,13 +334,12 @@ declaration is reported with its actual and accepted LLVM function types.
 
 QC-to-QIR conversion records direct measurement and CBit-register returns in
 source order, including repetitions, and emits exit code 0 for successful
-execution. Adaptive Profile also records computed Boolean (`i1`) results
-directly, without output-register storage. Other entry results are unsupported,
-including a constant-zero `i64`: explicit QC and QCO returns are program data,
-never exit codes. Programs without results use a void QC or QCO entry function.
-These requirements apply with and without a target. Keep other classical
-temporaries local, or use OpenQASM or jeff interchange for wider scalar program
-outputs.
+execution. Adaptive Profile also records Boolean (`i1`) and integer (`i64`)
+scalars. Integer output requires a target with integer computation support. MQT
+Core declares the widths used for computation. If the program uses no such
+width, it declares `i64` for the recorder. Explicit QC and QCO returns are
+program data. Programs without results use a void QC or QCO entry function. Use
+OpenQASM or jeff interchange for other scalar output types.
 
 Base Profile requires every recorded bit to come from a measurement. Static QIR
 Results have no specified initial value. When a read or output can observe an

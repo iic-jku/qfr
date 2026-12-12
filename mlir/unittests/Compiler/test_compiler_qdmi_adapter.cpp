@@ -1654,7 +1654,7 @@ TEST(CompilerQDMIAdapterTest, NativeAliasQIRPreservesGlobalPhase) {
   EXPECT_NEAR(std::abs(state[1] - 1.), 0., 1e-12);
 }
 
-TEST(CompilerQDMIAdapterTest, RejectsScalarQIROutputs) {
+TEST(CompilerQDMIAdapterTest, AcceptsI64OutputsInAdaptiveQIR) {
   const auto device = openTwoQubitDdsimDevice();
   for (const auto value : {0, 7}) {
     SCOPED_TRACE(value);
@@ -1665,12 +1665,10 @@ TEST(CompilerQDMIAdapterTest, RejectsScalarQIROutputs) {
     MQT_ASSERT_SUCCESS(scalar);
     auto compiled = mlir::compileProgram(scalar->copy(), device,
                                          QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING);
-    ASSERT_FALSE(static_cast<bool>(compiled));
-    llvm::consumeError(compiled.takeError());
-    for (const auto profile :
-         {mlir::QIRProfile::Base, mlir::QIRProfile::Adaptive}) {
-      EXPECT_TRUE(mlir::failed(scalar->copy().intoQIR(profile)));
-    }
+    MQT_ASSERT_SUCCESS(compiled);
+    EXPECT_TRUE(mlir::failed(scalar->copy().intoQIR(mlir::QIRProfile::Base)));
+    EXPECT_TRUE(
+        mlir::succeeded(scalar->copy().intoQIR(mlir::QIRProfile::Adaptive)));
   }
   for (const auto width : {32, 64}) {
     SCOPED_TRACE(width);
@@ -1679,14 +1677,13 @@ TEST(CompilerQDMIAdapterTest, RejectsScalarQIROutputs) {
     MQT_ASSERT_SUCCESS(qc);
     auto qco = std::move(*qc).intoQCO();
     ASSERT_TRUE(mlir::succeeded(qco));
-    auto rejected = mlir::compileProgram(qco->copy(), device,
+    auto compiled = mlir::compileProgram(qco->copy(), device,
                                          QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE);
-    ASSERT_FALSE(static_cast<bool>(rejected));
-    llvm::consumeError(rejected.takeError());
+    EXPECT_EQ(llvm::errorToBool(compiled.takeError()), width == 32);
     auto portable = std::move(*qco).intoQC();
     ASSERT_TRUE(mlir::succeeded(portable));
     auto qir = std::move(*portable).intoQIR(mlir::QIRProfile::Adaptive);
-    EXPECT_TRUE(mlir::failed(qir));
+    EXPECT_EQ(mlir::succeeded(qir), width == 64);
   }
 }
 

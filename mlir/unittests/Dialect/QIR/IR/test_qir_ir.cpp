@@ -1146,6 +1146,29 @@ TEST_F(QIRTest, OutputLabelPointerDoesNotRequireArrays) {
             0);
 }
 
+TEST_F(QIRTest, IntegerOutputUsesComputationWidths) {
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
+    llvm.mlir.global internal constant @label("n\00")
+    llvm.func @__quantum__rt__int_record_output(i64, !llvm.ptr)
+    llvm.func @main() -> i64 attributes {passthrough = ["entry_point"]} {
+      %label = llvm.mlir.addressof @label : !llvm.ptr
+      %one = llvm.mlir.constant(1 : i32) : i32
+      %sum = llvm.add %one, %one : i32
+      %output = llvm.sext %sum : i32 to i64
+      %zero = llvm.mlir.constant(0 : i64) : i64
+      llvm.call @__quantum__rt__int_record_output(%output, %label) : (i64, !llvm.ptr) -> ()
+      llvm.call @__quantum__rt__int_record_output(%zero, %label) : (i64, !llvm.ptr) -> ()
+      llvm.return %zero : i64
+    }
+  })mlir",
+                                              context.get());
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(attachQIRMetadata(*moduleOp, QIRProfile::Adaptive)));
+  const auto flag = findModuleFlag(*moduleOp, "int_computations");
+  ASSERT_TRUE(flag);
+  EXPECT_EQ(flag.getValue(), Builder(context.get()).getStrArrayAttr({"i32"}));
+}
+
 TEST_F(QIRTest, DerivesAdaptiveClassicalCapabilities) {
   OpBuilder builder(context.get());
   const auto location = builder.getUnknownLoc();

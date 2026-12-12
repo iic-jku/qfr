@@ -59,7 +59,6 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -981,35 +980,35 @@ TEST_F(QCToQIRAdaptiveNativeTest, RejectsHelperLocalClassicalResources) {
   }
 }
 
-TEST_F(QCToQIRAdaptiveNativeTest, RejectsUnsupportedEntryOutputs) {
-  const std::array names{
-      "selected register",
-      "zero scalar",
-      "nonzero scalar",
-  };
-  for (uint32_t shape = 0; shape < names.size(); ++shape) {
-    SCOPED_TRACE(names[shape]);
-    qc::QCProgramBuilder builder(&context);
-    builder.initialize();
-    SmallVector<Value> outputs;
-    if (shape == 0) {
-      auto first = builder.allocClassicalBitRegister(1);
-      auto second = builder.allocClassicalBitRegister(1);
-      outputs.push_back(arith::SelectOp::create(
-          builder, builder.boolConstant(true), first, second));
-    } else {
-      outputs.push_back(builder.intConstant(shape == 1 ? 0 : 7));
-    }
+TEST_F(QCToQIRAdaptiveNativeTest, RejectsSelectedRegisterOutput) {
+  qc::QCProgramBuilder builder(&context);
+  builder.initialize();
+  auto first = builder.allocClassicalBitRegister(1);
+  auto second = builder.allocClassicalBitRegister(1);
+  auto selected = arith::SelectOp::create(builder, builder.boolConstant(true),
+                                          first, second);
+  auto moduleOp = builder.finalize(selected.getResult());
+  ASSERT_TRUE(moduleOp);
+  expectConversionFailure(*moduleOp,
+                          "QIR entry return supports only direct "
+                          "measurements and CBit allocations",
+                          runQCToQIRAdaptiveConversionSimple);
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
+}
 
-    auto module = builder.finalize(outputs);
-    ASSERT_TRUE(module);
-    ASSERT_TRUE(succeeded(verify(*module)));
-    expectConversionFailure(*module,
-                            "QIR entry return supports only direct "
-                            "measurements and CBit allocations",
-                            runQCToQIRAdaptiveConversionSimple);
-    EXPECT_TRUE(succeeded(verify(*module)));
-  }
+TEST_F(QCToQIRAdaptiveNativeTest, RequiresIntegerCapabilityForConstantOutput) {
+  qc::QCProgramBuilder builder(&context);
+  builder.initialize();
+  auto moduleOp = builder.finalize(builder.intConstant(0));
+  ASSERT_TRUE(moduleOp);
+  const auto target = llvm::cantFail(
+      CompilerTarget::create(1, CompilerTarget::Connectivity::allToAll(),
+                             CompilerTarget::NativeOperations::unrestricted()));
+  const auto payload = llvm::cantFail(PayloadSpecification::create(
+      {.id = "qir", .version = "2.1", .profile = "adaptive"}, {}));
+  attachTargetEnvironment(*moduleOp, TargetEnvironment(target, payload));
+  expectConversionFailure(*moduleOp, "qir.int-computations",
+                          runQCToQIRAdaptiveConversionSimple);
 }
 
 TEST_F(QCToQIRAdaptiveNativeTest, PreservesOutputOrderMultiplicityAndLabels) {
