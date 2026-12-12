@@ -156,6 +156,31 @@ module {
                    "10");
 }
 
+TEST(QuakeImport, AppliesEachControlPolarityToItsWholeOperand) {
+  expectQuakeShots(R"mlir(
+module {
+  func.func @kernel() attributes {"cudaq-entrypoint"} {
+    %a = "quake.alloca"() : () -> !quake.ref
+    %b = "quake.alloca"() : () -> !quake.ref
+    %on = "quake.alloca"() : () -> !quake.ref
+    %offB = "quake.alloca"() : () -> !quake.ref
+    %offA = "quake.alloca"() : () -> !quake.ref
+    %pair = "quake.concat"(%a, %b) : (!quake.ref, !quake.ref) -> !quake.veq<?>
+    "quake.x"(%pair, %on) <{negated_qubit_controls = array<i1: true>, operandSegmentSizes = array<i32: 0, 1, 1>}> : (!quake.veq<?>, !quake.ref) -> ()
+    "quake.x"(%b) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+    "quake.x"(%pair, %offB) <{negated_qubit_controls = array<i1: true>, operandSegmentSizes = array<i32: 0, 1, 1>}> : (!quake.veq<?>, !quake.ref) -> ()
+    "quake.swap"(%a, %b) <{operandSegmentSizes = array<i32: 0, 0, 2>}> : (!quake.ref, !quake.ref) -> ()
+    "quake.x"(%pair, %offA) <{negated_qubit_controls = array<i1: true>, operandSegmentSizes = array<i32: 0, 1, 1>}> : (!quake.veq<?>, !quake.ref) -> ()
+    %m0 = "quake.mz"(%on) : (!quake.ref) -> !cc.measure_handle
+    %m1 = "quake.mz"(%offB) : (!quake.ref) -> !cc.measure_handle
+    %m2 = "quake.mz"(%offA) : (!quake.ref) -> !cc.measure_handle
+    return
+  }
+}
+)mlir",
+                   "100");
+}
+
 TEST(QuakeImport, RejectsUnsupportedEffects) {
   auto program = mlir::QCProgram::fromQuakeString(R"mlir(
 module {
