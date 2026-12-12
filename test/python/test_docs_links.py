@@ -29,7 +29,7 @@ def check_links() -> Callable[[Path], list[str]]:
     Returns:
         The link-checking function from the source checkout.
     """
-    module = runpy.run_path(str(Path(__file__).parents[2] / "scripts" / "check_docs_links.py"))
+    module = runpy.run_path(str(Path(__file__).parents[2] / "docs" / "_ext" / "html_links.py"))
     return cast("Callable[[Path], list[str]]", module["check_links"])
 
 

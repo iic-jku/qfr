@@ -26,7 +26,7 @@ jobs:
       additional-docs-files: >-
         ["{CHANGELOG,UPGRADING}.md", ".github/SUPPORT.md", "doxygen/**", "json/sc/**",
          "mlir/CMakeLists.txt", "mlir/{bench,include,lib,tools}/**", "vendor/**/include/**",
-         "vendor/catalyst/*/LICENSE", "scripts/{check_docs_links,check_wheel_runtime}.py"]
+         "vendor/catalyst/*/LICENSE", "scripts/check_wheel_runtime.py"]
       additional-cd-files: >-
         [".github/workflows/ci.yml", "**/CMakeLists.txt", "!{test,mlir/unittests}/**/CMakeLists.txt",
          "cmake/**", "pyproject.toml", "scripts/check_wheel_runtime.py", "docs/cpp_api.md"]

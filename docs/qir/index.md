@@ -344,7 +344,7 @@ Base Profile requires every recorded bit to come from a measurement. Static QIR
 Results have no specified initial value. When a read or output can observe an
 initial zero, Adaptive compilation initializes the register in Boolean storage
 or writes zero to the Result slots. The compiler uses the optional
-[writable results extension](https://github.com/qir-alliance/qir-spec/blob/main/specification/profiles/Adaptive_Profile.md#bullet-12-writable-measurement-results)
+[writable results extension](https://github.com/qir-alliance/qir-spec/blob/main/specification/profiles/Adaptive_Profile.md#user-content-bullet-12-writable-measurement-results)
 only when the target accepts QIR 2.1 and explicitly supports both
 `qir.writable-results` and `qir.arrays`. The latter capability allows the
 compiler to record the returned register as a Result array.
@@ -371,11 +371,11 @@ runtime calls still fail. Authored programs without version flags are accepted;
 their runtime declarations still undergo the same type checks.
 
 Classical array copies require ranked memrefs. Fixed contiguous copies use
-[LLVM array loads and stores](https://github.com/qir-alliance/qir-spec/blob/2.1/specification/Memory_Management.md#supported-llvm-array-operations);
+[LLVM array loads and stores](https://github.com/qir-alliance/qir-spec/blob/2.1/specification/Memory_Management.md#user-content-supported-llvm-array-operations);
 other layouts use loops and require the corresponding backwards-branching
 capability. Math operations such as `sqrt` lower to LLVM intrinsics. DDSIM
 executes these intrinsics, but they are outside the
-[floating-point instructions required by QIR](https://github.com/qir-alliance/qir-spec/blob/2.1/specification/profiles/Adaptive_Profile.md#classical-instructions).
+[floating-point instructions required by QIR](https://github.com/qir-alliance/qir-spec/blob/2.1/specification/profiles/Adaptive_Profile.md#user-content-classical-instructions).
 Check the backend's extensions when using these operations.
 
 MQT Core provides dedicated QIS functions for variants with one or two control

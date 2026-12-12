@@ -88,7 +88,7 @@ Use the C++ libraries or work on the MLIR compiler infrastructure.
   [Native runtime quickstart](cpp_api.md#use-the-wheels-native-runtime)
 - **Guide:** [C++ compilation](mlir/target_compilation.md#c-source-tree-api) and
   [compiler development](development.md#mlir)
-- **API:** {doc}`C++ reference <cpp_api>` and
+- **API:** {doc}`C and C++ reference <cpp_api>` and
   {doc}`MLIR dialects and passes <mlir/index>`
 :::
 

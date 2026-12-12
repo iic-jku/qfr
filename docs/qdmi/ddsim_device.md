@@ -116,11 +116,11 @@ result-use and lifetime rules.
 
 ### Seeds and parallel execution
 
-For reproducible sampling, set `QDMI_DEVICE_JOB_PARAMETER_SEED` to a `uint32_t`.
-In Python, pass `seed=` and read the supplied value with `job.seed`. If the seed
-is absent, the device seeds the random-number generator from the system. The
-seed controls OpenQASM and QIR sampling. State extraction does not use this
-seed.
+For reproducible sampling, set {cpp-api:var}`QDMI_DEVICE_JOB_PARAMETER_SEED` to
+a `uint32_t`. In Python, pass `seed=` and read the supplied value with
+`job.seed`. If the seed is absent, the device seeds the random-number generator
+from the system. The seed controls OpenQASM and QIR sampling. State extraction
+does not use this seed.
 
 Terminal sampling uses one simulation for all shots. QCO programs can share work
 before measurements and resets in function calls, loops, conditionals, and index
