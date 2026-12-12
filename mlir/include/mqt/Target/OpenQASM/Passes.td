@@ -15,11 +15,12 @@ def PrepareOpenQASMExport
     : Pass<"mqt-prepare-openqasm-export", "mlir::ModuleOp"> {
   let summary = "Inline helper functions and fold array views for OpenQASM";
   let description = [{
-    Inlines every function called from the program entry point that cannot
-    become an OpenQASM gate definition, then rewrites array accesses through
-    views to their underlying allocations. OpenQASM 3 keeps reusable gate
-    definitions and promotes classical memory exposed by inlining; OpenQASM 2
-    inlines every defined function. Global phases are left unchanged.
+    OpenQASM 3 keeps supported gate and classical subroutine definitions.
+    It inlines calls when it cannot prove that array arguments are initialized
+    and that each mutable argument is disjoint from the other arguments.
+    OpenQASM 2 inlines every defined function. Both versions fold array views
+    into accesses to the underlying storage and preserve global phases.
+    OpenQASM 3 also promotes classical memory exposed by inlining.
   }];
   let dependentDialects = ["mlir::affine::AffineDialect",
                            "mlir::arith::ArithDialect",

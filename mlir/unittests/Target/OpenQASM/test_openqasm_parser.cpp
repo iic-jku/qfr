@@ -638,10 +638,20 @@ if (int[2](value) == -1) {}
 
 TEST(OpenQASMFrontendTest, RejectsReservedWordsAsIdentifiers) {
   constexpr auto reservedWords = std::to_array<llvm::StringLiteral>({
-      "defcalgrammar", "def",     "cal",     "defcal",  "extern",
-      "box",           "let",     "end",     "return",  "pragma",
-      "readonly",      "mutable", "complex", "void",    "stretch",
-      "durationof",    "im",      "#dim",    "#pragma",
+      "defcalgrammar",
+      "cal",
+      "defcal",
+      "extern",
+      "box",
+      "let",
+      "end",
+      "pragma",
+      "complex",
+      "void",
+      "stretch",
+      "durationof",
+      "im",
+      "#pragma",
   });
   for (const auto keyword : reservedWords) {
     SCOPED_TRACE(keyword.str());
@@ -653,7 +663,16 @@ TEST(OpenQASMFrontendTest, RejectsReservedWordsAsIdentifiers) {
               std::string::npos);
   }
 
-  for (const auto* keyword : {"input", "array", "delay"}) {
+  for (const auto* keyword : {
+           "input",
+           "array",
+           "delay",
+           "def",
+           "return",
+           "readonly",
+           "mutable",
+           "#dim",
+       }) {
     SCOPED_TRACE(keyword);
     auto parsed = openqasm::frontend::parseOpenQASM(
         std::string("OPENQASM 3.1; int ") + keyword + " = 0;");

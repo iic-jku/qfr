@@ -37,8 +37,10 @@ namespace qc {
 ///
 /// The module must satisfy the QC program invariants, including a defined
 /// `mqt.entry_point`. Emission borrows the module. An attached `mqt.target_env`
-/// selects native gate names, alias phase corrections, and payload limits. The
-/// output stream receives text only after emission succeeds.
+/// selects native gate names, alias phase corrections, and payload limits.
+/// OpenQASM 3 can retain supported classical subroutines and borrowed array
+/// parameters alongside gate definitions. The output stream receives text only
+/// after emission succeeds.
 [[nodiscard]] LogicalResult emitOpenQASM(ModuleOp moduleOp,
                                          ProgramFormat format,
                                          llvm::raw_ostream& output);

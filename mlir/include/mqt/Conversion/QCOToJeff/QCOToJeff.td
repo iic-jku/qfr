@@ -29,7 +29,9 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     Fixed-size contiguous classical stack arrays become flat jeff arrays in
     row-major order. Views and copies are normalized before conversion;
     residual runtime safety assertions are rejected. Array lengths must fit
-    signed i32. Mutable array arguments in helpers remain unsupported.
+    signed i32. Helpers that borrow ranked arrays are inlined before view
+    normalization to preserve aliases and writes. Borrowed helper signatures
+    that remain after inlining are rejected; jeff has no reference-array ABI.
 
     Each static qubit uses a `jeff.qubit_alloc` with its site ID stored as
     decimal text in `mqt.static_site` metadata. Module `mqt.layout` metadata preserves placement and routing.

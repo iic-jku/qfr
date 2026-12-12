@@ -15,7 +15,20 @@
 
 #include "llvm/Support/SourceMgr.h"
 
+#include <cstdint>
+
 namespace mlir::openqasm::frontend::detail {
+
+/// A nonempty array selection along one dimension. A scalar selects one
+/// element.
+struct StaticArraySlice {
+  int64_t offset;
+  int64_t size;
+  int64_t stride;
+};
+
+/// Return true if the bounds or the strides prove the selections disjoint.
+[[nodiscard]] bool areDisjoint(StaticArraySlice lhs, StaticArraySlice rhs);
 
 [[nodiscard]] AnalysisResult
 analyzeSyntaxProgram(const SyntaxProgram& syntax,

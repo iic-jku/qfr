@@ -761,6 +761,63 @@ INSTANTIATE_TEST_SUITE_P(OpenQASMPrograms, OpenQASMJeffPipelineTest,
                          testing::ValuesIn(qasm::jeffCompatiblePrograms()),
                          openQASMProgramName);
 
+TEST_F(CompilerPipelineTest, ConstantSubroutineConditionsSurviveDefaultExport) {
+  for (const auto& [value, expected] :
+       std::array{std::pair{"true", "1"}, std::pair{"false", "0"}}) {
+    SCOPED_TRACE(value);
+    auto input = QCProgram::fromOpenQASMString(
+        std::string(R"qasm(OPENQASM 3.0;
+          def enabled(bool value) -> bool { return value; }
+          qubit q;
+          output bit result;
+          if (enabled()qasm") +
+        value + ")) { U(pi, 0, 0) q; } result = measure q;");
+    MQT_ASSERT_SUCCESS(input);
+    auto exported = runDefaultPipeline(CompilerInput{std::move(*input)},
+                                       ProgramFormat::OpenQASM3);
+    MQT_ASSERT_SUCCESS(exported);
+    auto reimported = QCProgram::fromOpenQASMString(
+        std::get<OpenQASMProgram>(*exported).source());
+    MQT_ASSERT_SUCCESS(reimported);
+    auto program = std::move(*reimported).intoQCO();
+    ASSERT_TRUE(mlir::succeeded(program));
+    auto outcomes =
+        qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
+    ASSERT_TRUE(succeeded(outcomes));
+    EXPECT_EQ(*outcomes, (std::map<std::string, size_t>{{expected, 1}}));
+  }
+}
+
+TEST_F(CompilerPipelineTest, SingleCleanupFoldsPromotedSubroutineConditions) {
+  auto program = QCOProgram::fromMLIRString(R"mlir(module {
+    func.func private @enabled(%value: i1) -> i1 { return %value : i1 }
+    func.func @main() -> i1 attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %false = arith.constant false
+      %storage = memref.alloca() : memref<1xi1>
+      memref.store %false, %storage[%zero] : memref<1xi1>
+      %value = memref.load %storage[%zero] : memref<1xi1>
+      %condition = func.call @enabled(%value) : (i1) -> i1
+      %q0 = qco.alloc : !qco.qubit
+      %q1 = qco.if %condition args(%arg0 = %q0) -> (!qco.qubit) {
+        %q2 = qco.x %arg0 : !qco.qubit
+        qco.yield %q2 : !qco.qubit
+      } else args(%arg0 = %q0) {
+        qco.yield %arg0 : !qco.qubit
+      }
+      %q2, %result = qco.measure %q1 : !qco.qubit
+      qco.sink %q2 : !qco.qubit
+      return %result : i1
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  ASSERT_TRUE(succeeded(program->cleanup()));
+  const auto outcomes =
+      qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
+  ASSERT_TRUE(succeeded(outcomes));
+  EXPECT_EQ(*outcomes, (std::map<std::string, size_t>{{"0", 1}}));
+}
+
 TEST_F(CompilerPipelineTest, CallerOwnedContextSupportsTextualInlining) {
   constexpr StringLiteral source = R"mlir(module {
     func.func private @flip(%q: !qco.qubit) -> !qco.qubit

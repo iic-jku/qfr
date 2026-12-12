@@ -39,6 +39,7 @@ using ScalarId = uint32_t;
 using ArrayId = uint32_t;
 using ConditionId = uint32_t;
 using StatementId = uint32_t;
+using SubroutineCallId = uint32_t;
 
 struct SourceLocation {
   std::string filename = "<input>";
@@ -104,6 +105,7 @@ enum class ScalarType : uint8_t {
 
 enum class ExpressionKind : uint8_t {
   Constant,
+  Call,
   GateParameter,
   Variable,
   ArrayLoad,
@@ -153,9 +155,11 @@ struct ScalarExpression {
   /// Zero denotes the default 64-bit machine integer type.
   unsigned integerWidth = 0;
   ConditionId condition = 0;
+  SubroutineCallId call = 0;
 };
 
 enum class BitVectorExpressionKind : uint8_t {
+  Call,
   ScalarCast,
   Constant,
   Register,
@@ -188,6 +192,7 @@ struct BitVectorExpression {
   ExpressionId scalar = 0;
   /// Empty for a whole-register read; otherwise in selection order.
   std::vector<BitReference> selection;
+  SubroutineCallId call = 0;
 };
 
 struct ScalarDeclaration {
@@ -203,6 +208,8 @@ struct ArrayDeclaration {
   std::vector<int64_t> shape;
   std::string name;
   SourceLocation location;
+  bool borrowed = false;
+  bool readonly = false;
 };
 
 enum class RegisterKind : uint8_t {
@@ -305,6 +312,85 @@ struct GateDefinition {
   SourceLocation location;
 };
 
+/// Inclusive bounds of a runtime-sized range in one array dimension.
+struct ArrayRange {
+  std::optional<ExpressionId> start;
+  std::optional<ExpressionId> stop;
+  ExpressionId step = 0;
+};
+
+struct ArraySizeQuery {
+  ArrayRange range;
+  int64_t extent = 0;
+  /// Used when extent is dynamic (-1).
+  ArrayId array = 0;
+  uint32_t dimension = 0;
+};
+
+/// A scalar index (size -2), fixed range, or runtime range (size -1).
+struct ArraySelection {
+  ExpressionId offset = 0;
+  int64_t size = -2;
+  int64_t stride = 1;
+  std::optional<ArrayRange> runtime;
+
+  [[nodiscard]] bool isScalar() const { return size == -2; }
+};
+
+struct ArrayCopySource {
+  ArrayId array = 0;
+  std::vector<ArraySelection> indices;
+};
+
+struct SubroutineArrayType {
+  bool readonly = false;
+  /// A #dim signature has the given rank and dynamic (-1) extents.
+  std::vector<int64_t> shape;
+};
+
+struct SubroutineType {
+  bool bitVector = false;
+  bool scalarBit = false;
+  ScalarType scalar = ScalarType::Int;
+  unsigned width = 0;
+  std::optional<SubroutineArrayType> array;
+};
+
+struct SubroutineParameter {
+  SubroutineType type;
+  /// ArrayId for a reference, RegisterId for a bit value, otherwise ScalarId.
+  uint32_t symbol = 0;
+};
+
+struct SubroutineDefinition {
+  std::string name;
+  std::vector<SubroutineParameter> parameters;
+  std::optional<SubroutineType> result;
+  std::vector<StatementId> body;
+  SourceLocation location;
+};
+
+struct SubroutineArgument {
+  bool bitVector = false;
+  /// ExpressionId, or BitVectorExpressionId for a bit value.
+  uint32_t value = 0;
+  std::optional<ArrayCopySource> array;
+};
+
+struct SubroutineCall {
+  uint32_t callee = 0;
+  std::vector<SubroutineArgument> arguments;
+  SourceLocation location;
+};
+
+struct SubroutineCallStatement {
+  SubroutineCallId call = 0;
+};
+
+struct ReturnStatement {
+  std::optional<SubroutineArgument> value;
+};
+
 struct DeclarationStatement {
   RegisterId reg = 0;
 };
@@ -335,33 +421,7 @@ struct ArrayAssignmentStatement {
   ArrayId array = 0;
   std::vector<ExpressionId> indices;
   ExpressionId value = 0;
-};
-
-/// Inclusive bounds of a runtime-sized range in one array dimension.
-struct ArrayRange {
-  std::optional<ExpressionId> start;
-  std::optional<ExpressionId> stop;
-  ExpressionId step = 0;
-};
-
-struct ArraySizeQuery {
-  ArrayRange range;
-  int64_t extent = 0;
-};
-
-/// A scalar index (size -2), fixed range, or runtime range (size -1).
-struct ArraySelection {
-  ExpressionId offset = 0;
-  int64_t size = -2;
-  int64_t stride = 1;
-  std::optional<ArrayRange> runtime;
-
-  [[nodiscard]] bool isScalar() const { return size == -2; }
-};
-
-struct ArrayCopySource {
-  ArrayId array = 0;
-  std::vector<ArraySelection> indices;
+  std::optional<ExpressionId> compoundLhs;
 };
 
 struct ArrayCopyStatement {
@@ -440,7 +500,7 @@ using StatementData = std::variant<
     BitAssignmentStatement, BitVectorAssignmentStatement, GateApplication,
     MeasurementStatement, ResetStatement, DelayStatement, BarrierStatement,
     IfStatement, ForStatement, WhileStatement, SwitchStatement, BreakStatement,
-    ContinueStatement>;
+    ContinueStatement, SubroutineCallStatement, ReturnStatement>;
 
 struct Statement {
   StatementData data;
@@ -470,6 +530,8 @@ struct TypedProgram {
   std::vector<ArraySizeQuery> arraySizeQueries;
   std::vector<RegisterDeclaration> registers;
   std::vector<GateDefinition> gates;
+  std::vector<SubroutineDefinition> subroutines;
+  std::vector<SubroutineCall> calls;
   std::vector<Statement> statements;
   std::vector<StatementId> body;
   std::vector<ProgramOutput> outputs;

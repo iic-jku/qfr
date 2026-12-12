@@ -107,6 +107,8 @@ decodeCodePoint(const char* position, const char* end) {
       .Case("include", TokenKind::Include)
       .Case("const", TokenKind::Const)
       .Case("array", TokenKind::Array)
+      .Case("readonly", TokenKind::Readonly)
+      .Case("mutable", TokenKind::Mutable)
       .Case("qubit", TokenKind::Qubit)
       .Case("qreg", TokenKind::Qreg)
       .Case("bit", TokenKind::Bit)
@@ -143,11 +145,12 @@ decodeCodePoint(const char* position, const char* end) {
       .Case("duration", TokenKind::Duration)
       .Case("true", TokenKind::True)
       .Case("false", TokenKind::False)
-      .Cases({"defcalgrammar", "def", "cal", "defcal"},
-             TokenKind::UnsupportedKeyword)
+      .Case("def", TokenKind::Def)
+      .Case("return", TokenKind::Return)
+      .Cases({"defcalgrammar", "cal", "defcal"}, TokenKind::UnsupportedKeyword)
       .Cases({"extern", "box", "let"}, TokenKind::UnsupportedKeyword)
-      .Cases({"end", "return"}, TokenKind::UnsupportedKeyword)
-      .Cases({"pragma", "readonly", "mutable"}, TokenKind::UnsupportedKeyword)
+      .Case("end", TokenKind::UnsupportedKeyword)
+      .Case("pragma", TokenKind::UnsupportedKeyword)
       .Cases({"complex", "void", "stretch"}, TokenKind::UnsupportedKeyword)
       .Cases({"durationof", "im"}, TokenKind::UnsupportedKeyword)
       .Default(TokenKind::Identifier);
@@ -467,9 +470,13 @@ Token Lexer::next() {
   size_t unsupportedHashKeywordWidth = 0;
   if (c == '#' && remaining >= 4 && StringRef(cur, 4) == "#dim" &&
       (remaining == 4 || !canContinueIdentifier(cur[4]))) {
-    unsupportedHashKeywordWidth = 4;
-  } else if (c == '#' && remaining >= 7 && StringRef(cur, 7) == "#pragma" &&
-             (remaining == 7 || !canContinueIdentifier(cur[7]))) {
+    cur += 4;
+    token.kind = TokenKind::Dim;
+    token.spelling = StringRef(start, 4);
+    return token;
+  }
+  if (c == '#' && remaining >= 7 && StringRef(cur, 7) == "#pragma" &&
+      (remaining == 7 || !canContinueIdentifier(cur[7]))) {
     unsupportedHashKeywordWidth = 7;
   }
   if (unsupportedHashKeywordWidth != 0) {
