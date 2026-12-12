@@ -16,6 +16,7 @@
 #include "gtest/gtest.h"
 
 #include "llvm/Support/Error.h"
+#include "llvm/Support/JSON.h"
 
 #include <string>
 #include <system_error>
@@ -56,6 +57,33 @@ TEST(RippleCarryAdder, ResolvesDefaultsAndExplicitParameters) {
   EXPECT_NE(caseId(defaults), caseId(selected));
   EXPECT_EQ(selected.options().method, RippleCarryAdderMethod::VBE);
   EXPECT_EQ(selected.options().kind, RippleCarryAdderKind::Half);
+}
+
+TEST(RippleCarryAdder, DescribesAndResolvesCarryIn) {
+  const auto schema = llvm::cantFail(llvm::json::parse(
+      llvm::cantFail(describeBenchmarkJSON("ripple-carry-adder"))));
+  const auto* parameters =
+      schema.getAsObject()->getObject("properties")->getObject("parameters");
+  ASSERT_NE(parameters, nullptr);
+  ASSERT_NE(parameters->get("if"), nullptr);
+  ASSERT_NE(parameters->get("then"), nullptr);
+  EXPECT_EQ(
+      *parameters->get("if"),
+      llvm::cantFail(llvm::json::parse(
+          R"({"properties":{"carry_in":{"const":true}},"required":["carry_in"]})")));
+  EXPECT_EQ(*parameters->get("then"),
+            llvm::cantFail(llvm::json::parse(
+                R"({"properties":{"kind":{"const":"full"}}})")));
+
+  const auto parsed = llvm::cantFail(parseInstanceSpecificationJSON(
+      R"({"schema_version":1,"benchmark":"ripple-carry-adder","parameters":{"addend":"11","accumulator":"00","carry_in":true}})"));
+  const auto manifest = llvm::cantFail(llvm::json::parse(parsed.manifestJSON));
+  EXPECT_EQ(manifest.getAsObject()->getObject("parameters")->getString("kind"),
+            "full");
+  EXPECT_EQ(manifest.getAsObject()
+                ->getObject("reference")
+                ->getString("success_outcome"),
+            "100");
 }
 
 TEST(RippleCarryAdder, RejectsInvalidParameters) {
