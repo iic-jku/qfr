@@ -40,6 +40,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
@@ -52,6 +53,7 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
@@ -60,7 +62,9 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <numeric>
+#include <random>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -3538,6 +3542,58 @@ TEST(OpenQASM3EmissionTest, RoundTripsOwnedArrayOutputs) {
     ASSERT_TRUE(snapshot);
     EXPECT_TRUE(snapshot.getCopy());
   }
+  PassManager convert(&context);
+  convert.addPass(createQCToQCO());
+  ASSERT_TRUE(succeeded(convert.run(*restored)));
+  std::mt19937_64 rng(42);
+  entry = mlir::mqt::getEntryPoint(*restored);
+  auto results = qco::simulateOutputs(entry, rng);
+  ASSERT_TRUE(succeeded(results));
+  ASSERT_EQ(results->size(), 5U);
+  EXPECT_TRUE(cast<BoolAttr>((*results)[0]).getValue());
+  auto array = cast<DenseElementsAttr>((*results)[1]);
+  EXPECT_EQ(array.getType(), type.getResult(1));
+  std::vector<int64_t> elements;
+  for (const auto& value : array.getValues<llvm::APInt>()) {
+    elements.push_back(value.getSExtValue());
+  }
+  EXPECT_EQ(elements, (std::vector<int64_t>{1, -2, -2, 1}));
+  auto empty = cast<DenseElementsAttr>((*results)[2]);
+  EXPECT_EQ(empty.getType(), type.getResult(2));
+  EXPECT_EQ(empty.getNumElements(), 0);
+  EXPECT_TRUE(cast<DenseBoolArrayAttr>((*results)[3])[0]);
+  EXPECT_TRUE(cast<DenseElementsAttr>((*results)[4]).getValues<bool>()[0]);
+  EXPECT_TRUE(failed(qco::sample(entry, 1, 42)));
+}
+
+TEST(OpenQASM3EmissionTest, ArrayResultsOutliveExecutions) {
+  MLIRContext context;
+  auto program = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3.0;
+    input float x;
+    output array[float, 1] a;
+    a[0] = x;
+  )qasm",
+                                           &context);
+  ASSERT_TRUE(program);
+  PassManager manager(&context);
+  manager.addPass(createQCToQCO());
+  ASSERT_TRUE(succeeded(manager.run(*program)));
+  auto entry = mlir::mqt::getEntryPoint(*program);
+  Builder builder(&context);
+  std::mt19937_64 rng(42);
+  const auto run = [&](double x) {
+    return qco::simulateOutputs(
+        entry, rng, {{entry.getArgument(0), builder.getF64FloatAttr(x)}});
+  };
+  auto first = run(0.5);
+  auto second = run(-0.25);
+  ASSERT_TRUE(succeeded(first));
+  ASSERT_TRUE(succeeded(second));
+  program = {};
+  EXPECT_EQ(cast<DenseElementsAttr>(first->front()).getValues<double>()[0],
+            0.5);
+  EXPECT_EQ(cast<DenseElementsAttr>(second->front()).getValues<double>()[0],
+            -0.25);
 }
 
 TEST(OpenQASM3EmissionTest, RejectsRepeatedRegisterResults) {

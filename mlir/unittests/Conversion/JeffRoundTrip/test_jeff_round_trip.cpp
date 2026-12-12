@@ -65,6 +65,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <random>
 #include <string>
 #include <utility>
 
@@ -544,8 +545,18 @@ TEST(JeffRoundTripRegressionTest, PreservesOpenQASMArrayOutputs) {
   ASSERT_TRUE(program);
   ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
   ASSERT_TRUE(succeeded(verify(*program)));
-  EXPECT_EQ(program->lookupSymbol<func::FuncOp>("main").getFunctionType(),
-            type);
+  auto entry = program->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(entry.getFunctionType(), type);
+  std::mt19937_64 rng(42);
+  auto outputs = qco::simulateOutputs(entry, rng);
+  ASSERT_TRUE(succeeded(outputs));
+  ASSERT_EQ(outputs->size(), 3U);
+  auto values = cast<DenseElementsAttr>((*outputs)[0]).getValues<int8_t>();
+  ASSERT_EQ(values.size(), 2U);
+  EXPECT_EQ(values[0], -7);
+  EXPECT_EQ(values[1], -7);
+  EXPECT_TRUE(cast<DenseBoolArrayAttr>((*outputs)[1])[0]);
+  EXPECT_EQ(cast<DenseElementsAttr>((*outputs)[2]).getNumElements(), 0);
 }
 
 TEST(JeffRoundTripRegressionTest, RejectsLossyArrayOutputs) {

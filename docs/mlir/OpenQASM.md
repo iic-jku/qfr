@@ -479,8 +479,19 @@ keep their incoming storage.
 
 Array outputs in jeff must have one dimension and use 8-, 16-, 32-, or 64-bit
 integers or 64-bit floats. This restriction preserves the shape and width on
-import. A Boolean array would be interpreted as a bit register. QIR conversion
-and binary sampling reject array outputs.
+import. A Boolean array would be interpreted as a bit register.
+
+To retrieve typed results in C++, call `mlir::qco::simulateOutputs(entry, rng)`
+on the QCO entry function. This runs one shot and returns a
+`FailureOr<std::vector<mlir::Attribute>>` in result order. Scalars use integer
+or floating-point attributes, bit registers use `DenseBoolArrayAttr` in index
+order, and arrays use `DenseElementsAttr` with the original shape and element
+type. The immutable results survive later shots and destruction of the program.
+Keep the owning `MLIRContext` alive while reading them.
+
+Binary sampling with `sample` or `sampleShots` rejects array outputs. See
+[QIR output recording](../qir/index.md#runtime-and-qis-compatibility) for the
+array types supported by Adaptive QIR.
 
 Qiskit and Base QIR export require array storage to be eliminated. Compiler
 cleanup promotes eligible arrays to scalar values and folds constants. With

@@ -114,6 +114,17 @@ simulate(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
          const DDArgumentBindings& argumentBindings = DDArgumentBindings(),
          const DDExecutionOptions& options = {});
 
+/// Execute one shot from the zero state and return classical results in order.
+///
+/// The caller's MLIR context owns the immutable attributes. They survive
+/// subsequent executions and destruction of the program. Scalars use integer
+/// or float attributes, bit registers use DenseBoolArrayAttr in index order,
+/// and array results use DenseElementsAttr with the original shape.
+FailureOr<std::vector<Attribute>> simulateOutputs(
+    func::FuncOp func, std::mt19937_64& rng,
+    const DDArgumentBindings& argumentBindings = DDArgumentBindings(),
+    const DDExecutionOptions& options = {});
+
 /// Simulate a zero-state QCO function without collapsing terminal
 /// measurements.
 ///

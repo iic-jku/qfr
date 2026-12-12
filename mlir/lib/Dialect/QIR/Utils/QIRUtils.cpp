@@ -430,6 +430,8 @@ void emitOutputRecording(OpBuilder& builder, Operation* anchor,
   LLVM::LLVMFuncOp baseArrayDec;
   LLVM::LLVMFuncOp adaptiveArrayDec;
   LLVM::LLVMFuncOp booleanDec;
+  LLVM::LLVMFuncOp integerDec;
+  LLVM::LLVMFuncOp doubleDec;
   for (const auto& output : outputs) {
     auto label = createLabel(output.label, true);
     if (const auto* result = std::get_if<Value>(&output.value)) {
@@ -438,6 +440,35 @@ void emitOutputRecording(OpBuilder& builder, Operation* anchor,
       } else {
         record(resultDec, QIR_RECORD_OUTPUT, {*result, label});
       }
+      continue;
+    }
+    if (const auto* array = std::get_if<const ArrayOutput*>(&output.value)) {
+      auto elements = ArrayRef<Value>((*array)->elements);
+      const auto emitDimension = [&](auto&& self, ArrayRef<int64_t> shape,
+                                     Value parent,
+                                     const std::string& path) -> void {
+        auto size = LLVM::ConstantOp::create(
+            builder, loc, builder.getI64IntegerAttr(shape.front()));
+        record(baseArrayDec, QIR_ARRAY_RECORD_OUTPUT, {size, parent});
+        for (int64_t index = 0; index < shape.front(); ++index) {
+          auto name = path + "_" + std::to_string(index);
+          auto child = createLabel(name);
+          if (shape.size() > 1) {
+            self(self, shape.drop_front(), child, name);
+            continue;
+          }
+          Value element = elements.front();
+          elements = elements.drop_front();
+          if (element.getType().isInteger(1)) {
+            record(booleanDec, QIR_BOOL_RECORD_OUTPUT, {element, child});
+          } else if (element.getType().isF64()) {
+            record(doubleDec, QIR_DOUBLE_RECORD_OUTPUT, {element, child});
+          } else {
+            record(integerDec, QIR_INT_RECORD_OUTPUT, {element, child});
+          }
+        }
+      };
+      emitDimension(emitDimension, (*array)->shape, label, output.label);
       continue;
     }
     const auto& reg = *std::get<const ClassicalRegister*>(output.value);

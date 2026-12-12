@@ -603,6 +603,11 @@ private:
       function.walk([&](Operation* operation) {
         if (auto call = dyn_cast<LLVM::CallOp>(operation)) {
           const auto name = call.getCallee();
+          if (name == QIR_INT_RECORD_OUTPUT) {
+            metadata.integerTypes.insert("i64");
+          } else if (name == QIR_DOUBLE_RECORD_OUTPUT) {
+            metadata.floatingTypes.insert("double");
+          }
           metadata.useWritableResults |= name == QIR_WRITE_RESULT;
           metadata.useDynamicQubit |=
               name == QIR_QUBIT_ALLOC || name == QIR_QUBIT_RELEASE ||
