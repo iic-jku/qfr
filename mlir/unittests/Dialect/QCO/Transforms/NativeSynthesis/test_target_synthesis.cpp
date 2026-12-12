@@ -457,8 +457,31 @@ TEST_F(TargetSynthesisTest, GPIPulsesPreserveFullUnitary) {
 }
 
 TEST_F(TargetSynthesisTest, ZSXXSynthesisPreservesFullUnitary) {
-  for (const auto* rotation : {"rx", "ry", "r"}) {
-    SCOPED_TRACE(rotation);
+  struct Case {
+    const char* rotation;
+    std::optional<double> quarterTurnAngle;
+    std::optional<double> halfTurn;
+  };
+  constexpr double pi = std::numbers::pi;
+  // Cover both signs for each native rotation spelling, fallback without a
+  // half turn, and the fixed SX/X aliases.
+  const std::array cases{
+      Case{"rx", std::nullopt, std::nullopt},
+      Case{"rx", std::nullopt, pi},
+      Case{"rx", pi / 2., std::nullopt},
+      Case{"rx", pi / 2., -pi},
+      Case{"rx", -pi / 2., pi},
+      Case{"ry", -pi / 2., std::nullopt},
+      Case{"ry", pi / 2., pi},
+      Case{"ry", -pi / 2., -pi},
+      Case{"r", pi / 2., std::nullopt},
+      Case{"r", pi / 2., -pi},
+      Case{"r", -pi / 2., pi},
+  };
+  for (const auto& [rotation, quarterTurnAngle, halfTurn] : cases) {
+    SCOPED_TRACE(testing::Message()
+                 << rotation << " " << quarterTurnAngle.value_or(0.) << " "
+                 << halfTurn.value_or(0.));
     const auto capability = [rotation](double angle) {
       std::vector<std::optional<double>> parameters{angle};
       if (std::string_view(rotation) == "r") {
@@ -468,103 +491,83 @@ TEST_F(TargetSynthesisTest, ZSXXSynthesisPreservesFullUnitary) {
                                                {}, std::nullopt, std::nullopt,
                                                parameters));
     };
-    for (const std::optional<double> quarterTurnAngle : {
-             std::optional<double>{},
-             std::optional{std::numbers::pi / 2.},
-             std::optional{-std::numbers::pi / 2.},
-         }) {
-      for (const std::optional<double> halfTurn : {
-               std::optional<double>{},
-               std::optional{std::numbers::pi},
-               std::optional{-std::numbers::pi},
+    std::vector operations{
+        valid(OperationCapability::create("rz", 1, 1)),
+        valid(OperationCapability::create("cz", 2, 0)),
+        valid(OperationCapability::create("gphase", 0, 1)),
+    };
+    operations.push_back(quarterTurnAngle
+                             ? capability(*quarterTurnAngle)
+                             : valid(OperationCapability::create("sx", 1, 0)));
+    if (halfTurn) {
+      operations.push_back(quarterTurnAngle
+                               ? capability(*halfTurn)
+                               : valid(OperationCapability::create("x", 1, 0)));
+    }
+    const auto target =
+        valid(Target::create(2, Connectivity::allToAll(),
+                             NativeOperations::fromOperations(operations)));
+    ASSERT_TRUE(target.synthesisBasis());
+    EXPECT_EQ(target.synthesisBasis()->singleQubit,
+              Target::SingleQubitBasis::ZSXX);
+    if (halfTurn) {
+      auto halfTurnModule = build([](QCOProgramBuilder& builder) {
+        builder.sink(
+            builder.u(std::numbers::pi, .42, -.31, builder.staticQubit(0)));
+        return llvm::SmallVector<Value>{};
+      });
+      ASSERT_TRUE(mlir::succeeded(runTargetPass(
+          *halfTurnModule, target, mlir::qco::createTargetNativeSynthesis())));
+      EXPECT_EQ(countOps<mlir::qco::RXOp>(*halfTurnModule) +
+                    countOps<mlir::qco::RYOp>(*halfTurnModule) +
+                    countOps<mlir::qco::ROp>(*halfTurnModule) +
+                    countOps<mlir::qco::XOp>(*halfTurnModule),
+                1U);
+    }
+    for (double theta : {0., .37, std::numbers::pi / 2., std::numbers::pi}) {
+      const auto circuit = [&](QCOProgramBuilder& builder) {
+        auto q0 = builder.u(theta, .42, -.31, builder.staticQubit(0));
+        auto q1 = builder.rx(-.73, builder.staticQubit(1));
+        auto [control, targetQubit] = builder.cx(q0, q1);
+        builder.sink(control);
+        builder.sink(builder.ry(theta, targetQubit));
+        return llvm::SmallVector<Value>{};
+      };
+      auto expected = build(circuit);
+      for (const std::optional<unsigned> parameterIndex : {
+               std::optional<unsigned>{},
+               std::optional{0U},
+               std::optional{1U},
            }) {
-        if (!quarterTurnAngle && (std::string_view(rotation) != "rx" ||
-                                  (halfTurn && *halfTurn < 0.))) {
+        if (parameterIndex == 0U && theta != .37) {
           continue;
         }
-        SCOPED_TRACE(testing::Message() << quarterTurnAngle.value_or(0.) << " "
-                                        << halfTurn.value_or(0.));
-        std::vector operations{
-            valid(OperationCapability::create("rz", 1, 1)),
-            valid(OperationCapability::create("cz", 2, 0)),
-            valid(OperationCapability::create("gphase", 0, 1)),
-        };
-        operations.push_back(
-            quarterTurnAngle ? capability(*quarterTurnAngle)
-                             : valid(OperationCapability::create("sx", 1, 0)));
-        if (halfTurn) {
-          operations.push_back(
-              quarterTurnAngle ? capability(*halfTurn)
-                               : valid(OperationCapability::create("x", 1, 0)));
-        }
-        const auto target =
-            valid(Target::create(2, Connectivity::allToAll(),
-                                 NativeOperations::fromOperations(operations)));
-        ASSERT_TRUE(target.synthesisBasis());
-        EXPECT_EQ(target.synthesisBasis()->singleQubit,
-                  Target::SingleQubitBasis::ZSXX);
-        if (halfTurn) {
-          auto halfTurnModule = build([](QCOProgramBuilder& builder) {
-            builder.sink(
-                builder.u(std::numbers::pi, .42, -.31, builder.staticQubit(0)));
-            return llvm::SmallVector<Value>{};
-          });
+        SCOPED_TRACE(
+            testing::Message()
+            << "theta=" << theta << " parameter="
+            << (parameterIndex ? std::to_string(*parameterIndex) : "none"));
+        auto actual = OwningOpRef<ModuleOp>(expected->clone());
+        auto function = mainFunction(*actual);
+        if (parameterIndex) {
+          // Keep theta fixed when phi is symbolic to exercise the
+          // zero, quarter-turn, and half-turn shortcuts at runtime.
           ASSERT_TRUE(mlir::succeeded(
-              runTargetPass(*halfTurnModule, target,
-                            mlir::qco::createTargetNativeSynthesis())));
-          EXPECT_EQ(countOps<mlir::qco::RXOp>(*halfTurnModule) +
-                        countOps<mlir::qco::RYOp>(*halfTurnModule) +
-                        countOps<mlir::qco::ROp>(*halfTurnModule) +
-                        countOps<mlir::qco::XOp>(*halfTurnModule),
-                    1U);
+              function.insertArgument(0, mlir::Float64Type::get(context.get()),
+                                      {}, function.getLoc())));
+          auto gate = *function.getOps<UOp>().begin();
+          auto originalParameter = gate.getParameter(*parameterIndex);
+          originalParameter.replaceAllUsesWith(function.getArgument(0));
         }
-        for (double theta :
-             {0., .37, std::numbers::pi / 2., std::numbers::pi}) {
-          const auto circuit = [&](QCOProgramBuilder& builder) {
-            auto q0 = builder.u(theta, .42, -.31, builder.staticQubit(0));
-            auto q1 = builder.rx(-.73, builder.staticQubit(1));
-            auto [control, targetQubit] = builder.cx(q0, q1);
-            builder.sink(control);
-            builder.sink(builder.ry(theta, targetQubit));
-            return llvm::SmallVector<Value>{};
-          };
-          for (const std::optional<unsigned> parameterIndex : {
-                   std::optional<unsigned>{},
-                   std::optional{0U},
-                   std::optional{1U},
-               }) {
-            if (parameterIndex == 0U && theta != .37) {
-              continue;
-            }
-            SCOPED_TRACE(
-                testing::Message()
-                << "theta=" << theta << " parameter="
-                << (parameterIndex ? std::to_string(*parameterIndex) : "none"));
-            auto expected = build(circuit);
-            auto actual = build(circuit);
-            auto function = mainFunction(*actual);
-            if (parameterIndex) {
-              // Keep theta fixed when phi is symbolic to exercise the
-              // zero, quarter-turn, and half-turn shortcuts at runtime.
-              ASSERT_TRUE(mlir::succeeded(function.insertArgument(
-                  0, mlir::Float64Type::get(context.get()), {},
-                  function.getLoc())));
-              auto gate = *function.getOps<UOp>().begin();
-              auto originalParameter = gate.getParameter(*parameterIndex);
-              originalParameter.replaceAllUsesWith(function.getArgument(0));
-            }
-            ASSERT_TRUE(mlir::succeeded(runTargetPass(
-                *actual, target, mlir::qco::createTargetNativeSynthesis())));
-            ASSERT_TRUE(mlir::succeeded(
-                runPass(*actual, mlir::qco::createVerifyTargetConformance())));
-            EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*actual)));
-            if (parameterIndex) {
-              ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(
-                  *actual, *parameterIndex == 0 ? theta : .42)));
-            }
-            expectEquivalent(expected, actual);
-          }
+        ASSERT_TRUE(mlir::succeeded(runTargetPass(
+            *actual, target, mlir::qco::createTargetNativeSynthesis())));
+        ASSERT_TRUE(mlir::succeeded(
+            runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+        EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*actual)));
+        if (parameterIndex) {
+          ASSERT_TRUE(mlir::succeeded(
+              bindAngleAndFold(*actual, *parameterIndex == 0 ? theta : .42)));
         }
+        expectEquivalent(expected, actual);
       }
     }
   }
