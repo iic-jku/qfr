@@ -30,7 +30,8 @@ void registerGHZ(const nb::module_& m) {
   nb::enum_<bench::GHZTopology>(m, "Topology",
                                 "Entangling topology for GHZ preparation.")
       .value("LINEAR", bench::GHZTopology::Linear)
-      .value("STAR", bench::GHZTopology::Star);
+      .value("STAR", bench::GHZTopology::Star)
+      .value("DYNAMIC_LINEAR", bench::GHZTopology::DynamicLinear);
   nb::enum_<bench::GHZBasis>(m, "Basis",
                              "Measurement basis for GHZ verification.")
       .value("Z", bench::GHZBasis::Z)
