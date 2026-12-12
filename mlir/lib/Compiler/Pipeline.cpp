@@ -443,8 +443,11 @@ void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
   default:
     return;
   }
+  // QCToQIR applies the attached phase policy after lowering modifiers.
+  // IQM JSON always discards global phases, regardless of the target.
   if (output == ProgramFormat::OpenQASM2 || output == ProgramFormat::IQMJSON ||
-      (environment != nullptr && environment->dropsGlobalPhases())) {
+      (output == ProgramFormat::OpenQASM3 && environment != nullptr &&
+       environment->dropsGlobalPhases())) {
     pm.addPass(mqt::createNormalizeGlobalPhases({.dropEntryPhase = true}));
   }
 }
