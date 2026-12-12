@@ -149,7 +149,7 @@ struct LoweringState {
   /// Immutable qubit reference buffers, in slot order.
   DenseMap<Value, SmallVector<Value>> referenceBuffers;
   /// Local tensors released at function return, in allocation order.
-  DenseMap<Region*, SmallVector<RegisterId>> localReferenceRegisters;
+  DenseMap<Region*, SmallVector<RegisterId>> registersToRelease;
 
   /// Original QC capture order for source and converted structured operations.
   DenseMap<Operation*, StructuredValues> structuredValues;
@@ -1202,11 +1202,11 @@ struct ConvertFuncReturnOp final : LoweringPattern<func::ReturnOp> {
         SinkOp::create(rewriter, op.getLoc(), qcoQubit);
       }
     }
-    for (auto reg : state.localReferenceRegisters[funcRegion]) {
+    for (auto reg : state.registersToRelease[funcRegion]) {
       qtensor::DeallocOp::create(rewriter, op.getLoc(),
                                  flushTensor(state, op, reg, rewriter));
     }
-    state.localReferenceRegisters.erase(funcRegion);
+    state.registersToRelease.erase(funcRegion);
     state.qubitMap.erase(funcRegion);
     state.tensorMap.erase(funcRegion);
     state.functionQubitArguments.erase(function);
@@ -1408,8 +1408,13 @@ struct ConvertMemRefAllocOp final : LoweringPattern<memref::AllocOp> {
 
     auto& state = getState();
     auto memref = op.getResult();
-    state.tensorMap[op->getParentRegion()][lookupRegisterId(state, memref)] =
-        alloc.getResult();
+    const auto reg = lookupRegisterId(state, memref);
+    auto* region = op->getParentRegion();
+    state.tensorMap[region][reg] = alloc.getResult();
+    // Entry-block storage can live until return. Its QTensor still needs a use.
+    if (isa<func::FuncOp>(op->getParentOp()) && !qc::hasLocalRelease(op)) {
+      state.registersToRelease[region].push_back(reg);
+    }
     // Source identity retained until all QC users are lowered.
 
     return success();
@@ -1449,7 +1454,7 @@ struct ConvertMemRefAllocaOp final : LoweringPattern<memref::AllocaOp> {
         qtensor::FromElementsOp::create(rewriter, op.getLoc(), qubits);
     tensor->setDiscardableAttrs(op->getDiscardableAttrDictionary());
     assignMappedTensor(state, op, reg, tensor.getResult());
-    state.localReferenceRegisters[op->getParentRegion()].push_back(reg);
+    state.registersToRelease[op->getParentRegion()].push_back(reg);
     // Source identity retained until all QC users are lowered.
     return success();
   }
@@ -1496,24 +1501,16 @@ struct ConvertQCDeallocOp final : LoweringPattern<DeallocOp> {
   LogicalResult matchAndRewrite(DeallocOp op,
                                 PatternRewriter& rewriter) const override {
     auto& state = getState();
-    auto& qubitMap = state.qubitMap[op->getParentRegion()];
-    auto* operation = op.getOperation();
-
-    auto qcQubit = op.getQubit();
-    if (mqt::preservesProgramQubits(op) &&
-        state.registerAccesses.contains(qcQubit)) {
-      // Program allocations share the reference buffer's function lifetime.
+    auto qubit = op.getQubit();
+    if (state.registerAccesses.contains(qubit)) {
+      // Release-order verification permits individual releases only through
+      // reference buffers. The tensor consumes these slots together at return.
       rewriter.eraseOp(op);
       return success();
     }
-    const SmallVector<Value, 1> qcQubits{qcQubit};
-    auto materialized = materializeQubits(state, operation, qcQubits, rewriter);
-
-    rewriter.replaceOpWithNewOp<SinkOp>(op, materialized.values.front());
-
-    // Retain the slot so deallocation does not shift the ordered map.
-    qubitMap[qcQubit] = nullptr;
-
+    auto& current = state.qubitMap[op->getParentRegion()][qubit];
+    rewriter.replaceOpWithNewOp<SinkOp>(op, current);
+    current = nullptr;
     return success();
   }
 };
@@ -2116,7 +2113,7 @@ static LogicalResult lowerToQCO(ModuleOp moduleOp) {
       required = llvm::any_of(operation->getOperandTypes(), isQCType) ||
                  state.functionQubitArguments.contains(
                      operation->getParentOfType<func::FuncOp>()) ||
-                 state.localReferenceRegisters.contains(region) ||
+                 state.registersToRelease.contains(region) ||
                  (it != state.qubitMap.end() && !it->second.empty());
     }
     if (operation->getDialect() == memrefDialect) {
