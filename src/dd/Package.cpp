@@ -49,7 +49,6 @@
 #include <limits>
 #include <map>
 #include <memory>
-#include <numeric>
 #include <random>
 #include <span>
 #include <string>
@@ -1352,22 +1351,65 @@ Expected<mEdge> Package::partialTrace(const mEdge& a,
     eliminatedBelow[q + 1] =
         eliminatedBelow[q] + static_cast<size_t>(eliminate[q]);
   }
-  auto const r = trace(a, eliminatedBelow);
-  return cn.lookup(r);
+  return cn.lookup(traceImpl(a, eliminatedBelow));
 }
-Expected<ComplexValue> Package::trace(const mEdge& a,
-                                      const std::size_t numQubits) {
-  if (a.isTerminal()) {
-    return static_cast<ComplexValue>(a.w);
-  }
+
+Expected<ComplexValue> Package::trace(const mEdge& a, size_t numQubits) {
   if (auto error = a.checkWidth(numQubits)) {
     return error;
   }
-  const auto width = a.minWidth();
-  std::vector<size_t> eliminatedBelow(width + 1);
-  std::iota(eliminatedBelow.begin(), eliminatedBelow.end(), size_t{0});
-  return trace(a, eliminatedBelow).w;
+  return traceImpl(a, {}).w;
 }
+
+mCachedEdge Package::traceImpl(const mEdge& root,
+                               std::span<const size_t> eliminatedBelow) {
+  // The mask is fixed for this call. Store each node without its incoming
+  // weight, including complete traces that can collide in the package cache.
+  llvm::SmallDenseMap<const mNode*, mCachedEdge> memo;
+  const auto visit = [&](const auto& self, const mEdge& edge) -> mCachedEdge {
+    const auto levels = edge.minWidth();
+    const auto through =
+        eliminatedBelow.empty() ? levels : eliminatedBelow[levels];
+    if (through == 0) {
+      return {edge.p, edge.w};
+    }
+    const auto complete = through == levels;
+    auto* node = edge.p;
+    if (complete) {
+      if (const auto* cached = matrixTrace.lookup(node)) {
+        return {cached->p, cached->w * edge.w};
+      }
+    }
+    if (const auto it = memo.find(node); it != memo.end()) {
+      return {it->second.p, it->second.w * edge.w};
+    }
+
+    mCachedEdge result{};
+    if (complete || through != eliminatedBelow[node->v]) {
+      const auto left = self(self, node->e[0]);
+      const auto right = self(self, node->e[3]);
+      // The remaining width can be zero when both operands are scalars.
+      const auto width = levels - through;
+      result =
+          add2(left, right, static_cast<Qubit>(width == 0 ? 0 : width - 1));
+      result.w = result.w / 2.;
+      if (complete) {
+        matrixTrace.insert(node, result);
+      }
+    } else {
+      std::array<mCachedEdge, NEDGE> children{};
+      std::ranges::transform(
+          node->e, children.begin(),
+          [&](const mEdge& child) { return self(self, child); });
+      result = makeDDNode(static_cast<Qubit>(node->v - through), children);
+    }
+    memo.try_emplace(node, result);
+    result.w = result.w * edge.w;
+    return result;
+  };
+  return visit(visit, root);
+}
+
 bool Package::isCloseToIdentity(const mEdge& m, const fp tol,
                                 const std::vector<bool>& garbage,
                                 const bool checkCloseToOne) {
@@ -1406,53 +1448,6 @@ bool Package::isCloseToIdentity(const mEdge& m, const fp tol,
     pending.push_back(node->e[0].p);
   }
   return true;
-}
-
-mCachedEdge Package::trace(const mEdge& a,
-                           const std::span<const size_t> eliminatedBelow) {
-  const auto aWeight = static_cast<ComplexValue>(a.w);
-  if (aWeight.exactlyZero()) {
-    return mCachedEdge::zero();
-  }
-  if (dd::isIdentity(a)) {
-    return {a.p, aWeight};
-  }
-
-  const auto v = a.p->v;
-  const auto below = eliminatedBelow[v];
-  const auto through = eliminatedBelow[static_cast<size_t>(v) + 1];
-  if (through == 0) {
-    return {a.p, aWeight};
-  }
-
-  if (through != below) {
-    // Only complete traces are independent of the elimination mask.
-    const bool eliminateAll = through == static_cast<size_t>(v) + 1;
-    if (eliminateAll) {
-      if (const auto* r = getTraceComputeTable().lookup(a.p); r != nullptr) {
-        return {r->p, r->w * aWeight};
-      }
-    }
-
-    const auto nextLevel = static_cast<Qubit>(v == below ? 0 : v - below - 1);
-    auto r = add2(trace(a.p->e[0], eliminatedBelow),
-                  trace(a.p->e[3], eliminatedBelow), nextLevel);
-    r.w = r.w / 2.0;
-    if (eliminateAll) {
-      getTraceComputeTable().insert(a.p, r);
-    }
-    r.w = r.w * aWeight;
-    return r;
-  }
-
-  std::array<mCachedEdge, NEDGE> edge{};
-  std::ranges::transform(a.p->e, edge.begin(),
-                         [this, eliminatedBelow](const mEdge& e) {
-                           return trace(e, eliminatedBelow);
-                         });
-  auto r = makeDDNode(static_cast<Qubit>(v - below), edge);
-  r.w = r.w * aWeight;
-  return r;
 }
 mEdge Package::makeIdent() { return mEdge::one(); }
 mEdge Package::createInitialMatrix(const std::vector<bool>& ancillary) {
