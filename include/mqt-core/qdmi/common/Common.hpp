@@ -398,6 +398,8 @@ constexpr auto toString(const QDMI_Device_Session_Parameter param) -> const
     return "PASSWORD";
   case QDMI_DEVICE_SESSION_PARAMETER_PROJECTID:
     return "PROJECT ID";
+  case QDMI_DEVICE_SESSION_PARAMETER_BACKEND:
+    return "BACKEND";
   case QDMI_DEVICE_SESSION_PARAMETER_CHILDDEVICE:
     return "CHILD DEVICE";
   case QDMI_DEVICE_SESSION_PARAMETER_MAX:

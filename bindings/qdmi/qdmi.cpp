@@ -108,18 +108,21 @@ qdmi::SessionConfig makeDriverSessionConfig(
   return config;
 }
 
-[[nodiscard]] auto makeDeviceSessionJson(
-    const std::optional<std::string>& baseUrl,
-    const std::optional<std::string>& token,
-    const std::optional<std::filesystem::path>& authFile,
-    const std::optional<std::string>& authUrl,
-    const std::optional<std::string>& username,
-    const std::optional<std::string>& password,
-    const std::optional<std::string>& projectId,
-    const std::optional<std::string>& deviceConfig,
-    const std::optional<std::filesystem::path>& deviceConfigFile,
-    std::optional<uint64_t> requestTimeoutMs,
-    const std::optional<SessionParameterMap>& customParameters) -> std::string {
+[[nodiscard]] auto
+openBuiltinDevice(const std::string& deviceId,
+                  const std::optional<std::filesystem::path>& driverPath,
+                  const std::optional<std::string>& baseUrl,
+                  const std::optional<std::string>& token,
+                  const std::optional<std::filesystem::path>& authFile,
+                  const std::optional<std::string>& authUrl,
+                  const std::optional<std::string>& username,
+                  const std::optional<std::string>& password,
+                  const std::optional<std::string>& projectId,
+                  const std::optional<std::string>& backend,
+                  const std::optional<std::string>& deviceConfig,
+                  const std::optional<std::filesystem::path>& deviceConfigFile,
+                  std::optional<uint64_t> requestTimeoutMs,
+                  const std::optional<SessionParameterMap>& customParameters) {
   if (deviceConfig && deviceConfigFile) {
     throw nb::value_error(
         "device_config and device_config_file are mutually exclusive");
@@ -150,6 +153,7 @@ qdmi::SessionConfig makeDriverSessionConfig(
   setString("username", username);
   setString("password", password);
   setString("project-id", projectId);
+  setString("backend", backend);
   if (customParameters) {
     for (const auto& [slot, value] : *customParameters) {
       session[llvm::StringRef(qdmi::toString(slot)).lower()] = value;
@@ -172,10 +176,14 @@ qdmi::SessionConfig makeDriverSessionConfig(
     }
     session["device-config"] = llvm::json::Object{{"file", *path}};
   }
-  return session.empty()
-             ? std::string{}
-             : llvm::formatv("{0}", llvm::json::Value(std::move(session)))
-                   .str();
+  const auto config =
+      session.empty()
+          ? std::string{}
+          : llvm::formatv("{0}", llvm::json::Value(std::move(session))).str();
+  const nb::gil_scoped_release release;
+  return invoke([&] {
+    return qdmi::builtin_driver::openDevice(deviceId, config, driverPath);
+  });
 }
 
 template <typename Query>
@@ -996,33 +1004,12 @@ when the custom slot is unsupported.)pb");
 The first call fixes the MQT Core QDMI driver configuration.)pb");
 
   builtinDriver.def(
-      "open_device",
-      [](const std::string& deviceId,
-         const std::optional<std::filesystem::path>& driverPath,
-         const std::optional<std::string>& baseUrl,
-         const std::optional<std::string>& token,
-         const std::optional<std::filesystem::path>& authFile,
-         const std::optional<std::string>& authUrl,
-         const std::optional<std::string>& username,
-         const std::optional<std::string>& password,
-         const std::optional<std::string>& projectId,
-         const std::optional<std::string>& deviceConfig,
-         const std::optional<std::filesystem::path>& deviceConfigFile,
-         std::optional<uint64_t> requestTimeoutMs,
-         const std::optional<SessionParameterMap>& customParameters) {
-        const auto config = makeDeviceSessionJson(
-            baseUrl, token, authFile, authUrl, username, password, projectId,
-            deviceConfig, deviceConfigFile, requestTimeoutMs, customParameters);
-        const nb::gil_scoped_release release;
-        return invoke([&] {
-          return qdmi::builtin_driver::openDevice(deviceId, config, driverPath);
-        });
-      },
-      "device_id"_a, nb::kw_only(), "driver_path"_a = std::nullopt,
-      "base_url"_a = std::nullopt, "token"_a = std::nullopt,
-      "auth_file"_a = std::nullopt, "auth_url"_a = std::nullopt,
-      "username"_a = std::nullopt, "password"_a = std::nullopt,
-      "project_id"_a = std::nullopt, "device_config"_a = std::nullopt,
+      "open_device", &openBuiltinDevice, "device_id"_a, nb::kw_only(),
+      "driver_path"_a = std::nullopt, "base_url"_a = std::nullopt,
+      "token"_a = std::nullopt, "auth_file"_a = std::nullopt,
+      "auth_url"_a = std::nullopt, "username"_a = std::nullopt,
+      "password"_a = std::nullopt, "project_id"_a = std::nullopt,
+      "backend"_a = std::nullopt, "device_config"_a = std::nullopt,
       "device_config_file"_a = std::nullopt,
       "request_timeout_ms"_a.noconvert() = nb::none(),
       "custom_parameters"_a.noconvert() = nb::none(),

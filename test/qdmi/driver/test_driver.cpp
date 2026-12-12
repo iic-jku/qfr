@@ -11,7 +11,6 @@
 #include "qdmi/QDMI.hpp"
 
 #include "Driver.hpp"
-#include "SessionConfig.hpp"
 #include "support/TestSupport.hpp"
 
 #include "gmock/gmock-matchers.h"
@@ -942,6 +941,7 @@ void registerSessionTestDevice() {
               .baseUrl = "registered-base",
               .token = "registered-token",
               .projectId = "registered-project",
+              .backend = "registered-backend",
               .custom1 = "registered-custom",
           },
   })));
@@ -1383,12 +1383,15 @@ TEST(DeviceRegistrationTest, FreshOpenCreatesDistinctSessions) {
   const auto first = value(qdmi::Session::openDevice("test.session-overrides"));
   const auto second = value(qdmi::builtin_driver::openDevice(
       "test.session-overrides",
-      R"({"request-timeout-ms":60000,"project-id":"experiment"})"));
-  EXPECT_THAT(value(first.getName()),
-              testing::HasSubstr(";project=registered-project;"));
-  EXPECT_THAT(value(second.getName()),
-              testing::HasSubstr(";project=experiment;"));
-  EXPECT_THAT(value(second.getName()), testing::HasSubstr(";timeout=60000"));
+      R"({"request-timeout-ms":60000,"project-id":"experiment","backend":"override-backend"})"));
+  const auto firstName = value(first.getName());
+  const auto secondName = value(second.getName());
+  EXPECT_THAT(firstName, testing::HasSubstr(";project=registered-project;"));
+  EXPECT_THAT(firstName, testing::HasSubstr(";backend=registered-backend;"));
+  EXPECT_THAT(firstName, testing::StartsWith("base=registered-base;"));
+  EXPECT_THAT(secondName, testing::HasSubstr(";project=experiment;"));
+  EXPECT_THAT(secondName, testing::HasSubstr(";timeout=60000"));
+  EXPECT_THAT(secondName, testing::StartsWith("base=override-backend;"));
   EXPECT_NE(first, second);
 }
 
@@ -1925,7 +1928,7 @@ TEST(DeviceRegistrationTest, RuntimeRegistrationsStayOutOfClientCatalog) {
   QDMI_session_free(existingSession);
 }
 
-TEST(DeviceSessionConfigTest, MovesAndBorrowsInlineConfiguration) {
+TEST(DeviceSessionConfigTest, PreservesAndBorrowsInlineConfiguration) {
   const auto library = std::make_shared<ChildDeviceAPI>();
   qdmi::DeviceSessionConfig config{
       .deviceConfiguration =
@@ -1936,12 +1939,12 @@ TEST(DeviceSessionConfigTest, MovesAndBorrowsInlineConfiguration) {
   const auto* const data =
       std::get<qdmi::InlineDeviceConfiguration>(*config.deviceConfiguration)
           .json.data();
-  const auto merged = qdmi::detail::mergeSessionConfig(std::move(config), {});
+  config.applyOverrides({});
   EXPECT_EQ(
-      std::get<qdmi::InlineDeviceConfiguration>(*merged.deviceConfiguration)
+      std::get<qdmi::InlineDeviceConfiguration>(*config.deviceConfiguration)
           .json.data(),
       data);
-  auto const deviceOwner = value(QDMI_Device_impl_d::create(*library, merged));
+  auto const deviceOwner = value(QDMI_Device_impl_d::create(*library, config));
   // The parent and both children borrow the same configuration buffer.
   EXPECT_THAT(library->custom1Data, testing::ElementsAre(data, data, data));
 }
@@ -1971,6 +1974,16 @@ TEST(DeviceSessionConfigTest, ReportsSkippedUnsupportedParameter) {
           testing::HasSubstr("[mqt-core] [info]"),
           testing::HasSubstr("Device session parameter BASE URL not supported "
                              "by device (skipped)")));
+}
+
+TEST(DeviceSessionConfigTest, RejectsUnsupportedBackendAndReleasesSession) {
+  ChildDeviceAPI library;
+  EXPECT_EQ(errorStatus([&] {
+              return QDMI_Device_impl_d::create(library,
+                                                {.backend = "unknown"});
+            }),
+            QDMI_ERROR_NOTSUPPORTED);
+  EXPECT_EQ(library.freedSessions, 1);
 }
 
 TEST(DeviceSessionConfigTest, OpenWithCustomParameters) {
