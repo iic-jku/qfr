@@ -410,7 +410,7 @@ static QIRProfile qirProfile(ProgramFormat output) {
 }
 
 void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
-                                       const TargetEnvironment* environment,
+                                       bool dropEntryPhase,
                                        MLIRContext& context) {
   switch (output) {
   case ProgramFormat::OpenQASM3:
@@ -443,11 +443,8 @@ void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
   default:
     return;
   }
-  // QCToQIR applies the attached phase policy after lowering modifiers.
-  // IQM JSON always discards global phases, regardless of the target.
   if (output == ProgramFormat::OpenQASM2 || output == ProgramFormat::IQMJSON ||
-      (output == ProgramFormat::OpenQASM3 && environment != nullptr &&
-       environment->dropsGlobalPhases())) {
+      dropEntryPhase) {
     pm.addPass(mqt::createNormalizeGlobalPhases({.dropEntryPhase = true}));
   }
 }
@@ -459,9 +456,14 @@ static bool lowersToQIR(ProgramFormat output) {
          output == ProgramFormat::IQMJSON;
 }
 
-/// Lower prepared QC for QIR-based output formats.
-static void populateExportLoweringPipeline(OpPassManager& pm,
-                                           ProgramFormat output) {
+/// Prepare QC for direct export. QIR lowering handles target phase policy.
+static void populateExportPipeline(OpPassManager& pm, ProgramFormat output,
+                                   const TargetEnvironment* environment,
+                                   MLIRContext& context) {
+  const bool dropEntryPhase = output == ProgramFormat::OpenQASM3 &&
+                              environment != nullptr &&
+                              environment->dropsGlobalPhases();
+  populateExportPreparationPipeline(pm, output, dropEntryPhase, context);
   if (lowersToQIR(output)) {
     populateQCToQIRPipeline(pm, qirProfile(output));
   }
@@ -529,9 +531,8 @@ FailureOr<CompilerProgram> exportQCProgram(QCProgram qc, ProgramFormat output,
   if (failed(runWithPassManager(
           moduleOp,
           [&](OpPassManager& pm) {
-            populateExportPreparationPipeline(pm, output, environment,
-                                              *moduleOp.getContext());
-            populateExportLoweringPipeline(pm, output);
+            populateExportPipeline(pm, output, environment,
+                                   *moduleOp.getContext());
           },
           "failed to export compiled QC", options))) {
     return failure();
@@ -631,12 +632,10 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
       return;
     }
     populateQCOToQCPipeline(pm);
-    populateExportPreparationPipeline(pm, output, environment,
-                                      *moduleOp.getContext());
+    populateExportPipeline(pm, output, environment, *moduleOp.getContext());
     if (openQASMOutput) {
       populateQCStructuralCleanupPipeline(pm);
     }
-    populateExportLoweringPipeline(pm, output);
   };
   if (failed(runWithPassManager(moduleOp, populate,
                                 "failed to compile the program", options,
