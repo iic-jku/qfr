@@ -216,7 +216,6 @@ LogicalResult PowOp::verifyRegions() {
 
 void PowOp::getLoweringPatterns(RewritePatternSet& results,
                                 MLIRContext* context) {
-  results.add(mqt::foldTrivialPower<UnitaryOpInterface, PowOp>);
   results.add<FoldPowIntoGate<detail::PatternOps>,
               mqt::MergeNestedPow<detail::PatternOps>, MoveCtrlOutsidePow,
               mqt::NegPowToInvPow<detail::PatternOps>>(context);
@@ -247,7 +246,8 @@ std::optional<DynamicMatrix> PowOp::getUnitaryMatrix(double p) {
   }
   if (getNumTargets() == 1) {
     if (auto gate = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*getBody())) {
-      if (const auto period = getFixedGatePowerPeriod(gate.getBaseSymbol())) {
+      if (const auto period =
+              getFixedGatePowerPeriod(gate->getName().stripDialect())) {
         p = std::remainder(p, static_cast<double>(period));
       }
     }

@@ -42,7 +42,8 @@
 
 namespace mlir::mqt {
 
-/// Fold a power modifier around one named gate into named gates.
+/// Erase a zero power or inline a unit power of any body. For a single
+/// named gate, use its exact period when known and apply these folds.
 ///
 /// - Fixed one-qubit gates: any constant or runtime exponent, using their exact
 ///   period and rotation axis
@@ -51,8 +52,6 @@ namespace mlir::mqt {
 /// - U gates: positive integral exponents
 /// - iSWAP: `xx_plus_yy(−r·π, 0)`
 /// - Identity and barrier: unchanged
-///
-/// Exponents equivalent to zero or one are left to `foldTrivialPower`.
 template <typename Ops>
 struct FoldPowIntoGate final : OpRewritePattern<typename Ops::PowOp> {
   using PowOp = typename Ops::PowOp;
@@ -88,21 +87,29 @@ struct FoldPowIntoGate final : OpRewritePattern<typename Ops::PowOp> {
 
   LogicalResult matchAndRewrite(PowOp op,
                                 PatternRewriter& rewriter) const override {
-    auto gate = getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (!gate) {
-      return failure();
-    }
-    auto* inner = gate.getOperation();
-    std::optional<double> exponent = op.getExponentValue();
-    const auto period = getFixedGatePowerPeriod(gate.getBaseSymbol());
-    if (exponent && period != 0U) {
-      exponent = std::remainder(*exponent, static_cast<double>(period));
-      if (*exponent == 0. || *exponent == 1. ||
-          (period == 2U && *exponent == -1.)) {
+    auto exponent = op.getExponentValue();
+    UnitaryOpInterface gate;
+    unsigned period = 0;
+    if (exponent != 0. && exponent != 1.) {
+      gate = getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
+      if (!gate) {
         return failure();
       }
+      // A call can have the same base symbol as a built-in gate.
+      period = getFixedGatePowerPeriod(gate->getName().stripDialect());
+      if (exponent && period != 0U) {
+        exponent = std::remainder(*exponent, static_cast<double>(period));
+      }
     }
-
+    if (exponent == 0.) {
+      rewriter.replaceOp(op, qubits(op).take_front(op->getNumResults()));
+      return success();
+    }
+    if (exponent == 1. || (period == 2U && exponent == -1.)) {
+      inlineModifierBody(op, *op.getBody(), qubits(op), rewriter);
+      return success();
+    }
+    auto* inner = gate.getOperation();
     if (isa<XOp, YOp, ZOp, HOp, SOp, SdgOp, TOp, TdgOp, SXOp, SXdgOp>(inner)) {
       return foldFixedGate(op, inner, exponent, period, rewriter);
     }
@@ -250,7 +257,7 @@ private:
     if (isa<ZOp, SOp, SdgOp, TOp, TdgOp>(gate)) {
       return done(POp::create(rewriter, loc, qubit, angle));
     }
-    // X, Y, H, SX, and SXdg have eigenvalues 1 and e^{iπ·period/2}.
+    // X, Y, H, SX, and SXdg have eigenvalues 1 and exp(i·scale).
     GPhaseOp::create(rewriter, loc,
                      rewriter.createOrFold<arith::MulFOp>(
                          loc, angle, constantFromScalar(rewriter, loc, 0.5)));
