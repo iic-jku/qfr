@@ -8,7 +8,7 @@
  * Licensed under the MIT License
  */
 
-/// @file Session.hpp
+/// @file Session.h
 /// QIR JIT session interface.
 
 #pragma once
@@ -17,8 +17,6 @@
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/ExecutionEngine/Orc/LLJIT.h"
-#include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -30,6 +28,11 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace llvm::orc {
+class LLJIT;
+class ThreadSafeModule;
+} // namespace llvm::orc
 
 namespace qir {
 
