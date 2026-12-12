@@ -223,12 +223,14 @@ def write_doxygen_header(doxygen: str, source_dir: Path) -> None:
     header.write_text(content, encoding="utf-8")
 
 
-def _stage_qdmi_headers(include_dir: Path, output: Path) -> None:
-    """Prepare a private copy of the installed QDMI headers for Doxygen."""
-    qdmi = shutil.copytree(include_dir.parent / "qdmi", output / "include" / "qdmi", copy_function=shutil.copyfile)
+def _stage_headers(include_dir: Path, output: Path) -> None:
+    """Keep headers under one root so Doxygen uses relative paths to distinguish files such as types.h."""
+    for headers in (include_dir, include_dir.parent / "qdmi"):
+        shutil.copytree(headers, output / "include" / headers.name, copy_function=shutil.copyfile)
+
     # Doxygen 1.9.8 reads the multiplication sign as a list marker. Remove
     # this reflow once QDMI keeps the inline expression on one line.
-    constants = qdmi / "constants.h"
+    constants = output / "include" / "qdmi" / "constants.h"
     text = constants.read_text(encoding="utf-8").replace(
         "`raw_value\n   * * scale_factor`", "`raw_value * scale_factor`"
     )
@@ -256,14 +258,9 @@ def build_doxygen(app: Sphinx) -> None:
         include_dir = Path(
             subprocess.check_output([sys.executable, "-m", "mqt.core", "--include-dir"], text=True).strip()
         )
-        _stage_qdmi_headers(include_dir, output)
+        _stage_headers(include_dir, output)
         write_doxygen_header(doxygen, app.srcdir)
-        subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
-            [doxygen, "Doxyfile"],
-            cwd=app.srcdir,
-            env={**os.environ, "MQT_CORE_DOCS_INCLUDE_DIR": include_dir.as_posix()},
-            check=True,
-        )
+        subprocess.run([doxygen, "Doxyfile"], cwd=app.srcdir, check=True)  # ruff:ignore[subprocess-without-shell-equals-true]
     except (OSError, subprocess.CalledProcessError) as error:
         msg = "Unable to generate the C and C++ API reference"
         raise ExtensionError(msg) from error
