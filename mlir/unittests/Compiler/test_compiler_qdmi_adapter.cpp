@@ -2303,6 +2303,9 @@ TEST(CompilerQDMIAdapterTest, DecodesCountsAndOrderedShots) {
             (std::map<std::string, size_t>{{"01", 4}}));
   EXPECT_EQ(llvm::cantFail(mlir::decodeCounts(counts, 3, 4)),
             (std::map<std::string, size_t>{{"100", 2}, {"101", 2}}));
+  EXPECT_EQ(llvm::cantFail(
+                mlir::decodeCounts({{"000", 0}, {"101", 4}}, std::nullopt, 4)),
+            (std::map<std::string, size_t>{{"101", 4}}));
   const std::vector<std::string> samples{"10 0", "000", "101"};
   EXPECT_EQ(llvm::cantFail(mlir::decodeShots(samples, 2, 3, layout)),
             (std::vector<std::string>{"01", "00", "01"}));
