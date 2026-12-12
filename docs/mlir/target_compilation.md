@@ -297,6 +297,11 @@ topology, preparation keeps the largest connected component, including any
 [virtual resonator connections](#resonator-mediated-compilation). Only the
 retained sites count toward the available qubit capacity.
 
+With a single-qubit synthesis basis, native synthesis replaces `rxx`, `ryy`,
+`rzx` and `rzz` at integer multiples of π by local gates and a global phase. For
+example, `rzz(π)` applies Z to both qubits with phase −π/2. At 2π only the phase
+π remains. A controlled `rz(2π)` applies Z to its control.
+
 The compiler can use a native two-qubit gate directly at a supported placement.
 To decompose a two-qubit operation, it needs a common entangling gate. On a
 sparse device, that gate must support the required angles in at least one

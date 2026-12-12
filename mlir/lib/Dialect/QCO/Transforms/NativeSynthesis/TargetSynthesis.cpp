@@ -13,6 +13,7 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
+#include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
@@ -778,6 +779,56 @@ NativeCostAnalysis::decompose(const Matrix4x4& matrix,
   return std::nullopt;
 }
 
+namespace {
+struct LocalRotation {
+  Matrix2x2 first = Matrix2x2::identity();
+  Matrix2x2 second = Matrix2x2::identity();
+  double phase = 0.;
+};
+} // namespace
+
+/// At k*pi, exp(-i*theta*P/2) is a product of local Paulis times a phase.
+///
+/// For a controlled rotation at 2*k*pi, the phase acts on the control.
+static std::optional<LocalRotation> localRotation(Operation* op) {
+  using enum mqt::PhaseGate;
+  if (isa<RXXOp, RYYOp, RZXOp, RZZOp>(op)) {
+    const auto angle = mqt::valueToConstantDouble(
+        cast<UnitaryOpInterface>(op).getParameter(0));
+    if (!angle) {
+      return std::nullopt;
+    }
+    const auto gate = mqt::classifyPhaseGate(*angle);
+    if (gate == Identity) {
+      return LocalRotation{.phase = -*angle / 2.};
+    }
+    if (gate == Z) {
+      const auto first = isa<RXXOp>(op)   ? XOp::getUnitaryMatrix()
+                         : isa<RYYOp>(op) ? YOp::getUnitaryMatrix()
+                                          : ZOp::getUnitaryMatrix();
+      return LocalRotation{
+          .first = first,
+          .second = isa<RZXOp>(op) ? XOp::getUnitaryMatrix() : first,
+          .phase = -*angle / 2.,
+      };
+    }
+    return std::nullopt;
+  }
+  auto* inner = singleControlledGate(op);
+  if (!isa_and_present<RXOp, RYOp, RZOp, POp>(inner)) {
+    return std::nullopt;
+  }
+  const auto angle = mqt::valueToConstantDouble(
+      cast<UnitaryOpInterface>(inner).getParameter(0));
+  if (angle && mqt::classifyPhaseGate(*angle) == Identity) {
+    if (!isa<POp>(inner) && mqt::classifyPhaseGate(*angle / 2.) == Z) {
+      return LocalRotation{.first = ZOp::getUnitaryMatrix()};
+    }
+    return LocalRotation{};
+  }
+  return std::nullopt;
+}
+
 /// Canonicalization can shorten native controlled U(pi/2, phi, lambda) to U2.
 static U2Op nativeControlledU2(Operation* operation,
                                const CompilerTarget& target,
@@ -802,6 +853,10 @@ NativeCostAnalysis::operationCost(UnitaryOpInterface operation,
                                   const CompilerTarget& target, Sites sites) {
   if (!operation.isSingleQubit() && !operation.isTwoQubit()) {
     return std::nullopt;
+  }
+  if (operation.isTwoQubit() && target.synthesisBasis() &&
+      localRotation(operation.getOperation())) {
+    return 0;
   }
   if (nativeOrientation(operation, target, sites) ||
       nativeControlledU2(operation, target, sites)) {
@@ -895,7 +950,6 @@ void NativeCostTracker::charge(size_t cost, size_t a, size_t b) {
 
 size_t NativeCostTracker::pendingCost(size_t a, size_t b) {
   const auto& run = runs_[a];
-  // Emission preserves a lone native gate, even if its matrix is local.
   return run.canFuse ? analysis_.runCost(run.matrix, run.separateCost, target_,
                                          std::array{
                                              target_.siteForVertex(a),
@@ -1123,6 +1177,24 @@ static LogicalResult synthesizeTargetOperation(
     bool canEmitRuntimeBranches, decomposition::SynthesisPhases& phases,
     bool& needsOrientation) {
   Operation* const operation = op.getOperation();
+  if (basis && op.isTwoQubit()) {
+    if (const auto local = localRotation(operation)) {
+      rewriter.setInsertionPoint(operation);
+      double phase = local->phase;
+      const auto emit = [&](Value qubit, const Matrix2x2& matrix) {
+        const auto result = decomposition::synthesizeUnitary1QEuler(
+            rewriter, op.getLoc(), qubit, matrix, /*runSize=*/0,
+            /*hasNonBasisGate=*/true, *basis);
+        phase += result->globalPhase;
+        return result->qubit;
+      };
+      const auto first = emit(op.getInputQubit(0), local->first);
+      const auto second = emit(op.getInputQubit(1), local->second);
+      decomposition::emitGPhaseIfNeeded(rewriter, op.getLoc(), phase, &phases);
+      rewriter.replaceOp(operation, ValueRange{first, second});
+      return success();
+    }
+  }
   if (const auto reverse = analysis.nativeOrientation(op, target, sites)) {
     if (*reverse) {
       reorderTwoQubitOperation(rewriter, op);

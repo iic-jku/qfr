@@ -1076,7 +1076,7 @@ TEST_F(TargetSynthesisTest, NativeCostSelectsCheapestAvailableEntangler) {
   }
 }
 
-TEST_F(TargetSynthesisTest, NativeCostPreservesSingletonNativeGates) {
+TEST_F(TargetSynthesisTest, NativeCostDistinguishesLocalAndNearLocalRotations) {
   const auto target = valid(
       Target::create(2, Connectivity::allToAll(),
                      NativeOperations::fromOperations({
@@ -1086,10 +1086,19 @@ TEST_F(TargetSynthesisTest, NativeCostPreservesSingletonNativeGates) {
                          valid(OperationCapability::create("cz", 2, 0)),
                          valid(OperationCapability::create("sqrt_iswap", 2, 0)),
                      })));
-  for (const bool followedByOneQubitGate : {false, true}) {
+  // Only an exact multiple of pi is local in isolation. Weyl fusion can
+  // drop a small residual rotation within its fidelity tolerance.
+  constexpr double pi = std::numbers::pi;
+  for (const auto& [angle, followedByOneQubitGate, expected] : {
+           std::tuple{pi, false, 0U},
+           std::tuple{pi + 1e-7, false, 1U},
+           std::tuple{pi + 1e-7, true, 0U},
+       }) {
+    SCOPED_TRACE(testing::Message()
+                 << angle - pi << ", trailing gate=" << followedByOneQubitGate);
     auto moduleOp = build([&](QCOProgramBuilder& builder) {
-      auto [a, b] = builder.rxx(std::numbers::pi, builder.staticQubit(0),
-                                builder.staticQubit(1));
+      auto [a, b] =
+          builder.rxx(angle, builder.staticQubit(0), builder.staticQubit(1));
       if (followedByOneQubitGate) {
         a = builder.h(a);
       }
@@ -1102,17 +1111,17 @@ TEST_F(TargetSynthesisTest, NativeCostPreservesSingletonNativeGates) {
       tracker.append(
           gate, llvm::ArrayRef(vertices).take_front(gate.isTwoQubit() ? 2 : 1));
       if (!followedByOneQubitGate) {
-        // RXX(pi) is local, but remains native unless another gate joins it.
         mlir::qco::NativeCostAnalysis analysis(2023);
         const auto swapCost =
             analysis.swapCost(target, std::array<Target::SiteId, 2>{0, 1});
         ASSERT_TRUE(swapCost);
-        EXPECT_EQ(tracker.swapCostAdjustment(0, 1, *swapCost), -1);
+        EXPECT_EQ(tracker.swapCostAdjustment(0, 1, *swapCost),
+                  -static_cast<int64_t>(expected));
       }
     }
     const auto score = tracker.score();
     ASSERT_TRUE(score);
-    EXPECT_EQ(score->first, followedByOneQubitGate ? 0U : 1U);
+    EXPECT_EQ(score->first, expected);
     ASSERT_TRUE(mlir::succeeded(runTargetPass(
         *moduleOp, target, mlir::qco::createTargetNativeSynthesis())));
     size_t emitted = 0;
@@ -1203,7 +1212,9 @@ TEST_F(TargetSynthesisTest,
       if (before) {
         a = builder.ry(0.37, a);
       }
-      std::tie(a, b) = builder.rxx(std::numbers::pi, a, b);
+      // Keep the isolated rotation entangling but within the fidelity
+      // tolerance of a local matrix when fused with a trailing gate.
+      std::tie(a, b) = builder.rxx(std::numbers::pi + 1e-7, a, b);
       if (!before) {
         a = builder.ry(0.37, a);
       }
