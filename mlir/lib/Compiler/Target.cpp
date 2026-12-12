@@ -1074,6 +1074,12 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
                    })) {
     singleQubit = SingleQubitBasis::GPI;
   }
+  const bool useSXdg =
+      !singleQubit && hasZRotation && supportsSingleQubitOp("sxdg", 0);
+  if (useSXdg) {
+    singleQubit = SingleQubitBasis::ZSXX;
+    hasHalfTurn = supports(GateKind::X);
+  }
   const bool xRotationViaHadamard =
       !singleQubit && hasZRotation && supportsSingleQubitOp("h", 0);
   if (xRotationViaHadamard) {
@@ -1090,6 +1096,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
       .hasHalfTurn = hasHalfTurn,
       .phaseRotation = phaseRotation,
       .xRotationViaHadamard = xRotationViaHadamard,
+      .useSXdg = useSXdg,
   };
 }
 
