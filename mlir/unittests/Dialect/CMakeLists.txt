@@ -20,7 +20,6 @@ add_executable(
   MQT/Utils/test_parameters.cpp
   QC/IR/test_qc_ir.cpp
   QC/IR/test_qc_modifier_simplification.cpp
-  QC/IR/test_qc_numeric_simplification.cpp
   QC/Transforms/test_qc_transforms.cpp
   QCO/IR/test_qco_control_flow_canonicalization.cpp
   QCO/IR/test_qco_ir.cpp

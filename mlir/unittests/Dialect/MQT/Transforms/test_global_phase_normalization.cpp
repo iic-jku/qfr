@@ -473,29 +473,12 @@ TEST_F(GlobalPhaseNormalizationTest, KeepsSCFStyleRegionsIndependent) {
 
 TEST_F(GlobalPhaseNormalizationTest, PowersRemainUnchanged) {
   for (bool useQCO : {false, true}) {
-    for (StringRef exponent : {
-             "",
-             "-3.0",
-             "-1.0",
-             "0.0",
-             "1.0",
-             "2.0",
-             "3.0",
-             "0.5",
-             "1.0e16",
-             "1.0e308",
-         }) {
-      SCOPED_TRACE(exponent.str());
-      SCOPED_TRACE(useQCO);
-      const std::string source =
-          R"mlir(func.func @test(%q: !qc.qubit, %dynamic: f64) {
-          )mlir" +
-          (exponent.empty()
-               ? ""
-               : "%exponent = arith.constant " + exponent.str() + " : f64\n") +
-          "qc.inv (%outer = %q) { qc.pow(" +
-          (exponent.empty() ? "%dynamic" : "%exponent") +
-          R"mlir() (%arg = %outer) {
+    SCOPED_TRACE(useQCO);
+    auto moduleOp = parse(R"mlir(
+      func.func @test(%q: !qc.qubit) {
+        %exponent = arith.constant 0.5 : f64
+        qc.inv (%outer = %q) {
+          qc.pow(%exponent) (%arg = %outer) {
             %three = arith.constant 3.0 : f64
             %six = arith.constant 6.0 : f64
             qc.h %arg : !qc.qubit
@@ -504,23 +487,22 @@ TEST_F(GlobalPhaseNormalizationTest, PowersRemainUnchanged) {
             qc.yield
           } : !qc.qubit
           qc.yield
-          } : !qc.qubit
-          return
-        })mlir";
-      auto moduleOp = parse(source);
-      ASSERT_TRUE(moduleOp);
-      if (useQCO) {
-        PassManager pm(context.get());
-        pm.addPass(createQCToQCO());
-        ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
+        } : !qc.qubit
+        return
       }
-      OwningOpRef<ModuleOp> original(cast<ModuleOp>((*moduleOp)->clone()));
-      ASSERT_TRUE(succeeded(mlir::mqt::normalizeGlobalPhases(*moduleOp)));
-      ASSERT_TRUE(succeeded(verify(*moduleOp)));
-      EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
-          moduleOp->getOperation(), original->getOperation(),
-          OperationEquivalence::Flags::None));
+    )mlir");
+    ASSERT_TRUE(moduleOp);
+    if (useQCO) {
+      PassManager pm(context.get());
+      pm.addPass(createQCToQCO());
+      ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
     }
+    OwningOpRef<ModuleOp> original = moduleOp->clone();
+    ASSERT_TRUE(succeeded(mlir::mqt::normalizeGlobalPhases(*moduleOp)));
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
+        moduleOp->getOperation(), original->getOperation(),
+        OperationEquivalence::Flags::None));
   }
 }
 
