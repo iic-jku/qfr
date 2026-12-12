@@ -12,19 +12,17 @@
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
 
+#include "Array.hpp"
 #include "Result.hpp"
 #include "register_dd_export.hpp"
 
 #include "nanobind/nanobind.h"
-#include "nanobind/ndarray.h"
 #include "nanobind/stl/complex.h" // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"  // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/vector.h"  // NOLINT(misc-include-cleaner)
 
-#include <complex>
 #include <cstddef>
 #include <limits>
-#include <memory>
 #include <string>
 
 namespace mqt {
@@ -33,21 +31,6 @@ namespace nb = nanobind;
 using namespace nb::literals;
 
 using bindings::unwrap;
-
-using Vector = nb::ndarray<nb::numpy, std::complex<dd::fp>, nb::ndim<1>>;
-
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-Vector getVector(const dd::vEdge& v, const dd::fp threshold) {
-  auto dataPtr =
-      std::make_unique<dd::CVec>(unwrap(dd::getVector(v, threshold)));
-  auto* const data = dataPtr->data();
-  const auto size = dataPtr->size();
-  const nb::capsule owner(dataPtr.get(), [](void* ptr) noexcept {
-    delete static_cast<dd::CVec*>(ptr);
-  });
-  [[maybe_unused]] const auto* const releasedDataPtr = dataPtr.release();
-  return Vector(data, {size}, owner);
-}
 
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 void registerVectorDDs(const nb::module_& m) {
@@ -110,8 +93,13 @@ Args:
 Returns:
     The amplitude of the basis state.)pb");
 
-  vec.def("get_vector", &getVector, "threshold"_a = 0.,
-          R"pb(Get the state vector represented by the DD.
+  vec.def(
+      "get_vector",
+      [](const dd::vEdge& v, dd::fp threshold) {
+        return bindings::ownedArray(unwrap(dd::getVector(v, threshold)));
+      },
+      "threshold"_a = 0.,
+      R"pb(Get the state vector represented by the DD.
 
 Args:
     threshold: The threshold for not including amplitudes in the state vector. Defaults to 0.0.

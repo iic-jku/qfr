@@ -788,27 +788,7 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::submit() -> QDMI_STATUS {
               });
           executor.budget.release(grant - 1);
           grant = 1;
-          uint64_t remaining = request.shots;
-          bool validCounts = response.shotCount == 0;
-          for (const auto& entry : response.counts) {
-            const auto count = entry.second;
-            if (count == 0 || count > remaining) {
-              validCounts = false;
-              break;
-            }
-            remaining -= count;
-          }
-          validCounts &= remaining == 0;
-          const bool qasm = request.format == QDMI_PROGRAM_FORMAT_QASM2 ||
-                            request.format == QDMI_PROGRAM_FORMAT_QASM3;
-          const bool compact = !response.output && !response.outputTemplate &&
-                               response.shotCount == 0;
-          const bool validSamples =
-              (qasm || compact) && request.shots != 0
-                  ? validCounts
-                  : response.counts.empty() &&
-                        response.shotCount == request.shots;
-          if (reusable && response.succeeded && validSamples) {
+          if (reusable && response.succeeded) {
             result = std::make_unique<qdmi::dd::ProgramResult>();
             result->shots_ = std::move(response.shots);
             result->compactCounts_ = std::move(response.counts);

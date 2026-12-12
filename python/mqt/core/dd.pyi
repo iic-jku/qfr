@@ -76,7 +76,9 @@ class VectorDD:
             The amplitude of the basis state.
         """
 
-    def get_vector(self, threshold: float = 0.0) -> Annotated[NDArray[np.complex128], {"shape": (None,)}]:
+    def get_vector(
+        self, threshold: float = 0.0
+    ) -> Annotated[NDArray[np.complex128], {"shape": (None,), "order": "C", "device": "cpu"}]:
         """Get the state vector represented by the DD.
 
         Args:
@@ -203,7 +205,7 @@ class MatrixDD:
 
     def get_matrix(
         self, num_qubits: int, threshold: float = 0.0
-    ) -> Annotated[NDArray[np.complex128], {"shape": (None, None)}]:
+    ) -> Annotated[NDArray[np.complex128], {"shape": (None, None), "order": "C", "device": "cpu"}]:
         """Get the matrix represented by the DD.
 
         Args:

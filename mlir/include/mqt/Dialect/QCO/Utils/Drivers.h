@@ -46,7 +46,7 @@ struct PendingItem {
   /// Return true, if this item is ready to be released.
   [[nodiscard]] bool ready() const { return indices_.size() == nrequired_; }
 
-  SmallVector<size_t> indices_;
+  SmallVector<size_t, 2> indices_;
   size_t nrequired_;
 };
 } // namespace impl
@@ -95,9 +95,6 @@ void walkProgramGraph(MutableArrayRef<WireIterator> wires,
   SmallVector<size_t> curr(wires.size());
   std::iota(curr.begin(), curr.end(), 0UL);
 
-  SmallVector<size_t> next;
-  next.reserve(wires.size());
-
   while (!curr.empty()) {
     for (const auto i : curr) {
       auto& it = wires[i];
@@ -112,6 +109,11 @@ void walkProgramGraph(MutableArrayRef<WireIterator> wires,
       }
 
       Operation* op = it.operation();
+      if (op->getNumOperands() <= 1) {
+        frontier.try_emplace(op).first->second.emplace_back(i);
+        continue;
+      }
+
       if (const auto mapIt = pending.find(op); mapIt != pending.end()) {
         PendingItem& item = mapIt->second;
         item.indices_.emplace_back(i);
@@ -138,9 +140,7 @@ void walkProgramGraph(MutableArrayRef<WireIterator> wires,
           continue;
         }
 
-        PendingItem item(nqubits);
-        item.indices_.emplace_back(i);
-        pending.try_emplace(op, std::move(item));
+        pending.try_emplace(op, nqubits).first->second.indices_.emplace_back(i);
       }
     }
 
@@ -150,21 +150,24 @@ void walkProgramGraph(MutableArrayRef<WireIterator> wires,
       return;
     }
 
+    curr.clear();
     for (Operation* op : released) {
       const auto mapIt = frontier.find(op);
       assert(mapIt != frontier.end());
 
       for (size_t i : mapIt->second) {
         std::ranges::advance(wires[i], Traits::stride());
-        next.emplace_back(i);
+        curr.emplace_back(i);
       }
 
       mapIt->second.clear();
     }
-    frontier.remove_if([](const auto& entry) { return entry.second.empty(); });
-
-    curr.swap(next);
-    next.clear();
+    if (released.size() == frontier.size()) {
+      frontier.clear();
+    } else {
+      frontier.remove_if(
+          [](const auto& entry) { return entry.second.empty(); });
+    }
   }
 }
 } // namespace mlir::qco

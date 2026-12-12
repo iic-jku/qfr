@@ -30,6 +30,7 @@ namespace qc {
 
 /// Controls source acceptance and the size of the emitted QC program.
 struct OpenQASMImportOptions {
+  /// Import mode for gate availability and initialization of OpenQASM 3 bits.
   openqasm::frontend::GatePolicy gatePolicy =
       openqasm::frontend::GatePolicy::MQTCompatibility;
   /// Maximum number of inserted operations, excluding the module itself.

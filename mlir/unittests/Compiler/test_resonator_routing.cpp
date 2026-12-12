@@ -311,11 +311,16 @@ TEST(ResonatorRouting, ExportsTargetCompiledCheckpointsThroughQC) {
         llvm::cantFail(QCProgram::fromOpenQASMString(scenario.source));
     auto program = std::move(source).intoQCO();
     ASSERT_TRUE(succeeded(program));
-    ASSERT_TRUE(succeeded(
-        staged ? program->runPassPipeline("mqt-target-prepare,place-qubits,"
-                                          "place-and-route,mqt-target-finalize",
-                                          {}, &environment, true)
-               : program->compileForTarget(environment)));
+    if (staged) {
+      ASSERT_TRUE(succeeded(program->runPassPipeline("mqt-target-prepare", {},
+                                                     &environment, true)));
+      *program = llvm::cantFail(QCOProgram::fromMLIRString(program->str()));
+      ASSERT_TRUE(succeeded(program->runPassPipeline(
+          "place-qubits,place-and-route,mqt-target-finalize", {}, nullptr,
+          true)));
+    } else {
+      ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
+    }
     auto checkpoint =
         llvm::cantFail(QCOProgram::fromMLIRString(program->str()));
     auto qc = std::move(checkpoint).intoQC();

@@ -70,18 +70,19 @@ When writing IR or a transformation, observe these requirements:
   its slot.
 - Restore every extracted qubit before passing a register to a helper, carrying
   it through a structured region, or returning it. QCO allows a tensor and its
-  extracted qubits to be released separately. Conversion to QC requires a
-  complete tensor at deallocation.
+  extracted qubits to be released separately. When converting to QC, restore all
+  slots before deallocating an owned register.
 - Quantum results of helpers and structured control flow correspond to quantum
   inputs in the same order. Updated quantum arguments form a suffix after the
-  ordinary function results. Quantum values in QCO have exactly one use. Public
-  QCO program APIs run `qco::verifyLinearity` after ordinary MLIR verification
-  to check use counts, positional correspondence, and complete registers at
-  function and region boundaries.
+  ordinary function results. Quantum values in QCO have exactly one use. The
+  QCO-to-QC pass and public QCO program APIs use `qco::verifyLinearity` to check
+  use counts, positional correspondence, and complete registers at function and
+  region boundaries.
 
 A QC reference buffer can group qubits that already exist. Its QCO counterpart
 is `qtensor.from_elements`. After placement, the buffer holds references to
-physical sites. Releasing it leaves the physical qubits available. During
+physical sites. You can discard this buffer with slots still extracted. The
+physical qubits remain available. During
 [gate-set synthesis](target_compilation.md#gate-set-synthesis), the register can
 own individually allocated program qubits, including idle qubits. A program can
 prepare these qubits before assembling the register. Deallocating the complete

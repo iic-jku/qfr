@@ -35,11 +35,6 @@ struct ResultDecodingError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-struct Results {
-  llvm::SmallVector<std::pair<std::string, size_t>> counts;
-  llvm::SmallVector<size_t> memory;
-};
-
 } // namespace
 
 // Qiskit accepts hexadecimal outcomes wider than a machine word.
@@ -70,28 +65,27 @@ template <typename T> static T decoded(llvm::Expected<T> result) {
   return std::move(*result);
 }
 
-static Results readout(const qdmi::Job& job, size_t width, size_t shots,
-                       size_t programIndex,
-                       const std::optional<mlir::ResultLayout>& layout,
-                       bool memory) {
-  Results result;
+static runtime::Readout readout(const qdmi::Job& job, size_t width,
+                                size_t shots, size_t programIndex,
+                                const std::optional<mlir::ResultLayout>& layout,
+                                bool memory) {
+  runtime::Readout result;
   if (width == 0) {
     return result;
   }
   if (memory) {
     const auto packed = unwrap(qdmi::detail::getPackedShots(job, programIndex));
-    auto logical = decoded(runtime::decodePackedReadout(
-        packed.rows(), packed.count, width, shots, layout));
-    result = {std::move(logical.outcomes), std::move(logical.order)};
-    for (auto& [bits, count] : result.counts) {
+    result = decoded(runtime::decodePackedReadout(packed.rows(), packed.count,
+                                                  width, shots, layout));
+    for (auto& [bits, count] : result.outcomes) {
       bits = hexadecimal(bits);
     }
   } else {
     const auto counts = decoded(mlir::decodeCounts(
         unwrap(job.getCounts(programIndex)), width, shots, layout));
-    result.counts.reserve(counts.size());
+    result.outcomes.reserve(counts.size());
     for (const auto& [bits, count] : counts) {
-      result.counts.emplace_back(hexadecimal(bits), count);
+      result.outcomes.emplace_back(hexadecimal(bits), count);
     }
   }
   return result;
@@ -112,17 +106,22 @@ void registerResultBindings(nb::module_& qiskit) {
           return readout(job, width, shots, programIndex, layout, memory);
         }();
         llvm::SmallVector<nb::str> keys;
-        keys.reserve(values.counts.size());
+        if (memory) {
+          keys.reserve(values.outcomes.size());
+        }
         nb::typed<nb::dict, nb::str, size_t> counts;
-        for (const auto& [bits, count] : values.counts) {
-          keys.emplace_back(bits.data(), bits.size());
-          counts[keys.back()] = nb::int_(count);
+        for (const auto& [bits, count] : values.outcomes) {
+          nb::str key(bits.data(), bits.size());
+          counts[key] = nb::int_(count);
+          if (memory) {
+            keys.push_back(std::move(key));
+          }
         }
         nb::typed<nb::dict, nb::str, nb::object> result;
         result["counts"] = counts;
         if (memory) {
           nb::typed<nb::list, nb::str> samples;
-          for (const auto index : values.memory) {
+          for (const auto index : values.order) {
             samples.append(keys[index]);
           }
           result["memory"] = samples;

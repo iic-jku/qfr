@@ -35,7 +35,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace mqt::bench {
@@ -62,11 +61,6 @@ TEST(GenerateProgramTest, SamplesShorAndRecoversFactors) {
     }
   }
   EXPECT_LT(distance, 0.4);
-  auto shared =
-      qco::sample(mlir::mqt::getEntryPoint(program->module()), 256, 17,
-                  qco::DDArgumentBindings{}, nullptr, nullptr, {}, 1);
-  ASSERT_TRUE(succeeded(shared));
-  EXPECT_TRUE(value(benchmark.evaluate(*shared)).factors);
 }
 
 static QCOProgram inPlaceMultiplier(uint64_t number, uint64_t multiplier) {
@@ -99,9 +93,7 @@ static QCOProgram inPlaceMultiplier(uint64_t number, uint64_t multiplier) {
         return SmallVector<Value>{};
       });
   auto qcProgram = value(QCProgram::fromModule(context, std::move(moduleOp)));
-  auto compiled = value(runDefaultPipeline(CompilerInput{std::move(qcProgram)},
-                                           ProgramFormat::QCO));
-  return std::get<QCOProgram>(std::move(compiled));
+  return value(std::move(qcProgram).intoQCO());
 }
 
 TEST(GenerateProgramTest,

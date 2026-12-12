@@ -214,9 +214,9 @@ baseline.
 
 When a target is created from a QDMI device, it records the reported gate
 placements and calibration. Some gates may be available only on particular
-sites. Synthesis requires a common basis of single-qubit gates and a supported
-entangling gate across the routing edges; the compiler also checks each emitted
-operation at its assigned sites.
+sites. Target compilation requires a common single-qubit synthesis basis on the
+sites retained for placement. The compiler checks each emitted operation at its
+assigned sites.
 
 This interface supports circuit-model devices, but not neutral-atom zone models.
 The bundled SC targets describe hardware for compilation and do not execute
@@ -290,18 +290,21 @@ A candidate site need not support every operation in the circuit or be connected
 to every other candidate. Target preparation can narrow this set to a connected
 subset. If that subset lacks a common single-qubit synthesis basis, preparation
 excludes candidates that cannot support any complete single-qubit basis and
-tries placement once more. Missing optional gates do not exclude a site.
-Synthesis and target-conformance checks enforce the required gate support. When
-excluding sites from an explicit topology, preparation keeps the largest
-connected component, including any
+tries placement once more. The retained sites must still share a basis. Missing
+optional gates do not exclude a site. Synthesis and target-conformance checks
+enforce the required gate support. When excluding sites from an explicit
+topology, preparation keeps the largest connected component, including any
 [virtual resonator connections](#resonator-mediated-compilation). Only the
 retained sites count toward the available qubit capacity.
 
-On a sparse device, a two-qubit gate can serve as the synthesis entangler if it
-supports the required angles on every coupling edge in at least one direction.
-For example, single-qubit rotations can cover every qubit of a ring while CZ
-covers only neighboring pairs. Native calls still respect each gate's ordered
-placements.
+The compiler can use a native two-qubit gate directly at a supported placement.
+To decompose a two-qubit operation, it needs a common entangling gate. On a
+sparse device, that gate must support the required angles in at least one
+direction on every routing edge. For example, CZ on every neighboring pair of a
+ring can serve as the common entangler. Native calls respect the operand order
+advertised for each pair. When CX is the only synthesis entangler and a pair
+supports it in both directions, native synthesis can lower a SWAP to three
+alternating CX gates.
 
 Explicit coupling graphs keep source SWAPs before later interactions because
 they can help routing. The compiler elides terminal straight-line SWAPs and
@@ -309,12 +312,21 @@ records the output permutation in the qubit layout. All-to-all targets also
 elide nonterminal permutations through supported tensor accesses and structured
 control flow.
 
-When placement needs routing trials, the mapper ranks layouts by estimated
-native two-qubit gate count and then by estimated depth. If it cannot estimate a
-route, it uses the number of inserted SWAPs. Final synthesis can change the gate
-count. Set `MappingOptions.trials` and `CompilationOptions.seed` for
-reproducible choices. `MappingOptions.search_memory_limit` bounds node storage
-for each routing search. See {doc}`QCO` for details.
+On an explicit coupling graph, the mapper first tries to place interacting
+qubits on adjacent sites. A complete placement can avoid routing trials. If only
+the most frequent interactions fit, the mapper can use that placement as a
+starting layout and route the remaining gates.
+
+The mapper prefers layouts for which it can estimate the native two-qubit gate
+count. It ranks them by that count and then by estimated depth. It ranks the
+remaining layouts by the number of inserted SWAPs. Final synthesis can change
+the gate count.
+
+By default, the trial limit is the number of logical CPUs available to LLVM,
+with a minimum of eight. Duplicate starting layouts are discarded. Set
+`MappingOptions.trials` and `CompilationOptions.seed` for reproducible choices.
+`MappingOptions.search_memory_limit` bounds node storage for each routing
+search. See {doc}`QCO` for details.
 
 ### Custom pass sequences
 

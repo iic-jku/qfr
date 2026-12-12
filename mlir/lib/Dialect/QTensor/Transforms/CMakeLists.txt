@@ -10,6 +10,7 @@ file(GLOB_RECURSE PASSES_SOURCES *.cpp)
 
 add_mlir_library(
   MLIRQTensorTransforms
+  EXCLUDE_FROM_LIBMLIR
   ${PASSES_SOURCES}
   LINK_LIBS
   PRIVATE
@@ -18,17 +19,14 @@ add_mlir_library(
   DEPENDS
   MLIRQTensorTransformsIncGen)
 
+mqt_mlir_target_use_project_options(MLIRQTensorTransforms)
+
 file(GLOB_RECURSE PASSES_HEADERS_SOURCE
      ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/QTensor/Transforms/*.h)
-file(GLOB_RECURSE PASSES_HEADERS_BUILD
-     ${MQT_MLIR_BUILD_INCLUDE_DIR}/mqt/Dialect/QTensor/Transforms/*.inc)
 
 target_sources(
   MLIRQTensorTransforms
   PUBLIC
   FILE_SET HEADERS
-    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-    FILES ${PASSES_HEADERS_SOURCE}
-  FILE_SET HEADERS
-    BASE_DIRS ${MQT_MLIR_BUILD_INCLUDE_DIR}
-    FILES ${PASSES_HEADERS_BUILD})
+    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR} ${MQT_MLIR_BUILD_INCLUDE_DIR}
+    FILES ${PASSES_HEADERS_SOURCE})

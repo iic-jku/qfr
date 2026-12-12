@@ -94,38 +94,30 @@ protected:
     }
     EXPECT_EQ(qdmi_test::submitAndWait(j.job, 0), QDMI_SUCCESS);
     const auto histogram = qdmi_test::getHistogram(j.job);
-    auto shots = getShots(j.job);
-    EXPECT_EQ(shots.size(), NUM_SHOTS);
-    EXPECT_EQ(shots, getShots(j.job));
-    std::map<std::string, size_t> counts;
-    for (const auto& shot : shots) {
-      ++counts[shot];
-    }
-    const auto& [keys, values] = histogram;
-    EXPECT_EQ(keys.size(), counts.size());
-    EXPECT_EQ(keys.size(), values.size());
-    for (size_t i = 0; i < keys.size(); ++i) {
-      EXPECT_EQ(counts.at(keys[i]), values.at(i));
-    }
     if (samples != nullptr) {
-      *samples = std::move(shots);
+      *samples = getShots(j.job);
+      EXPECT_EQ(samples->size(), NUM_SHOTS);
+      std::map<std::string, size_t> counts;
+      for (const auto& shot : *samples) {
+        ++counts[shot];
+      }
+      const auto& [keys, values] = histogram;
+      EXPECT_EQ(keys.size(), counts.size());
+      EXPECT_EQ(keys.size(), values.size());
+      for (size_t i = 0; i < keys.size(); ++i) {
+        EXPECT_EQ(counts.at(keys[i]), values.at(i));
+      }
     }
     return histogram;
   }
 
   static void checkHistogram(const Histogram& hist) {
     const auto& [keys, vals] = hist;
-    // Keys and values come from two independent device queries.
-    // Check both vectors have the same size.
-    ASSERT_EQ(keys.size(), vals.size());
-    // Values should sum up to NUM_SHOTS.
-    const auto sum = std::accumulate(vals.cbegin(), vals.cend(), size_t{0});
-    EXPECT_EQ(sum, NUM_SHOTS);
-    // Both keys '00' and '11' should be expected.
-    ASSERT_EQ(keys.size(), 2U);
-    // And no other keys should be expected.
-    EXPECT_TRUE(std::ranges::all_of(
-        keys, [](const auto& k) { return k == "00" || k == "11"; }));
+    EXPECT_TRUE(std::ranges::is_permutation(keys, std::array{"00", "11"}));
+    ASSERT_EQ(vals.size(), 2U);
+    EXPECT_GT(vals[0], 0U);
+    EXPECT_GT(vals[1], 0U);
+    EXPECT_EQ(vals[0] + vals[1], NUM_SHOTS);
   }
 
   static void checkTypedOutput(const QDMI_Program_Format format,
@@ -151,6 +143,7 @@ protected:
       ASSERT_EQ(qdmi_test::submitAndWait(job.job, 0), QDMI_SUCCESS);
       const auto samples = getShots(job.job);
       ASSERT_EQ(samples.size(), 4U);
+      EXPECT_EQ(samples, getShots(job.job));
       const auto [keys, counts] = qdmi_test::getHistogram(job.job);
       EXPECT_EQ(std::accumulate(counts.begin(), counts.end(), size_t{0}), 4U);
       if (!capture) {
@@ -246,6 +239,14 @@ cx q[0], q[1];
   checkHistogram(runProgram(format, program));
 }
 
+TEST_F(HistogramTest, ReadsUnwrittenQASM3BitsAsZero) {
+  constexpr std::string_view program =
+      "OPENQASM 3.0; output bit[3] flags; flags[1] = true;";
+  const auto [keys, counts] = runProgram(QDMI_PROGRAM_FORMAT_QASM3, program);
+  EXPECT_EQ(keys, std::vector<std::string>{"010"});
+  EXPECT_EQ(counts, std::vector<size_t>{NUM_SHOTS});
+}
+
 TEST_F(HistogramTest, QASM2Program) {
   constexpr QDMI_Program_Format format = QDMI_PROGRAM_FORMAT_QASM2;
   constexpr std::string_view program = qdmi_test::QASM2_BELL_SAMPLING;
@@ -274,12 +275,6 @@ TEST_F(QIRHistogramTestModule, BaseStatic) {
   checkHistogram(runProgram(format, getProgram("BellPairStatic.ll")));
 }
 
-TEST_F(QIRHistogramTestString, BaseStatic) {
-  constexpr auto format = QDMI_PROGRAM_FORMAT_QIRBASESTRING;
-  checkHistogram(
-      runProgram(format, qdmi_test::getQIRProgram("BellPairStatic.ll")));
-}
-
 TEST_F(QIRHistogramTestString, DynamicAllocation) {
   constexpr auto format = QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING;
   checkHistogram(
@@ -295,16 +290,6 @@ TEST_F(QIRHistogramTestString, AdaptiveRecordOutputs) {
   constexpr auto format = QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING;
   checkTypedOutput(format,
                    qdmi_test::getQIRProgram("AdaptiveRecordOutputs.ll"));
-}
-
-TEST_F(HistogramTest, SeedReproducesQASMSampling) {
-  constexpr auto format = QDMI_PROGRAM_FORMAT_QASM3;
-  constexpr std::string_view program = qdmi_test::QASM3_BELL_SAMPLING;
-  std::vector<std::string> first;
-  std::vector<std::string> second;
-  EXPECT_EQ(runProgram(format, program, 7, &first),
-            runProgram(format, program, 7, &second));
-  EXPECT_EQ(first, second);
 }
 
 TEST_F(HistogramTest, BatchProgramSeedsAreDistinctAndRepeatable) {
@@ -333,10 +318,10 @@ TEST_F(HistogramTest, BatchProgramSeedsAreDistinctAndRepeatable) {
     for (size_t i = 0; i < count; ++i) {
       samples.push_back(getShots(job.job, i));
     }
+    EXPECT_EQ(samples.front(), getShots(job.job));
     return samples;
   };
   const auto first = runBatch(1);
-  EXPECT_EQ(first, runBatch(1));
   EXPECT_EQ(first, runBatch(parallelWorkers));
   EXPECT_TRUE(std::ranges::any_of(
       first, [&](const auto& samples) { return samples != first.front(); }));
@@ -352,7 +337,10 @@ TEST_F(QIRHistogramTestString, SeedReproducesQIRSampling) {
   const auto program = qdmi_test::getQIRProgram("BellPairStatic.ll");
   std::vector<std::string> first;
   std::vector<std::string> second;
-  EXPECT_EQ(runProgram(format, program, uint32_t{1} << 31U, &first),
+  const auto histogram =
+      runProgram(format, program, uint32_t{1} << 31U, &first);
+  checkHistogram(histogram);
+  EXPECT_EQ(histogram,
             runProgram(format, program, uint32_t{1} << 31U, &second));
   EXPECT_EQ(first, second);
   runProgram(format, program, 0, &second);

@@ -71,12 +71,14 @@ measure q[2] -> b[0]; measure q[2] -> a[0];
 
 TEST_F(OpenQASM2EmissionTest, PreservesOpaqueSignature) {
   auto program = mlir::qc::translateOpenQASMToQC(
-      "OPENQASM 2.0; opaque hop(theta) a,b; qreg q[2]; hop(0.125) q[1],q[0];",
+      "OPENQASM 2.0; opaque unused a; opaque hop(theta) a,b; qreg q[2]; "
+      "hop(0.125) q[1],q[0];",
       &context);
   ASSERT_TRUE(program);
   auto emitted =
       mlir::qc::emitOpenQASM(*program, mlir::ProgramFormat::OpenQASM2);
   ASSERT_TRUE(mlir::succeeded(emitted));
+  EXPECT_EQ(emitted->find("unused"), std::string::npos);
   EXPECT_NE(emitted->find("opaque hop(p0) q0, q1;"), std::string::npos);
   EXPECT_NE(emitted->find("hop(0.125) q[1], q[0];"), std::string::npos);
   EXPECT_TRUE(mlir::qc::translateOpenQASMToQC(*emitted, &context));

@@ -39,6 +39,7 @@
 #include "llvm/ADT/SmallVector.h"
 
 #include <cassert>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -74,10 +75,6 @@ public:
     }
   }
 
-  [[nodiscard]] bool isZero() const {
-    return instructions_.empty() && constant_.isZero();
-  }
-
   [[nodiscard]] bool needsNormalization() const {
     return instructions_.empty() &&
            (constant_.angle == 0.0 || constant_.angle <= -std::numbers::pi ||
@@ -105,10 +102,12 @@ public:
     }
   }
 
+  // A null value means the entire phase cancels.
   [[nodiscard]] Value materialize(RewriterBase& rewriter,
                                   const Location loc) const {
+    const double offset = constant_.reduced();
     if (instructions_.empty()) {
-      return constantFromScalar(rewriter, loc, constant_.reduced());
+      return offset == 0. ? Value{} : constantFromScalar(rewriter, loc, offset);
     }
     SmallVector<Value> stack;
     bool hasSum = false;
@@ -131,17 +130,16 @@ public:
     }
     assert(stack.size() == 1);
     Value result = stack.front();
-    const bool hasOffset = !constant_.isZero();
-    if (hasSum || hasOffset) {
+    if (hasSum || offset != 0.) {
       // Reduce the symbolic subtotal before adding a possibly tiny offset.
       rewriter.getContext()->getOrLoadDialect<math::MathDialect>();
       const FloatExpression angle(rewriter, loc, result);
       const auto two = FloatExpression::constant(rewriter, loc, 2.0);
       result = (two * (angle / two).tan().atan()).getValue();
     }
-    if (hasOffset) {
-      auto offset = constantFromScalar(rewriter, loc, constant_.reduced());
-      result = rewriter.createOrFold<arith::AddFOp>(loc, result, offset);
+    if (offset != 0.) {
+      result = rewriter.createOrFold<arith::AddFOp>(
+          loc, result, constantFromScalar(rewriter, loc, offset));
     }
     return result;
   }
@@ -235,72 +233,34 @@ private:
     return phase;
   }
 
+  template <typename CtrlOp>
   [[nodiscard]] std::optional<PhaseContribution>
-  factorControl(qc::CtrlOp op, Operation* hoistBefore) {
+  factorControl(CtrlOp op, Operation* hoistBefore) {
     auto phase = normalizeBlock(*op.getBody(), hoistBefore);
-    const bool releasePhase = phase.has_value() && op.getNumControls() == 0;
-    if (phase && !releasePhase && !phase->expression.isZero()) {
+    if (phase && op.getNumControls() != 0) {
       rewriter.setInsertionPoint(hoistBefore);
-      auto angle = phase->expression.materialize(rewriter, phase->loc);
-      rewriter.setInsertionPointAfter(op);
-      if (op.getNumControls() == 1) {
-        qc::POp::create(rewriter, phase->loc, op.getControl(0), angle);
-      } else {
-        auto controls = op.getControls();
-        qc::CtrlOp::create(rewriter, phase->loc, controls.drop_back(),
-                           controls.back(), [&](Value target) {
-                             qc::POp::create(rewriter, phase->loc, target,
-                                             angle);
-                           });
+      if (auto angle = phase->expression.materialize(rewriter, phase->loc)) {
+        rewriter.setInsertionPointAfter(op);
+        if constexpr (std::same_as<CtrlOp, qc::CtrlOp>) {
+          createControlledPhase<CtrlOp, qc::POp>(rewriter, phase->loc,
+                                                 op.getControls(), angle);
+        } else {
+          auto controls = op.getOutputControls();
+          auto* relative = createControlledPhase<CtrlOp, qco::POp>(
+              rewriter, phase->loc, controls, angle);
+          for (auto [oldControl, newControl] :
+               llvm::zip_equal(controls, relative->getResults())) {
+            rewriter.replaceAllUsesExcept(oldControl, newControl, relative);
+          }
+        }
       }
+      phase.reset();
     }
     if (llvm::hasSingleElement(*op.getBody())) {
-      rewriter.eraseOp(op);
+      // QCO yields must continue the targets positionally. QC has no results.
+      rewriter.replaceOp(op, op->getOperands().take_back(op->getNumResults()));
     }
-    return releasePhase ? std::move(phase) : std::nullopt;
-  }
-
-  [[nodiscard]] std::optional<PhaseContribution>
-  factorControl(qco::CtrlOp op, Operation* hoistBefore) {
-    auto phase = normalizeBlock(*op.getBody(), hoistBefore);
-    const bool releasePhase = phase.has_value() && op.getNumControls() == 0;
-    if (phase && !releasePhase && !phase->expression.isZero()) {
-      rewriter.setInsertionPoint(hoistBefore);
-      auto angle = phase->expression.materialize(rewriter, phase->loc);
-      rewriter.setInsertionPointAfter(op);
-      SmallVector<Value> oldControls(op.getOutputControls());
-      SmallVector<Value> newControls;
-      Operation* relativePhase = nullptr;
-      if (op.getNumControls() == 1) {
-        auto p =
-            qco::POp::create(rewriter, phase->loc, oldControls.front(), angle);
-        newControls.push_back(p.getOutputTarget(0));
-        relativePhase = p;
-      } else {
-        auto relative = qco::CtrlOp::create(
-            rewriter, phase->loc, ValueRange(oldControls).drop_back(),
-            oldControls.back(), [&](Value target) {
-              return qco::POp::create(rewriter, phase->loc, target, angle)
-                  .getOutputTarget(0);
-            });
-        llvm::append_range(newControls, relative.getOutputQubits());
-        relativePhase = relative;
-      }
-
-      for (auto [oldControl, newControl] :
-           llvm::zip_equal(oldControls, newControls)) {
-        rewriter.replaceAllUsesExcept(oldControl, newControl, relativePhase);
-      }
-    }
-    if (llvm::hasSingleElement(*op.getBody())) {
-      SmallVector<Value> replacements(op.getInputControls());
-      for (auto yielded : op.getBody()->getTerminator()->getOperands()) {
-        replacements.push_back(
-            getValueFromBlockArgument(yielded, op.getInputTargets()));
-      }
-      rewriter.replaceOp(op, replacements);
-    }
-    return releasePhase ? std::move(phase) : std::nullopt;
+    return phase;
   }
 
   void normalizeRegion(Region& region) {
@@ -397,11 +357,11 @@ private:
     for (auto* phase : directPhases) {
       rewriter.eraseOp(phase);
     }
-    if (aggregate.expression.isZero()) {
-      return std::nullopt;
-    }
     rewriter.setInsertionPoint(&block, insertionPoint);
     auto angle = aggregate.expression.materialize(rewriter, aggregate.loc);
+    if (!angle) {
+      return std::nullopt;
+    }
     if (aggregate.dialect == PhaseDialect::QC) {
       qc::GPhaseOp::create(rewriter, aggregate.loc, angle);
     } else {

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
 # Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
 # All rights reserved.
@@ -11,11 +10,18 @@
 
 from __future__ import annotations
 
-import sys
 from functools import lru_cache
 from html.parser import HTMLParser
-from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
+
+from typing_extensions import override
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from sphinx.application import Sphinx
+    from sphinx.util.typing import ExtensionMetadata
 
 
 class Page(HTMLParser):
@@ -27,9 +33,8 @@ class Page(HTMLParser):
         self.anchors: set[str] = set()
         self.links: list[str] = []
 
-    def handle_starttag(  # ty: ignore[missing-override-decorator] Keep this standalone script dependency-free.
-        self, tag: str, attrs: list[tuple[str, str | None]]
-    ) -> None:
+    @override
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Record an element's anchors and hyperlinks."""
         attributes = dict(attrs)
         if bool(anchor := attributes.get("id")):
@@ -74,8 +79,21 @@ def check_links(root: Path) -> list[str]:
     return errors
 
 
-if __name__ == "__main__":
-    diagnostics = check_links(Path(sys.argv[1]))
-    for diagnostic in diagnostics:
-        sys.stderr.write(f"{diagnostic}\n")
-    sys.exit(bool(diagnostics))
+def check_html_links(app: Sphinx, exception: Exception | None) -> None:
+    """Report broken links in the finished HTML, including the published Doxygen pages.
+
+    Raises:
+        RuntimeError: If the site contains broken local links.
+    """
+    if exception is None and app.builder.name == "html" and (diagnostics := check_links(app.outdir)):
+        raise RuntimeError("\n".join(diagnostics))
+
+
+def setup(app: Sphinx) -> ExtensionMetadata:
+    """Check links after Sphinx extensions have published their HTML.
+
+    Returns:
+        The extension's parallel build settings.
+    """
+    app.connect("build-finished", check_html_links, priority=900)
+    return {"parallel_read_safe": True, "parallel_write_safe": True}

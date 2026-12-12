@@ -29,6 +29,7 @@ from qiskit.circuit.library import UnitaryGate
 from qiskit.providers import JobStatus
 from test_mock_backend import MockQDMIDevice
 
+from mqt.core import ddsim
 from mqt.core.mlir import (
     CompiledProgram,
     CompilerTarget,
@@ -43,7 +44,7 @@ from mqt.core.plugins.qiskit import (
     QDMIBackend,
     UnsupportedOperationError,
 )
-from mqt.core.qdmi import Job, ProgramFormat, open_ddsim_device, open_device
+from mqt.core.qdmi import CustomSessionParameter, Job, ProgramFormat, open_ddsim_device, open_device
 from mqt.core.qdmi.builtin_driver import open_device as open_builtin_device
 from mqt.core.typing import QDMISessionParameters
 
@@ -54,7 +55,7 @@ if TYPE_CHECKING:
 @pytest.mark.parametrize("memory", [False, True])
 def test_native_readout_preserves_wide_classical_outputs(*, memory: bool) -> None:
     """Native hex conversion retains projected bits above the machine word size."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="1")
+    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
     circuit = QuantumCircuit(1, 81)
     circuit.x(0)
     circuit.measure(0, 80)
@@ -85,11 +86,7 @@ def test_backend_from_device_id_forwards_session_parameters(monkeypatch: pytest.
         "password": "password",
         "base_url": "https://device.example",
         "device_config": "{}",
-        "custom1": "one",
-        "custom2": "two",
-        "custom3": "three",
-        "custom4": "four",
-        "custom5": "five",
+        "custom_parameters": {CustomSessionParameter.CUSTOM3: "three"},
     }
     backend = QDMIBackend.from_device_id("test.device", **session_parameters)
 
@@ -747,7 +744,7 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
     monkeypatch.setattr(TargetEnvironment, "from_device", lambda *_args, **_kwargs: environment)
     submitted = []
 
-    def submit(payload: str, program_format: ProgramFormat, num_shots: int) -> MagicMock:
+    def submit(payload: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> MagicMock:
         assert program_format == ProgramFormat.IQM_JSON
         submitted.append(payload)
         job = MagicMock()
@@ -820,9 +817,9 @@ def test_seeded_retries_keep_circuit_streams(monkeypatch: pytest.MonkeyPatch, ma
 
 def test_explicit_none_clears_backend_seed() -> None:
     """Omitting the run option inherits the backend seed, including zero."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="1")
+    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
     assert "seed_simulator" in backend.options
-    backend.set_options(seed_simulator=0)
+    backend.set_options(seed_simulator=0, custom_parameters=ddsim.job_parameters(max_workers=1))
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
     inherited = backend.run(circuit, shots=1).entries[0].attempts[0].handle
@@ -839,21 +836,30 @@ def test_serial_seed_reproducibility_and_statistics() -> None:
     circuit = QuantumCircuit(1, 1)
     circuit.h(0)
     circuit.measure(0, 0)
-    backend = DDSIMBackend(num_qubits=1)
+    backend = DDSIMBackend(num_qubits=1, max_workers=1)
+    assert backend.options.max_workers == 1
     assert backend.num_qubits == 1
     circuit = transpile(circuit, backend, initial_layout=[0], optimization_level=0)
     assert circuit.num_qubits == 1
-    first = backend.run(circuit, shots=4096, seed_simulator=73, max_workers=1, memory=True).result()
+    first = backend.run(circuit, shots=4096, seed_simulator=73, memory=True).result()
     second = backend.run(circuit, shots=4096, seed_simulator=73, max_workers=1, memory=True).result()
     assert first.get_memory() == second.get_memory()
     # Six binomial standard deviations; either tail has probability below 2e-9.
     assert abs(first.get_counts()["1"] - 2048) < 6 * np.sqrt(4096 / 4)
 
 
-def test_invalid_worker_limit() -> None:
-    """Reject negative worker limits before submission."""
-    with pytest.raises(ValueError, match="max_workers"):
-        DDSIMBackend(num_qubits=1).run(QuantumCircuit(1), max_workers=-1)
+def test_ddsim_validates_declared_options_before_submission() -> None:
+    """Pass all declared DDSIM options to the encoder before creating a job."""
+    backend = DDSIMBackend(num_qubits=1)
+    circuit = QuantumCircuit(1)
+    with pytest.raises(CircuitValidationError, match="max_workers"):
+        backend.run(circuit, max_workers=-1)
+    with pytest.raises(CircuitValidationError, match="Unsupported execution options: typo"):
+        backend.run(circuit, typo=True)
+    backend.options.update_options(capture_qir_output=True)
+    with pytest.raises(CircuitValidationError, match="capture_qir_output"):
+        backend.run(circuit)
+    assert backend.last_job is None
 
 
 @pytest.mark.parametrize("num_qubits", [0, 65536])

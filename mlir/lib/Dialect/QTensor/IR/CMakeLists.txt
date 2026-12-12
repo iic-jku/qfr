@@ -10,6 +10,7 @@ file(GLOB_RECURSE OPERATIONS "${CMAKE_CURRENT_SOURCE_DIR}/Operations/*.cpp")
 
 add_mlir_dialect_library(
   MLIRQTensorDialect
+  EXCLUDE_FROM_LIBMLIR
   QTensorCanonicalization.cpp
   QTensorOps.cpp
   ${OPERATIONS}
@@ -32,14 +33,10 @@ add_mlir_dialect_library(
 mqt_mlir_target_use_project_options(MLIRQTensorDialect)
 
 file(GLOB_RECURSE IR_HEADERS_SOURCE "${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/QTensor/IR/*.h")
-file(GLOB_RECURSE IR_HEADERS_BUILD "${MQT_MLIR_BUILD_INCLUDE_DIR}/mqt/Dialect/QTensor/IR/*.inc")
 
 target_sources(
   MLIRQTensorDialect
   PUBLIC
   FILE_SET HEADERS
-    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-    FILES ${IR_HEADERS_SOURCE}
-  FILE_SET HEADERS
-    BASE_DIRS ${MQT_MLIR_BUILD_INCLUDE_DIR}
-    FILES ${IR_HEADERS_BUILD})
+    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR} ${MQT_MLIR_BUILD_INCLUDE_DIR}
+    FILES ${IR_HEADERS_SOURCE})

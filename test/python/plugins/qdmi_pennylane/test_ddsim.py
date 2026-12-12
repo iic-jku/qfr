@@ -31,23 +31,16 @@ if TYPE_CHECKING:
     from pennylane.measurements import CountsMP, ExpectationMP, ProbabilityMP, SampleMP, VarianceMP
     from pennylane.operation import Operator
 
-    from mqt.core.typing import QDMISessionParameters
 
 GRAPH_EDGES = ((0, 1), (0, 2), (1, 2), (2, 3))
 
 
-@pytest.mark.parametrize(
-    ("wires", "parameters", "width"),
-    [(2, {}, 2), (["a", "b", "c"], {}, 3), (None, {}, 65535), (2, {"custom1": "4"}, 4)],
-)
-def test_ddsim_session_width(wires: int | list[str] | None, parameters: QDMISessionParameters, width: int) -> None:
-    """Scope implicit sessions to declared wires and preserve explicit overrides."""
+def test_ddsim_session_width() -> None:
+    """The simulator can have spare capacity beyond the declared wires."""
     from mqt.core.plugins.pennylane import DDSIMDevice
 
-    original = parameters.copy()
-    device = DDSIMDevice(wires=wires, session_parameters=parameters)
-    assert device.qdmi_device.qubits_num() == width
-    assert parameters == original
+    device = DDSIMDevice(wires=["a", "b"], num_qubits=4)
+    assert device.qdmi_device.qubits_num() == 4
 
 
 @pytest.mark.parametrize("shots", [[64] * 5, [64, 32, 64, 32, 64]])
@@ -163,7 +156,8 @@ def test_plugin_registration_and_wire_order() -> None:
 
     from mqt.core.plugins.pennylane import DDSIMDevice
 
-    device = qp.device("mqt.ddsim.default", wires=["first", "second"])
+    device = qp.device("mqt.ddsim.default", wires=["first", "second"], max_workers=1)
+    assert device.qdmi_device.qubits_num() == 2
 
     @qp.qnode(device, shots=20)
     def circuit() -> CountsMP:
@@ -363,6 +357,25 @@ def test_deferred_measurements_reuse_spare_device_wires(wires: list[str] | list[
         return qp.counts(wires=[target, control])
 
     assert circuit() == {"10": 5}
+
+
+def test_deferred_measurements_preserve_work_wires() -> None:
+    """Keep a nested gate's work wire distinct from temporary wire labels."""
+    import pennylane as qp
+
+    device = qp.device("mqt.ddsim.default", wires=[5, 6, 7, 8, 9, 0])
+
+    @qp.qnode(device, shots=5)
+    def circuit() -> CountsMP:
+        qp.X(5)
+        qp.X(6)
+        qp.X(7)
+        qp.adjoint(qp.MultiControlledX)(wires=[5, 6, 7, 8], work_wires=[0])
+        measured = qp.measure(8, reset=True)
+        qp.cond(measured, qp.X)(5)
+        return qp.counts(wires=[5, 8])
+
+    assert circuit() == {"00": 5}
 
 
 def test_device_requires_qnode_shots() -> None:

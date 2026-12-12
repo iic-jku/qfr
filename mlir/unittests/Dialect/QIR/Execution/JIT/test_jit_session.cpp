@@ -100,9 +100,9 @@ protected:
 
 TEST_F(JitSessionTest, BindsRuntimeForStaticConstructorsAndDestructors) {
   constexpr llvm::StringRef ir = R"(
-@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }]
+@llvm.global_ctors = appending constant [1 x { i32, ptr, ptr }]
     [{ i32, ptr, ptr } { i32 65535, ptr @setup, ptr null }]
-@llvm.global_dtors = appending global [1 x { i32, ptr, ptr }]
+@llvm.global_dtors = appending constant [1 x { i32, ptr, ptr }]
     [{ i32, ptr, ptr } { i32 65535, ptr @cleanup, ptr null }]
 define void @setup() {
   call void @__quantum__qis__x__body(ptr null)
@@ -129,6 +129,7 @@ attributes #0 = { "entry_point" "qir_profiles"="adaptive_profile" }
     auto sessionOwner = value(qir::JitSession::create(
         ir, "static-lifecycle", qir::Execution::Sampling, 42, &sink));
     auto& session = *sessionOwner;
+    EXPECT_FALSE(session.canShareCompiledCode());
     EXPECT_EQ(value(session.run()), 1);
   }).get();
   EXPECT_EQ(sink.str(), "OUTPUT\tBOOL\ttrue\nOUTPUT\tBOOL\tfalse\n");
@@ -242,23 +243,12 @@ TEST(OpenQASMExecutionTest, ExecutesInclusiveRangeBoundaries) {
   }
 }
 
-TEST_F(JitSessionTest, LoadModuleFromUnterminatedMemory) {
+TEST_F(JitSessionTest, RecordsOutputsFromUnterminatedBuffer) {
   auto program = getProgram("BellPairStatic.ll");
   const auto size = program.size();
   program += "outside the input buffer";
   auto sessionOwner = value(qir::JitSession::create(
       llvm::StringRef(program.data(), size), "BellPairStatic.ll"));
-  auto& session = *sessionOwner;
-  session.runtime().setOstream(sink);
-  ASSERT_EQ(value(session.run()), 0);
-  EXPECT_FALSE(session.runtime().getMeasurements().empty());
-}
-
-TEST_F(JitSessionTest, SamplingRecordsOutputs) {
-  const auto program = getProgram("BellPairStatic.ll");
-  // qir::Execution::Sampling is the default Execution mode
-  auto sessionOwner =
-      value(qir::JitSession::create(program, "BellPairStatic.ll"));
   auto& session = *sessionOwner;
   session.runtime().setOstream(sink);
   ASSERT_EQ(value(session.run()), 0);
@@ -1012,18 +1002,13 @@ attributes #0 = { "entry_point" "qir_profiles"="base_profile" "required_num_qubi
 
 TEST(QIRBatchSampling, SeedReproducesBellSamples) {
   const auto ir = getProgram("BellPairStatic.ll");
-  auto firstOwner =
-      value(qir::JitSession::create(ir, "first", qir::Execution::Sampling, 42));
-  auto& first = *firstOwner;
-  auto secondOwner = value(
-      qir::JitSession::create(ir, "second", qir::Execution::Sampling, 42));
-  auto& second = *secondOwner;
-  first.runtime().disableOutput();
-  second.runtime().disableOutput();
+  auto session = value(qir::JitSession::create(
+      ir, "bell", qir::Execution::Sampling, 42, nullptr));
   std::vector<std::string> a;
   std::vector<std::string> b;
-  ASSERT_EQ(value(first.sample(256, a)), 0);
-  ASSERT_EQ(value(second.sample(256, b)), 0);
+  ASSERT_EQ(value(session->sample(256, a)), 0);
+  session->runtime().seed(42);
+  ASSERT_EQ(value(session->sample(256, b)), 0);
   EXPECT_EQ(a, b);
   EXPECT_THAT(a, testing::Each(testing::AnyOf("00", "11")));
   EXPECT_THAT(a, testing::Contains("00"));

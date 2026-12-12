@@ -9,6 +9,7 @@
 # Build the immutable compiler target model
 add_mlir_library(
   MQTCompilerTarget
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Target.cpp
   TargetEnvironment.cpp
@@ -38,6 +39,7 @@ target_sources(
 # Build the optional QDMI-to-compiler-target adapter
 add_mlir_library(
   MQTCompilerQDMIAdapter
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   QDMIAdapter.cpp
   ADDITIONAL_HEADER_DIRS
@@ -63,6 +65,7 @@ target_sources(
 # Build the compiler program model and OpenQASM-to-QCO path
 add_mlir_library(
   MQTCompilerPrograms
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Programs.cpp
   ProgramInspection.cpp
@@ -117,6 +120,7 @@ target_sources(
 # Build the compiler pipeline library
 add_mlir_library(
   MQTCompilerPipeline
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Pipeline.cpp
   ResonatorRouting.cpp

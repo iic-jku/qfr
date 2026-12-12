@@ -68,6 +68,7 @@ std::string encode(const WorkerRequest& request);
 std::string encode(const WorkerResponse& response);
 std::string encode(WorkerSlots slots);
 bool decode(llvm::StringRef bytes, WorkerRequest& request);
-bool decode(llvm::StringRef bytes, WorkerResponse& response);
+bool decode(llvm::StringRef bytes, const WorkerRequest& request,
+            WorkerResponse& response);
 bool decode(llvm::StringRef bytes, WorkerSlots& slots);
 } // namespace qdmi::dd

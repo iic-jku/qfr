@@ -10,10 +10,9 @@
 
 #include "QiskitVersion.h"
 
-#include "mqt/Compiler/Target.h"
+#include "mqt/Compiler/TargetEnvironment.h"
 
 #include "Qiskit.h"
-#include "Result.hpp"
 
 // Keep the translation interface visible where the factory is instantiated.
 #include "QiskitTranslation.h" // IWYU pragma: keep
@@ -21,10 +20,8 @@
 #include "nanobind/nanobind.h"
 #include "nanobind/stl/string.h"
 
-#include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -123,55 +120,6 @@ std::unique_ptr<VersionedTranslation> selectTranslation() {
       "Qiskit circuit translation does not support installed version '" +
       nb::cast<std::string>(qiskit.attr("__version__")) +
       "'; supported versions: >=2.5.0,<3.0.0");
-}
-
-static nb::object resolveTarget(nb::handle source,
-                                std::optional<std::string>* name = nullptr) {
-  auto target = nb::borrow<nb::object>(source);
-  if (nb::isinstance(
-          source, nb::module_::import_("qiskit.providers").attr("BackendV2"))) {
-    target = source.attr("target");
-    if (name != nullptr && !*name) {
-      *name = nb::cast<std::string>(source.attr("name"));
-    }
-  }
-  if (!nb::isinstance(
-          target, nb::module_::import_("qiskit.transpiler").attr("Target"))) {
-    throw nb::type_error("Expected a Qiskit Target or BackendV2");
-  }
-  return target;
-}
-
-mlir::CompilerTarget importTarget(nb::handle target, nb::handle operationNames,
-                                  const std::optional<std::string>& name) {
-  auto targetName = name;
-  const auto resolved = resolveTarget(target, &targetName);
-  return selectTranslation()->importTarget(resolved, operationNames, targetName,
-                                           false);
-}
-
-mlir::CompilerTarget::NativeOperations
-importNativeOperations(nb::handle target, nb::handle operationNames) {
-  return selectTranslation()->importNativeOperations(
-      resolveTarget(target), operationNames, false, std::nullopt);
-}
-
-mlir::TargetEnvironment
-importTargetEnvironment(nb::handle source, std::optional<size_t> nativeWidth,
-                        bool strict) {
-  using Target = mlir::CompilerTarget;
-  if (nativeWidth == 0U) {
-    throw nb::value_error("native_num_qubits must be positive");
-  }
-  const auto translation = selectTranslation();
-  std::optional<std::string> name;
-  const auto resolved = resolveTarget(source, nativeWidth ? nullptr : &name);
-  auto target =
-      nativeWidth
-          ? unwrap(Target::forGateSet(translation->importNativeOperations(
-                resolved, nb::none(), strict, nativeWidth)))
-          : translation->importTarget(resolved, nb::none(), name, strict);
-  return {target, translation->payloadSpecification(resolved)};
 }
 
 mlir::PayloadSpecification payloadSpecification() {

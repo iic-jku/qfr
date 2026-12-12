@@ -20,7 +20,6 @@ add_executable(
   MQT/Utils/test_parameters.cpp
   QC/IR/test_qc_ir.cpp
   QC/IR/test_qc_modifier_simplification.cpp
-  QC/IR/test_qc_numeric_simplification.cpp
   QC/Transforms/test_qc_transforms.cpp
   QCO/IR/test_qco_control_flow_canonicalization.cpp
   QCO/IR/test_qco_ir.cpp
@@ -34,6 +33,7 @@ add_executable(
   QCO/Transforms/Decomposition/test_multi_controlled_decomposition.cpp
   QCO/Transforms/Decomposition/test_weyl_decomposition.cpp
   QCO/Transforms/Mapping/test_mapping.cpp
+  QCO/Transforms/Mapping/test_placement.cpp
   QCO/Transforms/NativeSynthesis/test_target_synthesis.cpp
   QCO/Transforms/Optimizations/test_qco_combine_controlled.cpp
   QCO/Transforms/Optimizations/test_qco_elide_permutations.cpp

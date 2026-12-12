@@ -70,18 +70,14 @@ Counts put the highest-index phase bit on the left, so each bitstring encodes an
 integer $y$ and an estimate $y/2^{10}$. Equivalent OpenQASM and QIR programs use
 the same bit order. The benchmark accepts `job.get_counts()` directly.
 
-Select an observed outcome that yields factors and inspect its rational
-approximation:
+Consider the possible outcome `0010101011`. Its phase $171/1024$ is close to
+$1/6$. Use this approximation to recover the factors by hand.
 
 ```{code-cell} ipython3
 from fractions import Fraction
 from math import gcd
 
-outcome = next(
-    bits for bits in sorted(counts, key=lambda bits: counts[bits], reverse=True)
-    if benchmark.evaluate({bits: 1}).factors is not None
-)
-phase = Fraction(int(outcome, 2), 2**benchmark.output.width)
+phase = Fraction(int("0010101011", 2), 2**benchmark.output.width)
 approximation = phase.limit_denominator(benchmark.options.number - 1)
 r = approximation.denominator
 assert r % 2 == 0
@@ -90,21 +86,22 @@ half_power = pow(benchmark.options.base, r // 2, benchmark.options.number)
 p = gcd(half_power - 1, benchmark.options.number)
 q = gcd(half_power + 1, benchmark.options.number)
 assert tuple(sorted((p, q))) == (3, 7)
-print(f"Measured {outcome}: {phase}, near {approximation}")
+print(f"{phase} is close to {approximation}")
 print(f"Candidate exponent: {r}; gcd recovery: {p}, {q}")
 ```
 
-For example, $171/1024$ is close to $1/6$. The candidate exponent 6 satisfies
-$2^6 \equiv 1 \pmod{21}$, and $2^{6/2}=8$ gives $\gcd(8-1,21)=7$ and
-$\gcd(8+1,21)=3$.
+The candidate exponent 6 satisfies $2^6 \equiv 1 \pmod{21}$, and $2^{6/2}=8$
+gives $\gcd(8-1,21)=7$ and $\gcd(8+1,21)=3$.
 
-This single approximation illustrates a successful sample. The native
-{py:meth}`~mqt.core.bench.shor.Shor.evaluate` examines exact
-{term}`continued-fraction convergents <continued fraction>` with denominators
-below $N$ and verifies each candidate. A reduced phase such as $2/6=1/3$ need
-not retain the order in its denominator. Zero phases, unsuitable exponents, and
-trivial greatest common divisors are ordinary unsuccessful samples. More shots
-and, when needed, new bases give further chances to recover factors.
+The closest fraction can miss a useful exponent. For $166/1024$,
+`limit_denominator(20)` returns $3/19$, but the earlier convergent $1/6$ still
+yields both factors. The native {py:meth}`~mqt.core.bench.shor.Shor.evaluate`
+examines exact {term}`continued-fraction convergents <continued fraction>` with
+denominators below $N$ and verifies each candidate. A reduced phase such as
+$2/6=1/3$ need not retain the order in its denominator. Zero phases, unsuitable
+exponents, and trivial greatest common divisors are ordinary unsuccessful
+samples. More shots and, when needed, new bases give further chances to recover
+factors.
 
 `success_probability` is the observed fraction of shots that independently yield
 a verified pair. It is not a distance from an ideal distribution. Shor provides

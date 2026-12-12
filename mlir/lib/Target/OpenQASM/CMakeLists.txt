@@ -8,6 +8,7 @@
 
 add_mlir_library(
   MLIROpenQASMFrontend
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Frontend.cpp
   GateCatalog.cpp
@@ -37,6 +38,7 @@ target_sources(MLIROpenQASMFrontend PRIVATE ${OPENQASM_DETAIL_HEADERS_SOURCE})
 
 add_mlir_library(
   MLIRQCOpenQASMTranslation
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   OpenQASMToQCEmitter.cpp
   TranslateOpenQASMToQC.cpp
@@ -79,9 +81,6 @@ target_sources(
   MLIRQCOpenQASMTranslation
   PUBLIC
   FILE_SET HEADERS
-    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
+    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR} ${MQT_MLIR_BUILD_INCLUDE_DIR}
     FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/OpenQASM/TranslateOpenQASMToQC.h
-          ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/OpenQASM/TranslateQCToOpenQASM.h
-  FILE_SET HEADERS
-    BASE_DIRS ${MQT_MLIR_BUILD_INCLUDE_DIR}
-    FILES ${MQT_MLIR_BUILD_INCLUDE_DIR}/mqt/Target/OpenQASM/Passes.h.inc)
+          ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/OpenQASM/TranslateQCToOpenQASM.h)

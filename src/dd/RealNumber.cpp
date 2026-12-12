@@ -55,20 +55,31 @@ RealNumber* RealNumber::flipPointerSign(const RealNumber* e) noexcept {
                                        NEG_FLAG);
 }
 
+// Only package-owned entries participate in collection. Independent packages
+// share the static numbers, including their sign-tagged aliases.
 void RealNumber::mark(RealNumber* e) noexcept {
-  RealNumber* p = getAlignedPointer(e);
+  auto* p = getAlignedPointer(e);
+  if (constants::isStaticNumber(p)) {
+    return;
+  }
   p->next_ = reinterpret_cast<LLBase*>(
       reinterpret_cast<std::uintptr_t>(p->next_) | MARK_FLAG);
 }
 
 void RealNumber::unmark(RealNumber* e) noexcept {
-  RealNumber* p = getAlignedPointer(e);
+  auto* p = getAlignedPointer(e);
+  if (constants::isStaticNumber(p)) {
+    return;
+  }
   p->next_ = reinterpret_cast<LLBase*>(
       reinterpret_cast<std::uintptr_t>(p->next_) & ~MARK_FLAG);
 }
 
 void RealNumber::immortalize(RealNumber* e) noexcept {
-  RealNumber* p = +getAlignedPointer(e);
+  auto* p = getAlignedPointer(e);
+  if (constants::isStaticNumber(p)) {
+    return;
+  }
   p->next_ = reinterpret_cast<LLBase*>(
       reinterpret_cast<std::uintptr_t>(p->next_) | IMMORTAL_FLAG);
 }

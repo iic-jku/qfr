@@ -2155,8 +2155,8 @@ private:
             builder.getInsertionBlock()->getParentOp())
             ? StringRef(declaration.name)
             : StringRef{},
-        program.openQASM2 ? cbit::Initialization::Zero
-                          : cbit::Initialization::Undefined);
+        declaration.zeroInitialize ? cbit::Initialization::Zero
+                                   : cbit::Initialization::Undefined);
     classicalRegisters[statement.reg].getDefiningOp()->setLoc(NameLoc::get(
         builder.getStringAttr(declaration.name), builder.getLoc()));
   }
