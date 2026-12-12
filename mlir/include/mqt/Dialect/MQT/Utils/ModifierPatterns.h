@@ -349,9 +349,7 @@ struct MergeNestedPow final : OpRewritePattern<typename Ops::PowOp> {
       return failure();
     }
     auto innerPow = dyn_cast<PowOp>(inner.getOperation());
-    // A QCO replacement must provide every qubit output of the modifier, so
-    // the inner operation must act on all of its qubits.
-    if (!innerPow || innerPow->getNumResults() != op->getNumResults()) {
+    if (!innerPow) {
       return failure();
     }
     const auto innerExponent = innerPow.getExponentValue();
@@ -363,25 +361,10 @@ struct MergeNestedPow final : OpRewritePattern<typename Ops::PowOp> {
     if (!mergedExponent) {
       return failure();
     }
-    // The inner pow's operands alias the outer pow's block args, possibly in a
-    // different order / subset. Translate them back to the outer pow's operands
-    // so the merged pow's footprint matches the inner pow positionally.
-    auto outerQubits = Ops::getQubits(op);
-    const auto qubits =
-        llvm::map_to_vector(Ops::getQubits(innerPow), [&](Value v) {
-          return getValueFromBlockArgument(v, outerQubits);
-        });
-    // Move supporting ops (constants, arithmetic) out of the body so their
-    // Values are accessible from outside and survive PowOp erasure.
-    hoistSupportingOpsBefore(*op.getBody(), innerPow, op, rewriter);
-    auto newPow = Ops::createPow(rewriter, op.getLoc(), qubits, *mergedExponent,
-                                 [&](ValueRange powArgs) {
-                                   // Inner pow body args now match the new
-                                   // pow's args positionally.
-                                   return inlineBodyReturningYields(
-                                       *innerPow.getBody(), powArgs, rewriter);
-                                 });
-    Ops::replacePermuted(op, newPow, rewriter);
+    auto exponent = constantFromScalar(rewriter, op.getLoc(), *mergedExponent);
+    rewriter.modifyOpInPlace(
+        innerPow, [&] { innerPow.getExponentMutable().set(exponent); });
+    inlineModifierBody(op, *op.getBody(), Ops::getQubits(op), rewriter);
     return success();
   }
 };
@@ -404,33 +387,17 @@ struct InvPowToNegPow final : OpRewritePattern<typename Ops::InvOp> {
       return failure();
     }
     auto innerPow = dyn_cast<PowOp>(inner.getOperation());
-    // A QCO replacement must provide every qubit output of the modifier, so
-    // the inner operation must act on all of its qubits.
-    if (!innerPow || innerPow->getNumResults() != op->getNumResults()) {
+    if (!innerPow) {
       return failure();
     }
 
-    // Move supporting ops (constants, arithmetic) out of the body so their
-    // Values are accessible from outside and survive InvOp erasure.
-    hoistSupportingOpsBefore(*op.getBody(), innerPow, op, rewriter);
+    // The exponent may be computed inside the inverse.
+    rewriter.setInsertionPoint(innerPow);
     Value negExponent = rewriter.createOrFold<arith::NegFOp>(
         op.getLoc(), innerPow.getExponent());
-    // The inner pow's operands alias the inv's block args; translate them back
-    // to the outer qubits the inv aliases so the new pow is valid in the inv's
-    // parent scope.
-    auto outerQubits = Ops::getQubits(op);
-    const auto qubits =
-        llvm::map_to_vector(Ops::getQubits(innerPow), [&](Value v) {
-          return getValueFromBlockArgument(v, outerQubits);
-        });
-    auto newPow = Ops::createPow(rewriter, op.getLoc(), qubits, negExponent,
-                                 [&](ValueRange powArgs) {
-                                   // Inner pow body args now match the new
-                                   // pow's args positionally.
-                                   return inlineBodyReturningYields(
-                                       *innerPow.getBody(), powArgs, rewriter);
-                                 });
-    Ops::replacePermuted(op, newPow, rewriter);
+    rewriter.modifyOpInPlace(
+        innerPow, [&] { innerPow.getExponentMutable().set(negExponent); });
+    inlineModifierBody(op, *op.getBody(), Ops::getQubits(op), rewriter);
     return success();
   }
 };
