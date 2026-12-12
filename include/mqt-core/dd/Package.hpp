@@ -1327,9 +1327,10 @@ public:
 
   /// Reduces the decision diagram by handling ancillary qubits.
   ///
+  /// @pre The package covers every selected qubit.
   /// @param e The matrix decision diagram edge to be reduced.
   /// @param ancillary A boolean vector indicating which qubits are ancillary
-  /// (true) or not (false).
+  /// (true) or not (false). Omitted qubits are retained.
   /// @param regular Flag indicating whether to perform regular (true) or
   /// inverse (false) reduction.
   /// @return The reduced matrix decision diagram edge.
@@ -1340,65 +1341,35 @@ public:
   mEdge reduceAncillae(mEdge e, const std::vector<bool>& ancillary,
                        bool regular = true);
 
-  /// Reduces the given decision diagram by summing entries for garbage
-  /// qubits.
+  /// Combine vector amplitudes that differ only on garbage qubits.
   ///
-  /// For each garbage qubit q, this function sums all the entries for q = 0 and
-  /// q = 1, setting the entry for q = 0 to the sum and the entry for q = 1 to
-  /// zero. To ensure that the probabilities of the resulting state are the sum
-  /// of the probabilities of the initial state, the function computes
-  /// `sqrt(|a|^2 + |b|^2)` for two entries `a` and `b`.
+  /// The resulting amplitude at bit zero has magnitude
+  /// `sqrt(|a|^2 + |b|^2)`. Bit one has zero amplitude. Missing mask entries
+  /// retain their qubits. With @p normalizeWeights, all weights become real
+  /// and nonnegative, even when the mask is empty.
   ///
-  /// @param e DD representation of the matrix/vector.
-  /// @param garbage Vector that describes which qubits are garbage and which
-  /// ones are not. If garbage[i] = true, then qubit q_i is considered garbage.
-  /// @param normalizeWeights By default set to `false`. If set to `true`, the
-  /// function changes all weights in the DD to their magnitude, also for
-  /// non-garbage qubits. This is used for checking partial equivalence of
-  /// circuits. For partial equivalence, only the measurement probabilities are
-  /// considered, so we need to consider only the magnitudes of each entry.
-  /// @return DD representing the reduced matrix/vector.
+  /// The result takes over the input reference.
   vEdge reduceGarbage(vEdge& e, const std::vector<bool>& garbage,
                       bool normalizeWeights = false);
 
-  /// Reduces garbage qubits in a matrix decision diagram.
+  /// Combine matrix rows or columns that differ only on garbage qubits.
   ///
-  /// @param e The matrix decision diagram edge to be reduced.
-  /// @param garbage A boolean vector indicating which qubits are garbage (true)
-  /// or not (false).
-  /// @param regular Flag indicating whether to apply regular (true) or inverse
-  /// (false) reduction. In regular mode, garbage entries are summed in the
-  /// first two components, in inverse mode, they are summed in the first and
-  /// third components.
-  /// @param normalizeWeights Flag indicating whether to normalize weights to
-  /// their magnitudes. When true, all weights in the DD are changed to their
-  /// magnitude, also for non-garbage qubits. This is used for checking partial
-  /// equivalence where only measurement probabilities matter.
-  /// @return The reduced matrix decision diagram edge.
+  /// Regular reduction combines rows. Inverse reduction combines columns.
+  /// The entry at bit zero has magnitude `sqrt(|a|^2 + |b|^2)`. Bit one has
+  /// zero amplitude. Missing mask entries retain their qubits. With @p
+  /// normalizeWeights, all weights become real and nonnegative.
   ///
-  /// For each garbage qubit q, this function sums all the entries for
-  /// q=0 and q=1, setting the entry for q=0 to the sum and the entry for q=1 to
-  /// zero. To maintain proper probabilities, the function computes sqrt(|a|^2 +
-  /// |b|^2) for two entries a and b.
+  /// @pre The package covers every selected qubit.
+  ///
+  /// The result takes over the input reference. As in @ref reduceAncillae,
+  /// reducing a scaled identity keeps its input reference and acquires one
+  /// for the result. A no-op leaves the input reference unchanged.
   mEdge reduceGarbage(const mEdge& e, const std::vector<bool>& garbage,
                       bool regular = true, bool normalizeWeights = false);
-
-private:
-  mCachedEdge reduceAncillaeRecursion(mNode* p,
-                                      const std::vector<bool>& ancillary,
-                                      Qubit lowerbound, bool regular = true);
-
-  vCachedEdge reduceGarbageRecursion(vNode* p, const std::vector<bool>& garbage,
-                                     Qubit lowerbound,
-                                     bool normalizeWeights = false);
-  mCachedEdge reduceGarbageRecursion(mNode* p, const std::vector<bool>& garbage,
-                                     Qubit lowerbound, bool regular = true,
-                                     bool normalizeWeights = false);
 
   //
   // Vector and matrix extraction from DDs
   //
-public:
   /// Copy a DD from another package without retaining any source pointers.
   ///
   /// The destination must cover all levels of the source DD. The caller
