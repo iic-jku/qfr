@@ -98,10 +98,12 @@ constraints stay with the backend. A `CompilerTarget` omits backend control-flow
 support. For Qiskit output, this snapshot permits all control-flow forms
 supported by the exporter.
 
-Target-native synthesis requires a common single-qubit basis across sites and a
-common entangler across routing edges. When running a custom pipeline, attach a
-target environment to supply the payload limits and the mapping from site IDs to
-device wires.
+The sites retained for placement must share a single-qubit synthesis basis. The
+compiler can use native two-qubit gates at their supported placements. Two-qubit
+decomposition requires a common entangler across the routing edges.
+
+When running a custom pipeline, attach a target environment to supply the
+payload limits and the mapping from site IDs to device wires.
 
 For a placed program, `program.to_qiskit()` uses the attached device target and
 keeps named registers that cover consecutive wires. With an explicit device
