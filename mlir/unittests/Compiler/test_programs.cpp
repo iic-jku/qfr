@@ -23,6 +23,7 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QIR/Builder/QIRProgramBuilder.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
@@ -1044,6 +1045,63 @@ h q;
   EXPECT_TRUE(mlir::failed(
       std::move(adaptiveCopy)
           .writeBitcode(bitcodePath.parent_path() / "missing" / "output.bc")));
+}
+
+TEST_F(CompilerPipelineTest, QuantumIPOPreservesCallsAndHoistsScratch) {
+  auto program = QCOProgram::fromMLIRString(R"mlir(module {
+    func.func private @helper(%a: !qco.qubit, %t: tensor<2x!qco.qubit>, %i: index)
+        -> (!qco.qubit, tensor<2x!qco.qubit>) {
+      %basis = qco.h %a : !qco.qubit
+      %a0 = qco.z %basis : !qco.qubit
+      %rest, %b = qtensor.extract %t[%i] : tensor<2x!qco.qubit>
+      %b0 = qco.tdg %b : !qco.qubit
+      %back = qtensor.insert %b0 into %rest[%i] : tensor<2x!qco.qubit>
+      %scratch = qco.alloc : !qco.qubit
+      %one = qco.x %scratch : !qco.qubit
+      %out, %used = qco.swap %a0, %one : !qco.qubit, !qco.qubit
+      qco.sink %used : !qco.qubit
+      return %out, %back : !qco.qubit, tensor<2x!qco.qubit>
+    }
+    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %zero = qco.alloc : !qco.qubit
+      %a = qco.h %zero : !qco.qubit
+      %two = arith.constant 2 : index
+      %i = arith.constant 1 : index
+      %t = qtensor.alloc(%two) : tensor<2x!qco.qubit>
+      %rest, %b = qtensor.extract %t[%i] : tensor<2x!qco.qubit>
+      %plus = qco.h %b : !qco.qubit
+      %b1 = qco.t %plus : !qco.qubit
+      %back = qtensor.insert %b1 into %rest[%i] : tensor<2x!qco.qubit>
+      %out:2 = func.call @helper(%a, %back, %i)
+          : (!qco.qubit, tensor<2x!qco.qubit>, index) -> (!qco.qubit, tensor<2x!qco.qubit>)
+      %unused, %value = qtensor.extract %out#1[%i] : tensor<2x!qco.qubit>
+      %left, %first = qco.measure %out#0 : !qco.qubit
+      %unprep = qco.h %value : !qco.qubit
+      %right, %second = qco.measure %unprep : !qco.qubit
+      qco.sink %left : !qco.qubit
+      %done = qtensor.insert %right into %unused[%i] : tensor<2x!qco.qubit>
+      qtensor.dealloc %done : tensor<2x!qco.qubit>
+      return %first, %second : i1, i1
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  ASSERT_TRUE(succeeded(program->runPassPipeline("quantum-ipo")));
+  auto counts = program->operationCounts();
+  EXPECT_EQ(counts["func.call"], 1U);
+  EXPECT_EQ(counts["qco.h"], 2U);
+  EXPECT_EQ(counts["qco.t"], 0U);
+  EXPECT_EQ(counts["qco.tdg"], 0U);
+  EXPECT_EQ(counts["qco.x"], 1U);
+  EXPECT_EQ(counts["qco.z"], 0U);
+  // The scratch qubit supplies |1>. The promoted slot must return to |+>.
+  constexpr size_t shots = 128;
+  auto samples =
+      qco::sample(mlir::mqt::getEntryPoint(program->module()), shots, 42);
+  ASSERT_TRUE(succeeded(samples));
+  EXPECT_EQ((*samples)["01"], shots);
+  EXPECT_TRUE(succeeded(
+      mlir::mqt::verifyEntryBlockQuantumAllocations(program->module())));
+  EXPECT_TRUE(succeeded(std::move(*program).intoQC()));
 }
 
 // Test: QCO program APIs configure and execute their associated passes.

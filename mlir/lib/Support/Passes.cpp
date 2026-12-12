@@ -113,6 +113,19 @@ void registerMQTCompilerPasses() {
                                "Run the default MQT QCO optimization pipeline.",
                                populateDefaultQCOOptimizationPipeline);
     PassPipelineRegistration<>(
+        "quantum-ipo", "Optimize direct QCO calls while retaining helpers.",
+        [](OpPassManager& pm) {
+          pm.addPass(createSCCPPass());
+          pm.addPass(qco::createQuantumArgumentPromotion());
+          // Fold register traffic exposed at scalar call boundaries.
+          pm.addPass(createCanonicalizerPass(
+              CanonicalizerPassOptions{.filterDialects = {"qtensor"}}));
+          pm.addPass(qco::createContextSensitiveSpecialization());
+          pm.addPass(createSymbolDCEPass());
+          pm.addPass(qco::createAuxiliaryQubitHoisting());
+          pm.addPass(qco::createQuantumFunctionBoundaryCommutation());
+        });
+    PassPipelineRegistration<>(
         "mqt-qubit-reuse",
         "Prepare a QCO program for qubit reuse and reuse eligible qubits.",
         populateQubitReusePipeline);
