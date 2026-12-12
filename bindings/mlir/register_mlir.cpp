@@ -26,6 +26,7 @@
 #include "bench/Teleportation.hpp"
 #include "bench/WState.hpp"
 #include "dd/DDDefinitions.hpp"
+#include "dd/Dense.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
 #include "dd/Package.hpp"
@@ -115,8 +116,6 @@ using bindings::toJobParameters;
 using bindings::unwrap;
 
 using DenseVector = nb::ndarray<nb::numpy, std::complex<dd::fp>, nb::ndim<1>,
-                                nb::c_contig, nb::device::cpu>;
-using DenseMatrix = nb::ndarray<nb::numpy, std::complex<dd::fp>, nb::ndim<2>,
                                 nb::c_contig, nb::device::cpu>;
 using JeffSegment = nb::ndarray<nb::memview, const uint8_t, nb::ndim<1>,
                                 nb::c_contig, nb::device::cpu>;
@@ -1032,32 +1031,6 @@ sampleQCO(const mlir::QCOProgram& program, size_t shots,
     }
   }
   return bindings::ownedArray(unwrap(dd::getVector(state)));
-}
-
-[[nodiscard]] static DenseMatrix toDenseMatrix(const dd::MatrixDD& matrix,
-                                               size_t numQubits) {
-  if (numQubits >= std::numeric_limits<size_t>::digits) {
-    throw nb::value_error("dense unitary dimensions exceed addressable memory");
-  }
-
-  const size_t dim = size_t{1} << numQubits;
-  if (dim >
-      std::numeric_limits<size_t>::max() / sizeof(std::complex<dd::fp>) / dim) {
-    throw nb::value_error("dense unitary dimensions exceed addressable memory");
-  }
-  auto dataPtr = std::make_unique<dd::CVec>(dim * dim);
-  auto* const data = dataPtr->data();
-  unwrap(dd::traverseMatrix(
-      matrix, std::complex<dd::fp>{1., 0.}, 0ULL, 0ULL,
-      [data, dim](size_t i, size_t j, const std::complex<dd::fp>& value) {
-        data[i * dim + j] = value;
-      },
-      numQubits));
-  const nb::capsule owner(dataPtr.get(), [](void* ptr) noexcept {
-    delete static_cast<dd::CVec*>(ptr);
-  });
-  [[maybe_unused]] const auto* const releasedDataPtr = dataPtr.release();
-  return DenseMatrix(data, {dim, dim}, owner);
 }
 
 [[nodiscard]] static DenseMatrix
