@@ -744,6 +744,9 @@ constexpr auto BASE_ONLY_CASES = std::to_array<QIRConversionCase>({
 INSTANTIATE_TEST_SUITE_P(Common, QCToQIRBaseTest,
                          testing::ValuesIn(::mqt::test::COMMON_QIR_CASES),
                          [](const auto& info) { return info.param.name; });
+INSTANTIATE_TEST_SUITE_P(Gates, QCToQIRBaseTest,
+                         testing::ValuesIn(::mqt::test::GATE_QIR_CASES),
+                         [](const auto& info) { return info.param.name; });
 INSTANTIATE_TEST_SUITE_P(BaseOnly, QCToQIRBaseTest,
                          testing::ValuesIn(BASE_ONLY_CASES),
                          [](const auto& info) { return info.param.name; });
