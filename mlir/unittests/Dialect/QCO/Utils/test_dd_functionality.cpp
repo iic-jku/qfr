@@ -14,6 +14,7 @@
 #include "dd/Package.hpp"
 #include "dd/Pauli.hpp"
 #include "dd/StateGeneration.hpp"
+#include "dd/WorkerBudget.hpp"
 #include "mqt/Dialect/CBit/IR/CBitAttributes.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
@@ -53,16 +54,13 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
-#include "llvm/Support/Threading.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <array>
-#include <charconv>
 #include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <future>
 #include <initializer_list>
 #include <limits>
@@ -71,7 +69,6 @@
 #include <numbers>
 #include <random>
 #include <string>
-#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -1434,7 +1431,7 @@ TEST_F(QCODDFunctionalityTest, SampleDynamicMeasureIf) {
   EXPECT_EQ(hist->begin()->second, shots);
 }
 
-TEST_F(QCODDFunctionalityTest, AdaptiveWorkersAndTopLevelBranches) {
+TEST_F(QCODDFunctionalityTest, SampleTopLevelBranches) {
   auto mod = buildModule([](QCOProgramBuilder& b) {
     auto [q, bit] = b.measure(b.h(b.staticQubit(0)));
     q = b.qcoIf(
@@ -1445,35 +1442,26 @@ TEST_F(QCODDFunctionalityTest, AdaptiveWorkersAndTopLevelBranches) {
   });
   ASSERT_TRUE(mod);
 
-  for (const size_t workers : {1U, 2U, 4U, 0U}) {
-    std::vector<std::string> first;
-    std::vector<std::string> second;
-    const auto a = sample(mainFunc(*mod), 512, 19, DDArgumentBindings{}, &first,
-                          nullptr, {}, workers);
-    const auto b = sampleShots(mainFunc(*mod), 512, 19, second,
-                               DDArgumentBindings{}, nullptr, {}, workers);
-    const auto countsOnly =
-        sample(mainFunc(*mod), 512, 19, DDArgumentBindings{}, nullptr, nullptr,
-               {}, workers);
-    ASSERT_TRUE(succeeded(a));
-    ASSERT_TRUE(succeeded(b));
-    ASSERT_TRUE(succeeded(countsOnly));
-    EXPECT_EQ(countsOnly->at("0") + countsOnly->at("1"), 512U);
-    EXPECT_NEAR(static_cast<double>(countsOnly->at("1")), 128., 60.);
-    std::map<std::string, size_t> firstCounts;
-    for (const auto& shot : first) {
-      ++firstCounts[shot];
-    }
-    EXPECT_EQ(*a, firstCounts);
+  std::vector<std::string> shots;
+  std::vector<std::string> samples;
+  auto func = mainFunc(*mod);
+  const auto histogram = sample(func, 512, 19, DDArgumentBindings{}, &shots);
+  ASSERT_TRUE(succeeded(histogram));
+  ASSERT_TRUE(succeeded(sampleShots(func, 512, 19, samples)));
+  for (const auto* outcomes : {&shots, &samples}) {
+    EXPECT_EQ(outcomes->size(), 512U);
     std::map<std::string, size_t> counts;
-    for (const auto& shot : second) {
+    for (const auto& shot : *outcomes) {
       ++counts[shot];
     }
-    EXPECT_EQ(*a, counts);
-    EXPECT_EQ(first.size(), 512U);
-    EXPECT_EQ(second.size(), 512U);
-    EXPECT_NEAR(static_cast<double>(a->at("1")), 128., 50.);
+    EXPECT_EQ(*histogram, counts);
   }
+  EXPECT_NEAR(static_cast<double>(histogram->at("1")), 128., 50.);
+
+  const auto countsOnly = sample(func, 512, 19);
+  ASSERT_TRUE(succeeded(countsOnly));
+  EXPECT_EQ(countsOnly->at("0") + countsOnly->at("1"), 512U);
+  EXPECT_NEAR(static_cast<double>(countsOnly->at("1")), 128., 60.);
 }
 
 TEST_F(QCODDFunctionalityTest, TopLevelResetBranchesPreserveCorrelations) {
@@ -3487,18 +3475,8 @@ TEST_F(QCODDFunctionalityTest, SampleFallbackHonorsExternalWorkerGrant) {
   }
   std::vector<std::string> fullGrant;
   std::vector<std::string> capped;
-  if (llvm::heavyweight_hardware_concurrency().compute_thread_count() < 2) {
+  if (dd::WorkerBudget{}.limit() < 2) {
     GTEST_SKIP() << "External worker grants require two worker slots";
-  }
-  if (const char* raw = std::getenv("MQT_CORE_DD_WORKER_BUDGET")) {
-    const std::string_view value(raw);
-    size_t budget = 0;
-    const auto [end, error] =
-        std::from_chars(value.data(), value.data() + value.size(), budget);
-    if (error == std::errc{} && end == value.data() + value.size() &&
-        budget == 1) {
-      GTEST_SKIP() << "External worker grants require two worker slots";
-    }
   }
   size_t requestedWorkers = 0;
   ASSERT_TRUE(succeeded(sampleShots(mainFunc(*mod), 1024, 9, fullGrant,

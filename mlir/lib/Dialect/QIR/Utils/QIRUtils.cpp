@@ -76,6 +76,7 @@ void normalizeQIRModuleFlags(llvm::Module& moduleOp) {
   for (const StringRef key : {
            "dynamic_qubit_management",
            "dynamic_result_management",
+           "writable_results",
            "arrays",
            "ir_functions",
            "multiple_target_branching",
@@ -285,7 +286,7 @@ LLVM::LLVMFuncOp getOrCreateFunctionDeclaration(OpBuilder& builder,
       function.setArgAttr(index, name, builder.getUnitAttr());
     }
   };
-  if (fnName == QIR_MEASURE) {
+  if (fnName == QIR_MEASURE || fnName == QIR_WRITE_RESULT) {
     ensureArgAttr(1, LLVM::LLVMDialect::getWriteOnlyAttrName());
   } else if (fnName == QIR_READ_RESULT) {
     ensureArgAttr(0, LLVM::LLVMDialect::getReadonlyAttrName());

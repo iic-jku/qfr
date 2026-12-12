@@ -35,7 +35,7 @@ constexpr auto controllableOperation(const char* name, const size_t numSites,
 }
 
 inline constexpr std::array OPERATIONS{
-    OperationInfo{.name = "gphase", .numSites = 0, .numParams = 1},
+    controllableOperation("gphase", 0, 1),
     controllableOperation("i", 1, 0),
     controllableOperation("x", 1, 0),
     OperationInfo{.name = "cx", .numSites = 2, .numParams = 0},

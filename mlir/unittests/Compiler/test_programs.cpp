@@ -71,6 +71,7 @@
 #include "llvm/Support/FileUtilities.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <atomic>
@@ -492,6 +493,19 @@ h q;
       (QCProgram::fromMLIRString(qcoFromQC->str())).takeError()));
   EXPECT_TRUE(
       llvm::errorToBool((QCOProgram::fromMLIRString(mlir)).takeError()));
+}
+
+TEST(CompilerInputTest, RejectsMissingSourceBuffer) {
+  llvm::SourceMgr source;
+  auto context = createCompilerContext();
+  for (auto format : {
+           InputFormat::MLIR,
+           InputFormat::OpenQASM,
+           InputFormat::Jeff,
+           InputFormat::Quake,
+       }) {
+    EXPECT_TRUE(failed(parseCompilerInput(source, context, format)));
+  }
 }
 
 TEST_F(CompilerPipelineTest, EmptyCompiledProgramsRoundTrip) {

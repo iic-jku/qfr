@@ -37,6 +37,7 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/PostOrderIterator.h"
@@ -44,6 +45,7 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Analysis/CFG.h"
 #include "llvm/Support/VersionTuple.h"
@@ -73,6 +75,8 @@ struct Metadata {
   bool useDynamicQubit{false};
   /// Whether the module uses dynamic result management
   bool useDynamicResult{false};
+  /// Whether the module writes classical values to results
+  bool useWritableResults{false};
   /// Whether the module uses arrays
   bool useArrays{false};
   /// Whether the module uses backward branching (0 = none, 1 = iteration based,
@@ -88,14 +92,21 @@ struct Metadata {
 /// Index only calls to defined helpers; external QIS calls need no caller list.
 struct HelperCalls {
   SymbolTableCollection symbols;
-  DenseMap<Operation*, SmallVector<LLVM::CallOp>> callers;
+  ModuleOp moduleOp;
+  std::optional<DenseMap<Operation*, SmallVector<LLVM::CallOp>>> callers;
 
-  explicit HelperCalls(ModuleOp moduleOp) {
-    moduleOp.walk([&](LLVM::CallOp call) {
-      if (auto function = lookup(call); function && !function.isExternal()) {
-        callers[function].push_back(call);
-      }
-    });
+  explicit HelperCalls(ModuleOp root) : moduleOp(root) {}
+
+  ArrayRef<LLVM::CallOp> getCallers(Operation* function) {
+    if (!callers) {
+      callers.emplace();
+      moduleOp.walk([&](LLVM::CallOp call) {
+        if (auto callee = lookup(call); callee && !callee.isExternal()) {
+          (*callers)[callee].push_back(call);
+        }
+      });
+    }
+    return (*callers)[function];
   }
 
   LLVM::LLVMFuncOp lookup(LLVM::CallOp call) {
@@ -238,6 +249,10 @@ private:
         flags.emplace_back(
             createBoolFlag(LLVM::ModFlagBehavior::Error, "arrays", true));
       }
+      if (metadata.useWritableResults) {
+        flags.emplace_back(createBoolFlag(LLVM::ModFlagBehavior::Error,
+                                          "writable_results", true));
+      }
       if (metadata.usesIRFunctions) {
         flags.emplace_back(
             createBoolFlag(LLVM::ModFlagBehavior::Error, "ir_functions", true));
@@ -273,8 +288,8 @@ private:
     return key == "qir_major_version" || key == "qir_minor_version" ||
            key == "dynamic_qubit_management" ||
            key == "dynamic_result_management" || key == "backwards_branching" ||
-           key == "arrays" || key == "ir_functions" ||
-           key == "multiple_target_branching" ||
+           key == "writable_results" || key == "arrays" ||
+           key == "ir_functions" || key == "multiple_target_branching" ||
            key == "multiple_return_points" || key == "int_computations" ||
            key == "float_computations";
   }
@@ -310,29 +325,29 @@ private:
     return std::max(capacity, value.getZExtValue() + 1);
   }
 
-  /// Identify scalar qubit operands of the QIS calls emitted by this compiler.
-  static bool isQubitOperand(StringRef callee, size_t index) {
+  /// Return the half-open range of scalar qubit operands in a QIS call.
+  static std::pair<size_t, size_t> getQubitOperandRange(StringRef callee) {
     if (callee == QIR_MEASURE || callee == QIR_RESET) {
-      return index == 0;
+      return {0, 1};
     }
     if (callee == "__quantum__qis__cnot__body") {
-      return index < 2;
+      return {0, 2};
     }
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
   if (callee == QIR_##GETTER) {                                                \
-    return index >= (PARAMS) && index < (PARAMS) + (TARGETS);                  \
+    return {PARAMS, (PARAMS) + (TARGETS)};                                     \
   }                                                                            \
   if (callee == QIR_C##GETTER) {                                               \
-    return index >= (PARAMS) && index < (PARAMS) + (TARGETS) + 1;              \
+    return {PARAMS, (PARAMS) + (TARGETS) + 1};                                 \
   }                                                                            \
   if (callee == QIR_CC##GETTER) {                                              \
-    return index >= (PARAMS) && index < (PARAMS) + (TARGETS) + 2;              \
+    return {PARAMS, (PARAMS) + (TARGETS) + 2};                                 \
   }                                                                            \
-  if (callee == QIR_##GETTER##_CTL) {                                          \
-    return (PARAMS) == 0 && (TARGETS) == 1 && index == 1;                      \
+  if (callee == QIR_##GETTER##_CTL && (PARAMS) == 0 && (TARGETS) == 1) {       \
+    return {1, 2};                                                             \
   }
 #include "mqt/Conversion/GateTable.def"
-    return false;
+    return {};
   }
 
   /// Extend capacity for a direct static resource pointer, ignoring dynamic
@@ -352,7 +367,7 @@ private:
   }
 
   /// Visit incoming values and report whether any were found.
-  static bool visitIncoming(BlockArgument argument, const HelperCalls& helpers,
+  static bool visitIncoming(BlockArgument argument, HelperCalls& helpers,
                             function_ref<void(Value)> visit) {
     auto* block = argument.getOwner();
     const auto index = argument.getArgNumber();
@@ -362,11 +377,8 @@ private:
       visit(value);
     };
     if (block->isEntryBlock()) {
-      if (auto calls = helpers.callers.find(block->getParentOp());
-          calls != helpers.callers.end()) {
-        for (auto call : calls->second) {
-          record(call.getArgOperands()[index]);
-        }
+      for (auto call : helpers.getCallers(block->getParentOp())) {
+        record(call.getArgOperands()[index]);
       }
       return found;
     }
@@ -420,42 +432,64 @@ private:
     if (metadata.useDynamicQubit && metadata.useDynamicResult) {
       return success();
     }
+    // A QIS signature and any opaque gate argument attributes are fixed
+    // for all calls to the same symbol in a module.
+    DenseMap<std::pair<Operation*, FlatSymbolRefAttr>, SmallVector<size_t, 4>>
+        qubitOperands;
     SetVector<Value> qubits;
     SetVector<Value> results;
     moduleOp.walk([&](Operation* operation) {
-      if (auto store = dyn_cast<LLVM::StoreOp>(operation);
-          store && !metadata.useDynamicQubit &&
-          store->hasAttr(QIR_QUBIT_STORE_ATTR)) {
-        qubits.insert(store.getValue());
-      }
-      if (auto store = dyn_cast<LLVM::StoreOp>(operation);
-          store && !metadata.useDynamicResult &&
-          store->hasAttr(QIR_RESULT_STORE_ATTR)) {
-        results.insert(store.getValue());
-      }
-      auto call = dyn_cast<LLVM::CallOp>(operation);
-      if (!call || !call.getCallee()) {
+      if (auto store = dyn_cast<LLVM::StoreOp>(operation)) {
+        if (!metadata.useDynamicQubit && store->hasAttr(QIR_QUBIT_STORE_ATTR)) {
+          qubits.insert(store.getValue());
+        }
+        if (!metadata.useDynamicResult &&
+            store->hasAttr(QIR_RESULT_STORE_ATTR)) {
+          results.insert(store.getValue());
+        }
         return;
       }
+      auto call = dyn_cast<LLVM::CallOp>(operation);
+      auto callee = call ? call.getCalleeAttr() : FlatSymbolRefAttr{};
+      if (!callee) {
+        return;
+      }
+      auto args = call.getArgOperands();
+      auto name = callee.getValue();
       if (!metadata.useDynamicQubit) {
-        auto declaration = helpers.lookup(call);
-        for (auto [index, operand] : llvm::enumerate(call.getArgOperands())) {
-          if (isQubitOperand(*call.getCallee(), index) ||
-              (declaration && index < declaration.getNumArguments() &&
-               declaration.getArgAttr(index, QIR_QUBIT_ARG_ATTR))) {
-            qubits.insert(operand);
+        auto [it, inserted] = qubitOperands.try_emplace(std::make_pair(
+            call->getParentOfType<ModuleOp>().getOperation(), callee));
+        if (inserted) {
+          auto declaration = helpers.lookup(call);
+          auto [first, end] = getQubitOperandRange(name);
+          for (auto index = first; index < end; ++index) {
+            it->second.push_back(index);
+          }
+          if (declaration) {
+            for (size_t index = 0; index < declaration.getNumArguments();
+                 ++index) {
+              if ((index < first || index >= end) &&
+                  declaration.getArgAttr(index, QIR_QUBIT_ARG_ATTR)) {
+                it->second.push_back(index);
+              }
+            }
+          }
+        }
+        for (auto index : it->second) {
+          if (index < args.size()) {
+            qubits.insert(args[index]);
           }
         }
       }
       if (metadata.useDynamicResult) {
         return;
       }
-      const auto callee = call.getCallee();
-      if ((callee == QIR_RECORD_OUTPUT || callee == QIR_READ_RESULT) &&
-          !call.getArgOperands().empty()) {
-        results.insert(call.getArgOperands()[0]);
-      } else if (callee == QIR_MEASURE && call.getArgOperands().size() > 1) {
-        results.insert(call.getArgOperands()[1]);
+      if ((name == QIR_RECORD_OUTPUT || name == QIR_READ_RESULT) &&
+          !args.empty()) {
+        results.insert(args[0]);
+      } else if ((name == QIR_MEASURE || name == QIR_WRITE_RESULT) &&
+                 args.size() > 1) {
+        results.insert(args[1]);
       }
     });
     const auto numQubits = getResourceCapacity(std::move(qubits), helpers);
@@ -469,8 +503,7 @@ private:
   }
 
   /// Classify exit dependencies as iterations, feedback, or either (1, 2, 3).
-  static uint32_t classifyLoop(const CFGLoop& loop,
-                               const HelperCalls& helpers) {
+  static uint32_t classifyLoop(const CFGLoop& loop, HelperCalls& helpers) {
     SetVector<Value> values;
     bool unknown = false;
     for (Block* block : loop.blocks()) {
@@ -516,7 +549,7 @@ private:
   /// Collect loop capability bits for one function.
   static uint32_t usesBackwardsBranching(LLVM::LLVMFuncOp function,
                                          const DominanceInfo& domInfo,
-                                         const HelperCalls& helpers) {
+                                         HelperCalls& helpers) {
     if (function.getBody().hasOneBlock()) {
       return 0;
     }
@@ -535,7 +568,7 @@ private:
 
   /// Collect capabilities from all emitted function definitions.
   void collectAdaptiveFeatures(LLVM::LLVMFuncOp entryPoint,
-                               const HelperCalls& helpers, Metadata& metadata) {
+                               HelperCalls& helpers, Metadata& metadata) {
     const auto recordType = [&](Type type) {
       while (auto array = dyn_cast<LLVM::LLVMArrayType>(type)) {
         type = array.getElementType();
@@ -572,6 +605,7 @@ private:
         if (auto call = dyn_cast<LLVM::CallOp>(operation)) {
           const auto name = call.getCallee();
           recordsInteger |= name == QIR_INT_RECORD_OUTPUT;
+          metadata.useWritableResults |= name == QIR_WRITE_RESULT;
           metadata.useDynamicQubit |=
               name == QIR_QUBIT_ALLOC || name == QIR_QUBIT_RELEASE ||
               name == QIR_QUBIT_ARRAY_ALLOC || name == QIR_QUBIT_ARRAY_RELEASE;

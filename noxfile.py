@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-import argparse
 import os
 import re
 import shutil
@@ -123,22 +122,22 @@ def tests(session: nox.Session) -> None:
     mqt.nox.tests(session, build_isolation=False)
 
 
+def _cudaq_tests(session: nox.Session, *extra_deps: str) -> None:
+    mqt.nox.utils.install(session, build_isolation=False, groups=["test-runner"])
+    mqt.nox.utils.run_pytest(session, pytest_args=["-n0", "test/python/plugins/test_cudaq.py"], extra_deps=extra_deps)
+
+
 @nox.session(name="cudaq-compat", python="3.12", reuse_venv=True, default=False)
 def cudaq_compat(session: nox.Session) -> None:
     """Test the QDMI target with the first supported CUDA-Q release."""
-    mqt.nox.tests(
-        session,
-        build_isolation=False,
-        extra_deps=["cudaq==0.17.0"],
-        pytest_args=["-n0", "test/python/plugins/test_cudaq.py"],
-    )
+    _cudaq_tests(session, "cudaq==0.17.0")
 
 
 @nox.session(name="cudaq-dev", python="/usr/bin/python3", venv_params=["--system-site-packages"], default=False)
 def cudaq_dev(session: nox.Session) -> None:
     """Test the QDMI target with the CUDA-Q installed in NVIDIA's nightly image."""
     session.run("python", "-c", "import cudaq; print(cudaq.__version__)")
-    mqt.nox.tests(session, build_isolation=False, pytest_args=["-n0", "test/python/plugins/test_cudaq.py"])
+    _cudaq_tests(session)
 
 
 @nox.session(python=PYTHON_ALL_VERSIONS, reuse_venv=True, venv_backend="uv", default=True)
@@ -219,67 +218,21 @@ def docs(session: nox.Session) -> None:
     Use ``--non-interactive`` to avoid serving.
     Pass ``-b linkcheck`` to check links.
     """
-    parser = argparse.ArgumentParser()
-    parser.add_argument("-b", dest="builder", default="html", help="Build target (default: html)")
-    args, posargs = parser.parse_known_args(session.posargs)
-
-    # MyST executes the README's sole Python block as the getting-started example.
-    _, example = Path("README.md").read_text(encoding="utf-8").split("```python\n")
-    example_file = Path("docs/_build/readme_example.py")
-    example_file.parent.mkdir(parents=True, exist_ok=True)
-    example_file.write_text(example.split("\n```", maxsplit=1)[0] + "\n", encoding="utf-8")
-
-    # Retain packaged devices while excluding host file and inline configuration.
-    registry = Path(session.create_tmp()) / "qdmi.json"
-    registry.write_text('{"schema-version": 1, "qdmi": {"devices": []}}', encoding="utf-8")
-
-    serve = args.builder == "html" and session.interactive
-    if serve:
-        session.install("sphinx-autobuild")
-
-    env = {
-        "UV_PROJECT_ENVIRONMENT": session.virtualenv.location,
-        "MQT_CORE_QDMI_CONFIG_FILE": str(registry.resolve()),
-        "MQT_CORE_QDMI_CONFIG_JSON": registry.read_text(encoding="utf-8"),
-        # Let scikit-build-core generate the MLIR reference pages while it
-        # builds the extension used to execute the documentation examples.
-        "SKBUILD_CMAKE_ARGS": "-DBUILD_MQT_CORE_DOCUMENTATION=ON",
-    }
-
-    session.run(
-        "uv",
-        "sync",
-        "--inexact",
-        "--only-group",
-        "build",
-        "--only-group",
-        "docs",
-        env=env,
+    wheel_components = nox.project.load_toml()["tool"]["scikit-build"]["install"]["components"]
+    mqt.nox.docs(
+        session,
+        build_isolation=False,
+        install_args=[
+            "--config-settings-package",
+            "mqt-core:install.targets=mlir-doc",
+            "--config-settings-package",
+            f"mqt-core:install.components={';'.join(wheel_components)};mqt-core_Development",
+            # Reinstall MQT Core because the cached wheel skips the build that generates the MLIR reference pages.
+            "--reinstall-package",
+            "mqt-core",
+        ],
+        sphinx_args=["-E", "-W", "-d", "docs/_build/doctrees"],
     )
-    session.run(
-        "uv",
-        "run",
-        "--no-dev",  # do not auto-install dev dependencies
-        "--no-build-isolation-package",
-        "mqt-core",  # build the project without isolation
-        "--reinstall-package",
-        "mqt-core",  # apply documentation CMake options instead of a cached wheel
-        "sphinx-autobuild" if serve else "sphinx-build",
-        "-n",  # nitpicky mode
-        "-T",  # full tracebacks
-        "-E",  # refresh references to the regenerated Doxygen inventory
-        "-W",  # fail the session if documentation diagnostics are emitted
-        f"-b={args.builder}",
-        "-d",
-        f"docs/_build/doctrees/{args.builder}",  # keep build caches out of published artifacts
-        "docs",
-        f"docs/_build/{args.builder}",
-        *posargs,
-        env=env,
-    )
-
-    if args.builder == "html" and not serve:
-        session.run("python", "scripts/check_docs_links.py", "docs/_build/html")
 
 
 @nox.session(reuse_venv=True, venv_backend="uv")

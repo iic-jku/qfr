@@ -127,19 +127,19 @@ foldConstantOperation(Operation* op, const DenseMap<Value, Attribute>& cache) {
   return foldWithAttributes(builder.clone(*op, mapping), attributes);
 }
 
-static Attribute evaluate(Value value, DenseMap<Value, Attribute>& cache) {
-  if (const auto found = cache.find(value); found != cache.end()) {
-    return found->second;
+Attribute valueToConstantAttr(Value value, DenseMap<Value, Attribute>& cache) {
+  // Reserve each value when scheduling it. If a dependency fails, all pending
+  // ancestors already have a null attribute in the cache.
+  if (auto [entry, inserted] = cache.try_emplace(value); !inserted) {
+    return entry->second;
   }
   SmallVector<std::pair<Value, unsigned>> stack{{value, 0}};
   while (!stack.empty()) {
     auto [current, nextOperand] = stack.back();
     Operation* operation = current.getDefiningOp();
     if (nextOperand == 0) {
-      // A failed dependency leaves every pending ancestor cached as failed.
-      auto entry = cache.try_emplace(current).first;
       if (auto attr = getLiteral(current)) {
-        entry->second = attr;
+        cache[current] = attr;
         stack.pop_back();
         continue;
       }
@@ -152,10 +152,10 @@ static Attribute evaluate(Value value, DenseMap<Value, Attribute>& cache) {
     }
     if (nextOperand < operation->getNumOperands()) {
       Value operand = operation->getOperand(stack.back().second++);
-      const auto found = cache.find(operand);
-      if (found == cache.end()) {
+      auto [entry, inserted] = cache.try_emplace(operand);
+      if (inserted) {
         stack.emplace_back(operand, 0);
-      } else if (!found->second) {
+      } else if (!entry->second) {
         return {};
       }
       continue;
@@ -169,10 +169,6 @@ static Attribute evaluate(Value value, DenseMap<Value, Attribute>& cache) {
     stack.pop_back();
   }
   return cache.lookup(value);
-}
-
-Attribute valueToConstantAttr(Value value, DenseMap<Value, Attribute>& cache) {
-  return evaluate(value, cache);
 }
 
 Attribute valueToConstantAttr(Value value) {

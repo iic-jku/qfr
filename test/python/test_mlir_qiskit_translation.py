@@ -1897,15 +1897,18 @@ def test_distinct_custom_gate_specializations_round_trip() -> None:
     definition = QuantumCircuit(1, name="custom")
     definition.rx(theta, 0)
     circuit = QuantumCircuit(1)
-    for actual in (0.1, 0.2, x + 0.25, y * 2):
+    for actual in (0.1, 0.2, x + 0.25):
         circuit.append(definition.to_gate(parameter_map={theta: actual}), [0])
+    shared = definition.to_gate(parameter_map={theta: y * 2})
+    for _ in range(2):
+        circuit.append(shared, [0], copy=False)
 
     program = QCProgram.from_qiskit(circuit)
     assert program.ir.count("mqt.unitary") == 4
     assert 'mqt.source_name = "custom"' in program.ir
     restored = program.to_qiskit()
 
-    assert [item.operation.name for item in restored.data] == ["custom"] * 4
+    assert [item.operation.name for item in restored.data] == ["custom"] * 5
     values = {x: 0.3, y: -0.2}
     assert np.allclose(
         Operator(restored.assign_parameters(values)).data,
@@ -2215,9 +2218,11 @@ def test_control_flow_and_controlled_unitary_preserve_instruction_order() -> Non
 @pytest.mark.parametrize("num_clbits", [3, 64])
 def test_root_register_expression_and_nested_condition_preserve_captures(num_clbits: int) -> None:
     """Keep root-register metadata in nested block conditions."""
-    circuit = QuantumCircuit(1, num_clbits)
-    condition = expr.logic_and(expr.equal(circuit.cregs[0], 5), circuit.clbits[0])
-    with circuit.if_test(condition), circuit.if_test((circuit.cregs[0], 2)):
+    circuit = QuantumCircuit(
+        QuantumRegister(1, "q"), ClassicalRegister(1, "flag"), ClassicalRegister(num_clbits, "bits")
+    )
+    condition = expr.logic_and(expr.equal(circuit.cregs[1], 5), circuit.clbits[0])
+    with circuit.if_test(condition), circuit.if_test((circuit.cregs[1], 2)):
         circuit.x(0)
 
     restored = QCProgram.from_qiskit(circuit).to_qiskit()
@@ -2225,12 +2230,12 @@ def test_root_register_expression_and_nested_condition_preserve_captures(num_clb
     outer = restored.data[0].operation
     assert isinstance(outer.condition, expr.Expr)
     outer_variables = {variable.var for variable in expr.iter_vars(outer.condition)}
-    assert outer_variables == {restored.cregs[0], restored.clbits[0]}
+    assert outer_variables == {restored.cregs[1], restored.clbits[0]}
     body = outer.blocks[0]
     assert body.cregs == restored.cregs
     inner = body.data[0].operation
     assert isinstance(inner.condition, expr.Expr)
-    assert {variable.var for variable in expr.iter_vars(inner.condition)} == {body.cregs[0]}
+    assert {variable.var for variable in expr.iter_vars(inner.condition)} == {body.cregs[1]}
 
 
 @pytest.mark.parametrize(("phase", "expected_phases"), [(0.0, 0), (0.25, 4), (Parameter("theta"), 4)])
@@ -4165,6 +4170,19 @@ def test_target_aware_qiskit_export_rejects_unrepresentable_site_ids(site_id: in
 
     with pytest.raises(RuntimeError, match=f"{quantity} cannot be represented by Qiskit"):
         program.to_qiskit(target=target)
+
+
+def test_device_register_respects_declared_names() -> None:
+    """An output named q survives physical export and re-import."""
+    program = QCProgram.from_openqasm_str("OPENQASM 3.0; output bit q; x $0; q = measure $0;")
+    target = CompilerTarget(
+        1,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations.unrestricted(),
+    )
+    circuit = program.to_qiskit(target=target)
+    assert circuit.cregs[0].name == "q"
+    assert sample(QCProgram.from_qiskit(circuit), shots=1, seed=1) == {"1": 1}
 
 
 def test_target_aware_qiskit_export_rejects_unknown_site() -> None:

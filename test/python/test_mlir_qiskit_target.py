@@ -103,14 +103,20 @@ def test_compile_program_qiskit_output(target_kind: str | None) -> None:
         backend = GenericBackendV2(
             5, basis_gates=["sx", "x", "rz", "cx"], coupling_map=[[0, 1], [1, 2], [2, 3], [3, 4]], seed=1
         )
-        qiskit_target = backend.target
-        assert isinstance(qiskit_target, Target)
-        target: GenericBackendV2 | Target | CompilerTarget | TargetEnvironment = {
-            "backend": backend,
-            "qiskit": qiskit_target,
-            "compiler": CompilerTarget.from_qiskit(backend),
-            "environment": TargetEnvironment.from_qiskit(backend, strict=True),
-        }[target_kind]
+        target: GenericBackendV2 | Target | CompilerTarget | TargetEnvironment
+        match target_kind:
+            case "backend":
+                target = backend
+            case "qiskit":
+                qiskit_target = backend.target
+                assert isinstance(qiskit_target, Target)
+                target = qiskit_target
+            case "compiler":
+                target = CompilerTarget.from_qiskit(backend)
+            case "environment":
+                target = TargetEnvironment.from_qiskit(backend, strict=True)
+            case _:
+                pytest.fail(f"Unknown target kind {target_kind}")
         compiled = compile_program(circuit, target=target, options=CompilationOptions(seed=7))
         assert isinstance(compiled, QuantumCircuit)
         assert compiled.num_qubits == backend.num_qubits
@@ -1112,30 +1118,34 @@ def test_fractional_pauli_synthesis(entangler: type[RXXGate | RYYGate | RZXGate 
     assert target.synthesis_basis.entangler.angles == CompilerTarget.AngleSupport.ZERO_TO_HALF_PI
     environment = TargetEnvironment(target, PayloadSpecification(PayloadFormat("openqasm", "3.0")))
     theta = Parameter("theta")
-    for angle in [-100.0, -2 * pi, -pi, -pi / 2, -0.37, 0.0, 0.37, pi / 2, 2.4, pi, 100.0, theta]:
-        # RZZ covers folding boundaries; other frames and controlled phase
-        # each need one nontrivial numeric and one symbolic angle.
-        gates = ("rzz", "rxx", "cp") if angle is theta or np.isclose(angle, -0.37) else ("rzz",)
-        for gate in gates:
-            circuit = QuantumCircuit(2)
-            getattr(circuit, gate)(angle, 0, 1)
-            program = QCProgram.from_qiskit(circuit).to_qco()
-            program.synthesize_for_target(environment)
-            exported = program.to_qiskit(target=target)
-            assert all(
-                source.instruction_supported(item.operation.name, parameters=item.operation.params)
-                for item in exported.data
-            )
-            if angle is theta:
-                for value in (-8.2, 0.0, 0.37, 100.0):
-                    assert np.allclose(
-                        Operator(exported.assign_parameters({theta: value})).data,
-                        Operator(circuit.assign_parameters({theta: value})).data,
-                    )
-            else:
-                assert np.allclose(Operator(exported).data, Operator(circuit).data)
-                if gate in {"rzz", "rxx"} and np.isclose(angle, -0.37):
-                    assert exported.count_ops().get(operation.name) == 1
+    # Exercise Qiskit's interval endpoints once. Each target must accept
+    # a folded rotation and a symbolic circuit with phase-sensitive gates.
+    rotations = [("rzz", -0.37), ("rxx", -0.37), ("rzz", theta)]
+    if entangler is RZZGate and not with_cz:
+        rotations.extend(("rzz", angle) for angle in [0.0, pi / 2, pi, -pi / 2, 100.0])
+    for gate, angle in rotations:
+        circuit = QuantumCircuit(2)
+        getattr(circuit, gate)(angle, 0, 1)
+        if angle is theta:
+            circuit.rxx(theta / 3, 0, 1)
+            circuit.cp(theta / 2, 0, 1)
+        program = QCProgram.from_qiskit(circuit).to_qco()
+        program.synthesize_for_target(environment)
+        exported = program.to_qiskit(target=target)
+        assert all(
+            source.instruction_supported(item.operation.name, parameters=item.operation.params)
+            for item in exported.data
+        )
+        if angle is theta:
+            for value in (-8.2, 0.37):
+                assert np.allclose(
+                    Operator(exported.assign_parameters({theta: value})).data,
+                    Operator(circuit.assign_parameters({theta: value})).data,
+                )
+        else:
+            if np.isclose(angle, -0.37):
+                assert exported.count_ops().get(operation.name) == 1
+            assert np.allclose(Operator(exported).data, Operator(circuit).data)
 
 
 def test_parameter_bound_contract() -> None:

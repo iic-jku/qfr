@@ -150,6 +150,7 @@ html.dark-mode .mqt-logo-light {
 }
 
 div.contents {
+  container-type: inline-size;
   line-height: 1.65;
   max-width: 76rem;
 }
@@ -180,6 +181,36 @@ table.fieldtable {
 table.memberdecls tr:nth-child(even),
 table.fieldtable tr:nth-child(even) {
   background: var(--mqt-background-secondary);
+}
+
+/* Keep long QDMI names and their descriptions between the navigation panes. */
+@container (width < 65rem) {
+  .memberdecls,
+  .memdoc {
+    overflow-wrap: anywhere;
+  }
+
+  .memberdecls .memItemLeft,
+  .memberdecls .memItemRight {
+    width: auto;
+    padding-inline-start: 0.5rem;
+    vertical-align: top;
+    white-space: normal;
+  }
+
+  .fieldtable td {
+    display: block;
+  }
+
+  .fieldtable .tt {
+    white-space: pre-wrap;
+  }
+
+  .fieldtable td.fieldname {
+    border: 0;
+    font-weight: 600;
+    white-space: normal;
+  }
 }
 
 .memdoc {

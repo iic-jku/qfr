@@ -16,6 +16,7 @@
 #include "bench/MagicStateDistillation.hpp"
 #include "bench/ModularMultiplier.hpp"
 #include "bench/Multiplexer.hpp"
+#include "bench/QAE.hpp"
 #include "bench/QAOA.hpp"
 #include "bench/QFT.hpp"
 #include "bench/QFTAdder.hpp"
@@ -25,6 +26,7 @@
 #include "bench/Teleportation.hpp"
 #include "bench/WState.hpp"
 #include "dd/DDDefinitions.hpp"
+#include "dd/Dense.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
 #include "dd/Package.hpp"
@@ -109,13 +111,11 @@ namespace nb = nanobind;
 using namespace nb::literals;
 
 using bindings::bindResult;
-using bindings::PythonCustomJobParameter;
+using bindings::JobParameterMap;
 using bindings::toJobParameters;
 using bindings::unwrap;
 
 using DenseVector = nb::ndarray<nb::numpy, std::complex<dd::fp>, nb::ndim<1>,
-                                nb::c_contig, nb::device::cpu>;
-using DenseMatrix = nb::ndarray<nb::numpy, std::complex<dd::fp>, nb::ndim<2>,
                                 nb::c_contig, nb::device::cpu>;
 using JeffSegment = nb::ndarray<nb::memview, const uint8_t, nb::ndim<1>,
                                 nb::c_contig, nb::device::cpu>;
@@ -924,19 +924,14 @@ submitProgram(PythonInputTypes& types, const nb::handle program,
               const nb::handle target, int64_t numShots,
               std::optional<QDMI_Program_Format> programFormat,
               std::optional<uint32_t> seed,
-              const std::optional<PythonCustomJobParameter>& custom1,
-              const std::optional<PythonCustomJobParameter>& custom2,
-              const std::optional<PythonCustomJobParameter>& custom3,
-              const std::optional<PythonCustomJobParameter>& custom4,
-              const std::optional<PythonCustomJobParameter>& custom5,
+              const std::optional<JobParameterMap>& customParameters,
               const std::optional<mlir::CompilationOptions>& options) {
   if (numShots < 0) {
     throw nb::value_error("num_shots must be nonnegative");
   }
   const auto device = resolveDevice(target);
   const auto parameters =
-      toJobParameters(static_cast<size_t>(numShots), seed, custom1, custom2,
-                      custom3, custom4, custom5);
+      toJobParameters(static_cast<size_t>(numShots), seed, customParameters);
   if (nb::isinstance<mlir::CompiledProgram>(program)) {
     if (options) {
       throw nb::value_error(
@@ -1036,32 +1031,6 @@ sampleQCO(const mlir::QCOProgram& program, size_t shots,
     }
   }
   return bindings::ownedArray(unwrap(dd::getVector(state)));
-}
-
-[[nodiscard]] static DenseMatrix toDenseMatrix(const dd::MatrixDD& matrix,
-                                               size_t numQubits) {
-  if (numQubits >= std::numeric_limits<size_t>::digits) {
-    throw nb::value_error("dense unitary dimensions exceed addressable memory");
-  }
-
-  const size_t dim = size_t{1} << numQubits;
-  if (dim >
-      std::numeric_limits<size_t>::max() / sizeof(std::complex<dd::fp>) / dim) {
-    throw nb::value_error("dense unitary dimensions exceed addressable memory");
-  }
-  auto dataPtr = std::make_unique<dd::CVec>(dim * dim);
-  auto* const data = dataPtr->data();
-  unwrap(dd::traverseMatrix(
-      matrix, std::complex<dd::fp>{1., 0.}, 0ULL, 0ULL,
-      [data, dim](size_t i, size_t j, const std::complex<dd::fp>& value) {
-        data[i * dim + j] = value;
-      },
-      numQubits));
-  const nb::capsule owner(dataPtr.get(), [](void* ptr) noexcept {
-    delete static_cast<dd::CVec*>(ptr);
-  });
-  [[maybe_unused]] const auto* const releasedDataPtr = dataPtr.release();
-  return DenseMatrix(data, {dim, dim}, owner);
 }
 
 [[nodiscard]] static DenseMatrix
@@ -1464,9 +1433,7 @@ these hardware facts with the format and program features accepted for execution
       .def_static("variadic",
                   &mlir::CompilerTarget::OperationCapability::Arity::variadic,
                   "minimum"_a,
-                  R"pb(Create an operation arity with an inclusive minimum.
-
-Capability construction requires a positive minimum.)pb")
+                  "Create an operation arity with an inclusive minimum.")
       .def_prop_ro("kind",
                    &mlir::CompilerTarget::OperationCapability::Arity::kind,
                    "The arity kind.")
@@ -2777,10 +2744,11 @@ Raises:
       R"pb(Simulate a QCO program on a DD state.
 
 Args:
-    initial_state: Input state DD that spans at least the program's qubits and
-        has a live reference in ``dd_package``. Higher wires are preserved. A
-        valid input reference is consumed.
-    dd_package: DD package with enough qubits for the program.
+    initial_state: State covering the program's qubit arguments and static sites.
+        Allocations append new zero qubits above the input wires. Use
+        ``dd_package.zero_state(0)`` when the program allocates all its qubits.
+        Simulation consumes one live input reference from ``dd_package``.
+    dd_package: DD package that grows as needed.
     seed: Optional unsigned 32-bit seed. An explicit value produces reproducible results.
 
 Returns:
@@ -3090,16 +3058,14 @@ Raises:
   m.def("submit_program", PythonInputAdapter<&submitProgram>{inputTypes},
         "program"_a, nb::kw_only(), "target"_a, "num_shots"_a = 1024,
         "program_format"_a = nb::none(), "seed"_a = nb::none(),
-        "custom1"_a.noconvert() = nb::none(),
-        "custom2"_a.noconvert() = nb::none(),
-        "custom3"_a.noconvert() = nb::none(),
-        "custom4"_a.noconvert() = nb::none(),
-        "custom5"_a.noconvert() = nb::none(), "options"_a = nb::none(),
+        "custom_parameters"_a.noconvert() = nb::none(),
+        "options"_a = nb::none(),
         R"pb(Compile source or submit a compiled program to a device.
 
 ``target`` accepts a registered device ID or an open device. For source input,
 ``program_format`` selects the exact QDMI execution format, including text or
-binary QIR; omitting it selects a supported native format.
+binary QIR; omitting it selects a supported native format. Pass provider
+settings in ``custom_parameters`` with ``CustomJobParameter`` keys.
 
 A compiled program reuses its serialized data after checking compatibility with
 the destination. Job results use the device's measurement order. When

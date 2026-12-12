@@ -9,7 +9,10 @@
 """Shared public typing helpers for MQT Core."""
 
 import os  # ruff: ignore[typing-only-standard-library-import]
+from collections.abc import Mapping
 from typing import Any, TypedDict
+
+from mqt.core.qdmi import CustomJobParameter, CustomSessionParameter
 
 __all__ = ["QDMIJobParameters", "QDMISessionParameters", "QiskitEstimatorOptions", "QiskitSamplerOptions"]
 
@@ -32,21 +35,11 @@ class QDMISessionParameters(TypedDict, total=False):
     request_timeout_ms: int | None
     device_config: str | None
     device_config_file: str | os.PathLike[str] | None
-    custom1: str | None
-    custom2: str | None
-    custom3: str | None
-    custom4: str | None
-    custom5: str | None
+    custom_parameters: Mapping[CustomSessionParameter, str] | None
 
 
-class QDMIJobParameters(TypedDict, total=False):
-    """Provider-specific keyword arguments accepted when submitting a QDMI job."""
-
-    custom1: str | bool | float | bytes | None
-    custom2: str | bool | float | bytes | None
-    custom3: str | bool | float | bytes | None
-    custom4: str | bool | float | bytes | None
-    custom5: str | bool | float | bytes | None
+QDMIJobParameters = Mapping[CustomJobParameter, str | bool | int | float | bytes]
+"""Provider-specific values keyed by QDMI job parameter."""
 
 
 class QiskitSamplerOptions(TypedDict, total=False):

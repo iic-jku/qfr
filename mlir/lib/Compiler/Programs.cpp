@@ -548,6 +548,10 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
   if (!context) {
     return failure();
   }
+  if (sourceMgr.getNumBuffers() == 0) {
+    return emitError(UnknownLoc::get(context.get()),
+                     "compiler input has no source buffer");
+  }
   switch (format) {
   case InputFormat::OpenQASM:
   case InputFormat::Quake: {

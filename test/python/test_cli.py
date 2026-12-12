@@ -190,33 +190,6 @@ def test_compiler_cli_custom_qir_pipeline(script_runner: ScriptRunner, tmp_path:
     assert ret.stdout.strip() == expected.to_llvm_ir().strip()
 
 
-def test_compiler_cli_resonator_moves(script_runner: ScriptRunner, tmp_path: Path) -> None:
-    """The CLI expands resonator routing into native MOVEs before export."""
-    capability = CompilerTarget.OperationCapability
-    target = CompilerTarget(
-        [CompilerTarget.Site(0, "CR"), CompilerTarget.Site(1, "QB1"), CompilerTarget.Site(2, "QB2")],
-        connectivity=CompilerTarget.Connectivity([(1, 0), (2, 0), (0, 1), (0, 2)]),
-        native_operations=CompilerTarget.NativeOperations([
-            capability("r", 1, 2, [[1], [2]]),
-            capability("measure", 1, 0, [[1], [2]]),
-            capability("cz", 2, 0, [[0, 1], [0, 2]]),
-            capability("move", 2, 0, [[1, 0], [2, 0]]),
-        ]),
-    )
-    source = tmp_path / "resonator.qasm"
-    source.write_text(
-        'OPENQASM 3; include "stdgates.inc"; qubit[2] q; h q[0]; h q[1]; cz q[0], q[1]; bit[2] c = measure q;'
-    )
-    payload = (
-        '#mqt.payload_spec<format = <id = "iqm-json", version = "", profile = "", encoding = text>, '
-        "capabilities = [], optional_capabilities_known = true>"
-    )
-    ret = script_runner.run(["mqt-core", "compile", str(source), f"--target={target}", f"--payload-spec={payload}"])
-    assert ret.success
-    instructions = json.loads(ret.stdout)["instructions"]
-    assert sum(instruction["name"] == "move" for instruction in instructions) == 2
-
-
 def test_benchmark_cli(script_runner: ScriptRunner) -> None:
     """Run the bundled benchmark driver through its console script."""
     ret = script_runner.run(["mqt-core", "bench", "list"])

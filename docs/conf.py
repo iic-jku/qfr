@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -22,6 +23,7 @@ from pybtex.style.template import field, href
 if TYPE_CHECKING:
     from pybtex.database import Entry
     from pybtex.richtext import HRef
+    from sphinx.application import Sphinx
 
 sys.path.insert(0, str(Path(__file__).parent / "_ext"))
 
@@ -47,6 +49,7 @@ templates_path = ["_templates"]
 extensions = [
     "autoapi.extension",
     "cpp_api",
+    "html_links",
     "myst_nb",
     "sphinx_copybutton",
     "sphinx_design",
@@ -188,7 +191,6 @@ nitpick_ignore_regex = [
     ("py:class", r"Ellipsis"),
     ("py:class", r"ParametersType"),
     ("py:class", r"pennylane\.tape\.QuantumScriptOrBatch"),
-    ("py:class", r"pennylane\.transforms\.core\.CompilePipeline"),
     ("py:class", r"pennylane\.typing\.(Result|ResultBatch)"),
     ("py:class", r"qiskit\.primitives\.containers\.EstimatorPubLike"),
     # PennyLane inherits these unqualified references without exporting their targets.
@@ -204,12 +206,6 @@ linkcheck_anchors_ignore_for_url = [
     r"https://github\.com/Qiskit/qiskit/blob/cd8701690723d3d9602fac63fe0bd7ea618799be/CONTRIBUTING\.md"
 ]
 
-
-cpp_api_tagfile = ("_build/doxygen/mqt-core.tag", "cpp/")
-qdmi_api_tagfile = (
-    "_build/qdmi.tag",
-    "https://munich-quantum-software-stack.github.io/QDMI/v1.4.0/",
-)
 
 # -- Options for HTML output -------------------------------------------------
 
@@ -244,3 +240,16 @@ html_theme_options = {
         },
     ],
 }
+
+
+def setup(app: Sphinx) -> None:
+    """Prepare executable notebooks."""
+    # Execute notebooks with the packaged devices, independently of host registry settings.
+    os.environ["MQT_CORE_QDMI_CONFIG_FILE"] = str(app.srcdir / "qdmi" / "empty-config.json")
+    os.environ.pop("MQT_CORE_QDMI_CONFIG_JSON", None)
+    os.environ.pop("MQT_CORE_QDMI_MANIFEST_DIRS", None)
+
+    _, example = (app.srcdir.parent / "README.md").read_text(encoding="utf-8").split("```python\n")
+    example_file = app.srcdir / "_build" / "readme_example.py"
+    example_file.parent.mkdir(parents=True, exist_ok=True)
+    example_file.write_text(example.split("\n```", maxsplit=1)[0] + "\n", encoding="utf-8")

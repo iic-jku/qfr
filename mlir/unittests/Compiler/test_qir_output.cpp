@@ -24,6 +24,7 @@
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Support/Passes.h"
+#include "mqt/Target/QIR/Capabilities.h"
 
 #include "CompilerPipelineTest.h"
 #include "Support/IRVerification.h"
@@ -68,6 +69,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <tuple>
@@ -127,24 +129,17 @@ TEST_F(CompilerPipelineTest, QCLowersFractionalAndSymbolicPowersToQIR) {
   for (const auto& [source, profile, expected] : {
            std::tuple{R"qasm(OPENQASM 3.1;
 include "stdgates.inc";
-qubit q;
-pow(0.5) @ h q;
-pow(0.5) @ h q;
-h q;
-output bit result;
+qubit[2] q;
+pow(0.5) @ h q[0];
+pow(0.5) @ h q[0];
+h q[0];
+// rx(5π) = rx(π), whose principal square root is rx(π/2).
+pow(0.5) @ rx(5 * pi) q[1];
+pow(0.5) @ rx(5 * pi) q[1];
+output bit[2] result;
 result = measure q;
 )qasm",
-                      QIRProfile::Base, "0"},
-           // rx(5π) = rx(π), whose principal square root is rx(π/2).
-           std::tuple{R"qasm(OPENQASM 3.1;
-include "stdgates.inc";
-qubit q;
-pow(0.5) @ rx(5 * pi) q;
-pow(0.5) @ rx(5 * pi) q;
-output bit result;
-result = measure q;
-)qasm",
-                      QIRProfile::Base, "1"},
+                      QIRProfile::Base, "01"},
            // The loop keeps the exponent symbolic: X^(1/2 + 1 + 3/2) = X.
            std::tuple{R"qasm(OPENQASM 3.1;
 include "stdgates.inc";
@@ -167,6 +162,98 @@ result = measure q;
     std::vector<std::string> samples;
     ASSERT_EQ(value(session->sample(4, samples)), 0);
     EXPECT_EQ(samples, (std::vector<std::string>(4, expected)));
+  }
+}
+
+TEST_F(CompilerPipelineTest, PreservesUnwrittenBitsAcrossAdaptiveQIRPipelines) {
+  for (const auto& [body, conditional] : {
+           std::pair{"out[1] = measure q[0];", false},
+           std::pair{"for int i in [0:1] { out[i] = measure q[1-i]; }", false},
+           std::pair{"h q[1]; bit take = measure q[1]; "
+                     "if (take) { out[1] = measure q[0]; }",
+                     true},
+       }) {
+    SCOPED_TRACE(body);
+    auto qc = QCProgram::fromOpenQASMString(
+        std::string("OPENQASM 3.0; include \"stdgates.inc\"; "
+                    "qubit[2] q; x q[0]; output bit[3] out; ") +
+        body);
+    MQT_ASSERT_SUCCESS(qc);
+    auto direct = qc->copy().intoQIR(QIRProfile::Adaptive);
+    ASSERT_TRUE(succeeded(direct));
+    auto compiled = runDefaultPipeline(CompilerInput{std::move(*qc)},
+                                       ProgramFormat::QIRAdaptive);
+    MQT_ASSERT_SUCCESS(compiled);
+    for (auto* qir : {&*direct, &std::get<QIRProgram>(*compiled)}) {
+      auto ir = std::move(*qir).intoLLVMIR();
+      ASSERT_TRUE(succeeded(ir));
+      EXPECT_NE(ir->find("call void @__quantum__rt__bool_record_output"),
+                std::string::npos);
+      auto session = value(::qir::JitSession::create(
+          *ir, "unwritten-bits", ::qir::Execution::Sampling, 42));
+      std::vector<std::string> samples;
+      ASSERT_EQ(value(session->sample(32, samples)), 0);
+      std::set<std::string> expected{"010"};
+      if (conditional) {
+        expected.emplace("000");
+      }
+      EXPECT_EQ(std::set<std::string>(samples.begin(), samples.end()),
+                expected);
+    }
+  }
+}
+
+TEST_F(CompilerPipelineTest, KeepsUnrelatedMeasurementFusedWhenHandlesMerge) {
+  const auto supported = llvm::cantFail(
+      PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
+  for (const bool writable : {false, true}) {
+    SCOPED_TRACE(writable);
+    QCProgramBuilder builder(context.get());
+    builder.initialize();
+    auto first = builder.allocClassicalBitRegister(1, "first");
+    auto independent = builder.allocClassicalBitRegister(1, "independent");
+    auto unwritten = builder.allocClassicalBitRegister(1, "unwritten");
+    auto qubit = builder.allocQubit();
+    builder.x(qubit);
+    auto measurement = builder.measure(qubit, first, 0);
+    builder.storeClassicalBit(measurement, independent, 0);
+    auto selected =
+        arith::SelectOp::create(builder, measurement, unwritten, first);
+    auto selectedBit = builder.loadClassicalBit(selected, 0);
+    auto input = QCProgram::fromModule(
+        context,
+        builder.finalize({first, independent, unwritten, selectedBit}));
+    MQT_ASSERT_SUCCESS(input);
+    auto payload = llvm::cantFail(PayloadSpecification::create(
+        supported.format(), supported.capabilities().vec(),
+        /*optionalCapabilitiesKnown=*/writable));
+    attachTargetEnvironment(input->module(),
+                            {makeUnrestrictedTarget(), std::move(payload)});
+
+    auto output = std::move(*input).intoQIR(QIRProfile::Adaptive);
+    MQT_ASSERT_SUCCESS(output);
+    auto ir = std::move(*output).intoLLVMIR();
+    MQT_ASSERT_SUCCESS(ir);
+    EXPECT_EQ(StringRef(*ir).count(
+                  "call void @__quantum__rt__result_array_record_output("),
+              writable ? 3U : 1U);
+    EXPECT_EQ(StringRef(*ir).contains("!\"writable_results\", i1 true"),
+              writable);
+    if (!writable) {
+      // The independent output owns the only Result slot. There is no scratch
+      // slot for a measurement that failed to fuse.
+      EXPECT_TRUE(StringRef(*ir).contains("\"required_num_results\"=\"1\""));
+    }
+
+    std::string recorded;
+    llvm::raw_string_ostream sink(recorded);
+    auto session = value(::qir::JitSession::create(
+        *ir, "merged-registers", ::qir::Execution::Sampling, 42, &sink));
+    std::vector<std::string> samples;
+    ASSERT_EQ(value(session->sample(2, samples)), 0);
+    EXPECT_EQ(samples, std::vector<std::string>(2, "1100"));
+    EXPECT_TRUE(
+        StringRef(recorded).contains("OUTPUT\tRESULT_ARRAY\t1\tindependent\n"));
   }
 }
 
@@ -1022,6 +1109,85 @@ TEST_F(CompilerPipelineTest, QIRChecksLoopBoundsBeforeLowering) {
     auto qc = std::move(*qco).intoQC();
     ASSERT_TRUE(succeeded(qc));
     EXPECT_TRUE(succeeded(std::move(*qc).intoQIR(QIRProfile::Adaptive)));
+  }
+}
+
+TEST_F(CompilerPipelineTest, WritableResultsRequireConfirmedTargetSupport) {
+  for (const StringRef support :
+       {"confirmed", "unknown", "absent", "constrained"}) {
+    SCOPED_TRACE(support.str());
+    QCProgramBuilder builder(context.get());
+    builder.initialize();
+    auto qubit = builder.allocQubit();
+    auto bits = builder.allocClassicalBitRegister(3);
+    builder.storeClassicalBit(builder.boolConstant(true), bits, 0);
+    auto first = builder.measure(qubit, bits, 0);
+    builder.x(qubit);
+    auto last = builder.measure(qubit, bits, 1);
+    auto corrected = arith::XOrIOp::create(builder, first, last);
+    auto index =
+        arith::IndexCastUIOp::create(builder, builder.getIndexType(), first);
+    builder.storeClassicalBit(corrected, bits, index.getResult());
+    auto input =
+        QCProgram::fromModule(context, builder.finalize({bits, first}));
+    MQT_ASSERT_SUCCESS(input);
+    const auto supported = llvm::cantFail(
+        PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
+    std::vector<ProgramCapability> capabilities(
+        supported.capabilities().begin(), supported.capabilities().end());
+    if (support == "absent") {
+      llvm::erase_if(capabilities, [](const auto& capability) {
+        return capability.id == "qir.writable-results";
+      });
+    }
+    if (support == "constrained") {
+      for (auto& capability : capabilities) {
+        if (capability.id == "qir.writable-results") {
+          capability.constraints.push_back({.id = "vendor-limit", .value = 1});
+        }
+      }
+    }
+    auto payload = llvm::cantFail(PayloadSpecification::create(
+        supported.format(), capabilities, support != "unknown"));
+    attachTargetEnvironment(
+        input->module(),
+        TargetEnvironment(makeUnrestrictedTarget(), std::move(payload)));
+    auto output = std::move(*input).intoQIR(QIRProfile::Adaptive);
+    MQT_ASSERT_SUCCESS(output);
+    if (support == "confirmed") {
+      llvm::erase_if(capabilities, [](const auto& capability) {
+        return capability.id == "qir.writable-results";
+      });
+      const auto unsupported = llvm::cantFail(PayloadSpecification::create(
+          supported.format(), std::move(capabilities), true));
+      const ScopedDiagnosticHandler handler(
+          context.get(), [](Diagnostic&) { return success(); });
+      EXPECT_TRUE(failed(
+          mlir::qir::validateCapabilities(output->module(), unsupported)));
+    }
+    EXPECT_TRUE(succeeded(output->cleanup()));
+    auto ir = std::move(*output).intoLLVMIR();
+    MQT_ASSERT_SUCCESS(ir);
+    EXPECT_EQ(ir->find("!\"writable_results\", i1 true") != std::string::npos,
+              support == "confirmed");
+    if (support == "confirmed") {
+      // Model a backend whose unassigned static result starts as one.
+      const auto init = ir->find("call void @__quantum__rt__initialize(");
+      ASSERT_NE(init, std::string::npos);
+      ir->insert(ir->find('\n', init),
+                 "\n  call void @__quantum__rt__write_result(i1 true, ptr "
+                 "inttoptr (i64 2 to ptr))");
+    }
+    std::string sinkText;
+    llvm::raw_string_ostream sink(sinkText);
+    auto session = value(::qir::JitSession::create(
+        *ir, "computed-output", ::qir::Execution::Sampling, 17, &sink));
+    std::vector<std::string> shots;
+    ASSERT_EQ(value(session->sample(8, shots)), 0);
+    EXPECT_EQ(shots, std::vector<std::string>(8, "1100"));
+    if (support == "confirmed") {
+      EXPECT_NE(sinkText.find("OUTPUT\tRESULT_ARRAY\t110"), std::string::npos);
+    }
   }
 }
 

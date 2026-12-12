@@ -546,6 +546,25 @@ ok = measure q;
   EXPECT_EQ(counts->begin()->first, "1");
 }
 
+TEST(OpenQASMCompilerOutputTest, PreservesPowersOfUserDefinedGates) {
+  // Without stdgates.inc, x can be a custom gate. Here x² = RY(π).
+  auto emitted = runDefaultPipeline(
+      OpenQASMProgram("OPENQASM 3; gate x q { U(pi/2, 0, 0) q; } "
+                      "qubit q; pow(2) @ x q; output bit c; c = measure q;"),
+      ProgramFormat::OpenQASM3);
+  MQT_ASSERT_SUCCESS(emitted);
+  auto restored = QCProgram::fromOpenQASMString(
+      std::get<OpenQASMProgram>(*emitted).source());
+  MQT_ASSERT_SUCCESS(restored);
+  auto qco = std::move(*restored).intoQCO();
+  ASSERT_TRUE(succeeded(qco));
+  ASSERT_TRUE(succeeded(qco->runPassPipeline("unroll-modifiers")));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), 1, 42);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1);
+  EXPECT_EQ(counts->begin()->first, "1");
+}
+
 TEST(OpenQASMCompilerOutputTest, PreservesDefinedValuesOnUnreachableLoopEdges) {
   auto program = QCProgram::fromOpenQASMString(
       "OPENQASM 3; include \"stdgates.inc\"; qubit q; output bit[1] c; "
@@ -989,13 +1008,13 @@ INSTANTIATE_TEST_SUITE_P(
         CompilerPipelineTestCase{
             "PartialMeasurementToRegister",
             MQT_NAMED_BUILDER(mlir::qc::partialMeasurementToRegister),
-            MQT_NAMED_BUILDER(mlir::qc::partialMeasurementToRegister),
-            MQT_NAMED_BUILDER(mlir::qir::partialMeasurementToRegister)},
+            MQT_NAMED_BUILDER(mlir::qc::partialMeasurementToRegister), nullptr,
+            false},
         CompilerPipelineTestCase{
             "DynamicallyIndexedMeasurement",
             MQT_NAMED_BUILDER(mlir::qc::dynamicallyIndexedMeasurement),
-            MQT_NAMED_BUILDER(mlir::qc::dynamicallyIndexedMeasurement),
-            MQT_NAMED_BUILDER(mlir::qir::dynamicallyIndexedMeasurement)},
+            MQT_NAMED_BUILDER(mlir::qc::dynamicallyIndexedMeasurement), nullptr,
+            false},
         CompilerPipelineTestCase{
             "MeasurementWithoutRegisters",
             MQT_NAMED_BUILDER(mlir::qc::measurementWithoutRegisters),

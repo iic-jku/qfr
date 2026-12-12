@@ -15,7 +15,8 @@ from typing import TYPE_CHECKING, assert_type, cast
 
 import pytest
 
-from mqt.core.bench import qpe, repeat_until_success, shor
+from mqt.core import ddsim
+from mqt.core.bench import qae, qpe, repeat_until_success, shor
 from mqt.core.mlir import (
     CompiledProgram,
     CompilerTarget,
@@ -25,10 +26,11 @@ from mqt.core.mlir import (
     QIRProfile,
     TargetEnvironment,
     compile_program,
+    decode_counts,
     sample,
     submit_program,
 )
-from mqt.core.qdmi import CustomProperty, Job, ProgramFormat, open_ddsim_device
+from mqt.core.qdmi import Job, ProgramFormat, open_ddsim_device
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -86,16 +88,20 @@ def test_computed_classical_outputs(ddsim_device: Device, program_format: Progra
     """
     capture = program_format == ProgramFormat.QIR_ADAPTIVE_MODULE
     job = submit_program(
-        source, target=ddsim_device, program_format=program_format, num_shots=4, seed=17, custom2=capture
+        source,
+        target=ddsim_device,
+        program_format=program_format,
+        num_shots=4,
+        seed=17,
+        custom_parameters=ddsim.job_parameters(capture_qir_output=capture),
     )
     assert job.wait()
     assert job.get_counts() == {"01001": 4}
     assert job.get_shots() == ["01001"] * 4
     if capture:
-        output = job.get_custom_result(CustomProperty.CUSTOM1, str)
+        output = job.get_custom_result(ddsim.QIR_OUTPUT, str)
         assert isinstance(output, str)
-        for index, value in enumerate(("false", "false", "true", "false")):
-            assert output.count(f"OUTPUT\tBOOL\t{value}\tcomputed_{index}\n") == 4
+        assert output.count("OUTPUT\tRESULT_ARRAY\t0010\tcomputed\n") == 4
 
 
 @pytest.mark.parametrize(
@@ -328,6 +334,19 @@ def test_shor_device_execution(
     assert result.attempts == 1
 
 
+def test_qae_device_execution(ddsim_device: Device) -> None:
+    """Estimate a known probability through DDSIM's native controlled-Z gates."""
+    problem = qae.Problem(good_states=["01"], amplitude=0.5)
+
+    benchmark = qae.QAE(qae.Options(problem=problem, method=qae.Canonical(3)))
+    compiled = compile_program(benchmark.generate(), target=ddsim_device)
+    shots = 32
+    job = submit_program(compiled, target=ddsim_device, num_shots=shots, seed=17)
+    job.wait()
+    counts = decode_counts(job.get_counts(), compiled.result_width, shots, compiled.result_layout)
+    assert benchmark.evaluate(counts).estimate == pytest.approx(0.5)
+
+
 @pytest.mark.parametrize(
     ("method", "program_format"),
     [(qpe.Method.STANDARD, ProgramFormat.QASM3), (qpe.Method.ITERATIVE, ProgramFormat.QIR_ADAPTIVE_MODULE)],
@@ -551,11 +570,15 @@ def test_qir_artifact_records_integer_output(ddsim_device: Device) -> None:
     """
     program = compile_program(source, output=OutputFormat.QCO)
     job = submit_program(
-        program, target=ddsim_device, program_format=ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=1, custom2=True
+        program,
+        target=ddsim_device,
+        program_format=ProgramFormat.QIR_ADAPTIVE_MODULE,
+        num_shots=1,
+        custom_parameters=ddsim.job_parameters(capture_qir_output=True),
     )
     assert job.wait()
     assert job.get_counts() == {"1": 1}
-    output = job.get_custom_result(CustomProperty.CUSTOM1, str)
+    output = job.get_custom_result(ddsim.QIR_OUTPUT, str)
     assert isinstance(output, str)
     assert "OUTPUT\tINT\t-7\t" in output
     assert "END\t0\n" in output
@@ -611,13 +634,18 @@ def test_qir_results(ddsim_device: Device, program_format: ProgramFormat, *, cap
     """QIR sampling exposes counts, shots, captured records, and eligible retained states."""
     source = 'OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; h q[0]; bit[2] c = measure q;'
     job = submit_program(
-        source, target=ddsim_device, program_format=program_format, num_shots=8, seed=7, custom2=capture
+        source,
+        target=ddsim_device,
+        program_format=program_format,
+        num_shots=8,
+        seed=7,
+        custom_parameters=ddsim.job_parameters(capture_qir_output=capture),
     )
     assert job.wait()
     shots = job.get_shots()
     assert len(shots) == 8
     assert job.get_counts() == {bits: shots.count(bits) for bits in set(shots)}
-    output = job.get_custom_result(CustomProperty.CUSTOM1, str)
+    output = job.get_custom_result(ddsim.QIR_OUTPUT, str)
     if capture:
         assert isinstance(output, str)
         recorded_shots = []
@@ -653,7 +681,13 @@ def test_qir_output_capture_requires_qir_sampling(
             cast("Sequence[str] | Sequence[bytes]", [payload]),
             program_format,
             num_shots=shots,
-            custom2=True,
+            custom_parameters=ddsim.job_parameters(capture_qir_output=True),
         )
     with pytest.raises(RuntimeError, match=r"Submitting job: Not supported\."):
-        submit_program(BELL, target=ddsim_device, program_format=program_format, num_shots=shots, custom2=True)
+        submit_program(
+            BELL,
+            target=ddsim_device,
+            program_format=program_format,
+            num_shots=shots,
+            custom_parameters=ddsim.job_parameters(capture_qir_output=True),
+        )

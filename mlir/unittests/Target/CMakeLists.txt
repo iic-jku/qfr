@@ -39,3 +39,8 @@ target_link_libraries(
     MLIRQCToQCO
     MLIRSupportMQT)
 mqt_mlir_configure_unittest_target(${target_name} REQUIRES_EH UNITY_GROUP_BY_DIRECTORY SHARDS 2)
+# Compile frontend and translation tests independently within the same binary.
+set_source_files_properties(
+  OpenQASM/test_openqasm_emitter.cpp OpenQASM/test_openqasm_parser.cpp
+  OpenQASM/test_openqasm_semantics.cpp
+  PROPERTIES UNITY_GROUP OpenQASMFrontend)

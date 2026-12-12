@@ -195,7 +195,8 @@ std::string encode(const WorkerResponse& response) {
   return bytes;
 }
 
-bool decode(llvm::StringRef bytes, WorkerResponse& response) {
+bool decode(llvm::StringRef bytes, const WorkerRequest& request,
+            WorkerResponse& response) {
   response = {};
   SPSInputBuffer buffer(bytes.data(), bytes.size());
   std::optional<llvm::StringRef> output;
@@ -208,6 +209,10 @@ bool decode(llvm::StringRef bytes, WorkerResponse& response) {
     return false;
   }
   response.succeeded = succeeded != 0;
+  const bool capture = response.succeeded && request.captureOutput;
+  if (output.has_value() != capture) {
+    return false;
+  }
   if (output) {
     response.output = output->str();
   }
@@ -244,7 +249,7 @@ bool decode(llvm::StringRef bytes, WorkerResponse& response) {
   llvm::StringRef shots;
   if (!SPSArgList<uint64_t, SPSString>::deserialize(buffer, response.shotCount,
                                                     shots) ||
-      response.shotCount > shots.size()) {
+      response.shotCount != (capture ? request.shots : 0)) {
     return false;
   }
   uint64_t decodedShots = 0;
@@ -271,18 +276,21 @@ bool decode(llvm::StringRef bytes, WorkerResponse& response) {
   uint64_t distinct = 0;
   if (!SPSArgList<uint64_t>::deserialize(buffer, distinct) ||
       distinct > bytes.size() / (2 * sizeof(uint64_t)) ||
-      (distinct != 0 && (response.shotCount != 0 || response.outputTemplate))) {
+      (distinct != 0 && capture)) {
     return false;
   }
+  uint64_t remaining = response.succeeded && !capture ? request.shots : 0;
   for (uint64_t i = 0; i < distinct; ++i) {
     llvm::StringRef outcome;
     uint64_t frequency = 0;
     if (!SPSArgList<SPSString, uint64_t>::deserialize(buffer, outcome,
                                                       frequency) ||
         outcome.find_first_not_of("01") != llvm::StringRef::npos ||
-        frequency == 0 || frequency > std::numeric_limits<size_t>::max()) {
+        frequency == 0 || frequency > remaining ||
+        frequency > std::numeric_limits<size_t>::max()) {
       return false;
     }
+    remaining -= frequency;
     const auto before = response.counts.size();
     // Encoded map keys are sorted, making the end hint constant time.
     response.counts.emplace_hint(response.counts.end(), outcome.str(),
@@ -291,6 +299,6 @@ bool decode(llvm::StringRef bytes, WorkerResponse& response) {
       return false;
     }
   }
-  return buffer.data() == bytes.end();
+  return remaining == 0 && buffer.data() == bytes.end();
 }
 } // namespace qdmi::dd

@@ -8,6 +8,7 @@
 
 add_mlir_library(
   MLIRQCOProgramBuilder
+  EXCLUDE_FROM_LIBMLIR
   QCOProgramBuilder.cpp
   LINK_LIBS
   PUBLIC

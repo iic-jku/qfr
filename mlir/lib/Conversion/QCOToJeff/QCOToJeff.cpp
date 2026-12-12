@@ -19,6 +19,7 @@
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/IntegerExpressions.h"
@@ -89,6 +90,8 @@ using namespace qco;
 
 #define GEN_PASS_DEF_QCOTOJEFF
 #include "mqt/Conversion/QCOToJeff/QCOToJeff.h.inc"
+
+constexpr size_t MAX_JEFF_CONTROLS = std::numeric_limits<uint8_t>::max();
 
 /// Fixed contiguous storage can be flattened into jeff's one-dimensional
 /// arrays.
@@ -1593,6 +1596,11 @@ struct ConvertQCOCtrlOpToJeff final : StatefulOpConversionPattern<CtrlOp> {
   LogicalResult
   matchAndRewrite(CtrlOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
+    if (op.getNumControls() > MAX_JEFF_CONTROLS) {
+      return op.emitOpError()
+             << "control count exceeds the binary jeff gate limit of "
+             << MAX_JEFF_CONTROLS;
+    }
     if (!llvm::hasSingleElement(op.getBody()->getOps<UnitaryOpInterface>())) {
       return rewriter.notifyMatchFailure(
           op, "Control modifiers require exactly one body unitary.");
@@ -2223,6 +2231,21 @@ static void addQCOToJeffGatePattern(RewritePatternSet& patterns,
   }
 }
 
+/// Nested controls combine into one binary gate during lowering.
+static bool needsControlDecomposition(CtrlOp op) {
+  if (op.getNumQubits() <= MAX_JEFF_CONTROLS) {
+    return false;
+  }
+  auto controls = op.getNumControls();
+  auto unitary = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
+  while (unitary && isa<CtrlOp, InvOp, PowOp>(unitary.getOperation())) {
+    controls += unitary.getNumControls();
+    unitary = mqt::getSoleBodyUnitary<UnitaryOpInterface>(
+        unitary->getRegion(0).front());
+  }
+  return controls > MAX_JEFF_CONTROLS;
+}
+
 namespace {
 
 /// Pass for converting QCO operations to jeff operations
@@ -2237,7 +2260,8 @@ protected:
       signalPassFailure();
       return;
     }
-    const auto modifiers = moduleOp.walk([](Operation* op) {
+    bool mayNeedControlDecomposition = false;
+    const auto modifiers = moduleOp.walk([&](Operation* op) {
       if (!isa<CtrlOp, InvOp, PowOp>(op)) {
         return WalkResult::advance();
       }
@@ -2251,6 +2275,9 @@ protected:
             "before conversion");
         return WalkResult::interrupt();
       }
+      if (auto ctrl = dyn_cast<CtrlOp>(op)) {
+        mayNeedControlDecomposition |= needsControlDecomposition(ctrl);
+      }
       return WalkResult::advance();
     });
     if (modifiers.wasInterrupted()) {
@@ -2260,6 +2287,19 @@ protected:
     if (failed(mqt::normalizeGlobalPhases(moduleOp))) {
       signalPassFailure();
       return;
+    }
+    if (mayNeedControlDecomposition) {
+      OpPassManager decomposition(ModuleOp::getOperationName());
+      qco::DecomposeMultiControlledOptions options;
+      options.minControls = MAX_JEFF_CONTROLS + 1;
+      decomposition.addPass(qco::createDecomposeMultiControlled(options));
+      if (moduleOp->hasAttr(mqt::TargetEnvAttr::name)) {
+        decomposition.addPass(qco::createVerifyTargetConformance());
+      }
+      if (failed(runPipeline(decomposition, moduleOp))) {
+        signalPassFailure();
+        return;
+      }
     }
 
     if (moduleOp

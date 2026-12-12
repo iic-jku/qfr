@@ -27,6 +27,7 @@ from mqt.core.mlir import (
     PayloadFormat,
     PayloadSpecification,
     ProgramCapability,
+    ProgramConstraint,
     TargetEnvironment,
     serialize_program,
 )
@@ -207,7 +208,7 @@ def test_snapshot_without_placeable_sites_is_rejected(monkeypatch: pytest.Monkey
 
 @pytest.mark.parametrize("declared", [False, True])
 def test_snapshot_control_flow_uses_payload_capabilities(monkeypatch: pytest.MonkeyPatch, *, declared: bool) -> None:
-    """A payload's forward branching enables if_else without loop support."""
+    """Only usable payload capabilities appear in the transpiler target."""
     target = CompilerTarget(
         1,
         connectivity=CompilerTarget.Connectivity.all_to_all(),
@@ -218,7 +219,14 @@ def test_snapshot_control_flow_uses_payload_capabilities(monkeypatch: pytest.Mon
     )
     payload = PayloadSpecification(
         PayloadFormat("openqasm", version="3.0"),
-        [ProgramCapability(ProgramCapability.FORWARD_BRANCHING)] if declared else [],
+        [
+            ProgramCapability(ProgramCapability.FORWARD_BRANCHING, value=0 if declared else 1),
+            ProgramCapability(ProgramCapability.CLASSICAL_ASSIGNMENT, value=1),
+            ProgramCapability(
+                ProgramCapability.COUNTED_ITERATION,
+                constraints=[ProgramConstraint(ProgramConstraint.MAX_NESTING_DEPTH, 0)],
+            ),
+        ],
         optional_capabilities_known=True,
     )
     backend = backend_for_snapshot(monkeypatch, target, payload)

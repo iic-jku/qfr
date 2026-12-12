@@ -74,7 +74,7 @@ static bool getRunMemberMatrix(UnitaryOpInterface gate, Matrix2x2& matrix) {
 /// Compose the numeric segment starting at @p head.
 static FusableRunScan
 scanFusableRun(UnitaryOpInterface head, Matrix2x2 matrix,
-               const decomposition::SingleQubitBasis basis,
+               const CompilerTarget::SynthesisBasis& basis,
                const CompilerTarget* target) {
   FusableRunScan scan;
   auto member = head;
@@ -175,7 +175,7 @@ struct FuseSingleQubitUnitaryRunsPattern final
         !getRunMemberMatrix(op, matrix)) {
       return failure();
     }
-    auto run = scanFusableRun(op, matrix, basis.singleQubit, target);
+    auto run = scanFusableRun(op, matrix, basis, target);
     if (target != nullptr && run.gateCount == 1) {
       return failure();
     }
@@ -332,7 +332,7 @@ LogicalResult SingleQubitRunFusion::apply(Operation* operation) {
       op = nextGate(op);
       continue;
     }
-    auto run = scanFusableRun(op, matrix, basis_.singleQubit, target_);
+    auto run = scanFusableRun(op, matrix, basis_, target_);
     auto next = nextGate(run.tail);
     if (target_ == nullptr || run.gateCount > 1) {
       static_cast<void>(fuseRun(rewriter, op, run, basis_));

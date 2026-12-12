@@ -666,6 +666,132 @@ TEST_F(JeffRoundTripTest, RejectsNonNormalizedModifiersBeforeMutation) {
   }
 }
 
+TEST_F(JeffRoundTripTest, RoundTripsSwapAtBinaryControlLimit) {
+  for (size_t controls : {255U, 256U}) {
+    SCOPED_TRACE(controls);
+    auto program = qco::QCOProgramBuilder::build(
+        context.get(), [&](qco::QCOProgramBuilder& builder) {
+          SmallVector<Value> inputs;
+          for (size_t i = 0; i < controls; ++i) {
+            inputs.push_back(builder.x(builder.allocQubit()));
+          }
+          auto first = builder.allocQubit();
+          auto second = builder.x(builder.allocQubit());
+          // A live clean qubit keeps the wide decomposition linear in width.
+          builder.allocQubit();
+          auto [unused, targets] =
+              builder.ctrl(inputs, {first, second}, [&](ValueRange args) {
+                auto [a, b] = builder.swap(args[0], args[1]);
+                return SmallVector{a, b};
+              });
+          return measureToRegister(builder, targets.take_front());
+        });
+    ASSERT_TRUE(program);
+    PassManager pm(context.get());
+    pm.addPass(createQCOToJeff());
+    ASSERT_TRUE(succeeded(pm.run(*program)));
+    ASSERT_EQ(llvm::range_size(program->lookupSymbol<func::FuncOp>("main")
+                                   .getOps<mlir::jeff::SwapOp>()),
+              controls == 255U ? 1U : 0U);
+    program = deserialize(context.get(), serialize(*program));
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+    auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), /*shots=*/8,
+                              /*seed=*/17);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ(counts->size(), 1U);
+    EXPECT_EQ((*counts)["1"], 8U);
+  }
+}
+
+TEST_F(JeffRoundTripTest, KeepsWideCustomAndPauliProductGatesCompact) {
+  auto program = qco::QCOProgramBuilder::build(
+      context.get(), [](qco::QCOProgramBuilder& builder) {
+        SmallVector<Value> inputs;
+        for (size_t i = 0; i < 255; ++i) {
+          inputs.push_back(builder.allocQubit());
+        }
+        auto first = builder.allocQubit();
+        auto second = builder.allocQubit();
+        auto [controls, targets] =
+            builder.ctrl(inputs, {first, second}, [&](ValueRange args) {
+              auto [a, b] = builder.dcx(args[0], args[1]);
+              return SmallVector{a, b};
+            });
+        auto [nextControls, rotated] =
+            builder.ctrl(controls, targets, [&](ValueRange args) {
+              auto [a, b] = builder.rxx(0.25, args[0], args[1]);
+              return SmallVector{a, b};
+            });
+        auto [lastControls, output] =
+            builder.ctrl(nextControls, rotated, [&](ValueRange args) {
+              return llvm::to_vector(
+                  builder.inv(args, [&](ValueRange inverseArgs) {
+                    auto [a, b] =
+                        builder.rxx(0.5, inverseArgs[0], inverseArgs[1]);
+                    return SmallVector{a, b};
+                  }));
+            });
+        SmallVector<Value> wideControls(lastControls);
+        wideControls.push_back(builder.allocQubit());
+        builder.allocQubit();
+        auto [unused, swapped] =
+            builder.ctrl(wideControls, output, [&](ValueRange args) {
+              auto [a, b] = builder.swap(args[0], args[1]);
+              return SmallVector{a, b};
+            });
+        return measureToRegister(builder, swapped);
+      });
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  auto custom = main.getOps<mlir::jeff::CustomOp>();
+  auto ppr = main.getOps<mlir::jeff::PPROp>();
+  auto dcx = llvm::find_if(
+      custom, [](mlir::jeff::CustomOp op) { return op.getName() == "dcx"; });
+  ASSERT_NE(dcx, custom.end());
+  ASSERT_EQ(llvm::range_size(ppr), 2U);
+  EXPECT_EQ((*dcx).getNumCtrls(), 255U);
+  for (auto op : ppr) {
+    EXPECT_EQ(op.getNumCtrls(), 255U);
+  }
+}
+
+TEST_F(JeffRoundTripTest, RejectsOversizedNestedControlOnUnsupportedGate) {
+  auto program = qco::QCOProgramBuilder::build(
+      context.get(), [](qco::QCOProgramBuilder& builder) {
+        SmallVector<Value> inputs;
+        for (size_t i = 0; i < 257; ++i) {
+          inputs.push_back(builder.allocQubit());
+        }
+        ValueRange wires(inputs);
+        auto [unused, targets] = builder.ctrl(
+            wires.take_front(1), wires.drop_front(1), [&](ValueRange args) {
+              auto [controls, target] =
+                  builder.ctrl(args.drop_back(), args.back(),
+                               [&](Value input) { return builder.h(input); });
+              SmallVector<Value> results(controls);
+              results.push_back(target);
+              return results;
+            });
+        return measureToRegister(builder, targets.take_back());
+      });
+  ASSERT_TRUE(program);
+  bool diagnosed = false;
+  ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
+    diagnosed |=
+        diagnostic.str().find("control count exceeds") != std::string::npos;
+    return success();
+  });
+  PassManager pm(context.get());
+  pm.addPass(createQCOToJeff());
+  EXPECT_TRUE(failed(pm.run(*program)));
+  EXPECT_TRUE(diagnosed);
+}
+
 TEST(JeffRoundTripRegressionTest, PreservesPhaseOfControlledFunctionCall) {
   DialectRegistry registry;
   registry.insert<mlir::mqt::MQTDialect, arith::ArithDialect, func::FuncDialect,
