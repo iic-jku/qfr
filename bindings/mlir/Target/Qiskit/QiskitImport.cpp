@@ -631,7 +631,7 @@ loadClassicalBit(mlir::qc::QCProgramBuilder& builder,
 [[nodiscard]] static mlir::Value
 registerStorage(const llvm::ArrayRef<ClassicalBitRef> classicalBits,
                 const llvm::ArrayRef<uint32_t> rootClbitMap,
-                const Register& reg) {
+                const RegisterReference& reg) {
   mlir::Value storage;
   for (size_t index = 0U; index < reg.bits.size(); ++index) {
     const auto& bit =
@@ -653,7 +653,8 @@ registerStorage(const llvm::ArrayRef<ClassicalBitRef> classicalBits,
 [[nodiscard]] static mlir::Value
 packRegister(mlir::qc::QCProgramBuilder& builder,
              const llvm::ArrayRef<ClassicalBitRef> classicalBits,
-             const llvm::ArrayRef<uint32_t> rootClbitMap, const Register& reg) {
+             const llvm::ArrayRef<uint32_t> rootClbitMap,
+             const RegisterReference& reg) {
   const auto width = static_cast<uint32_t>(reg.bits.size());
   const auto type = llvm::cast<mlir::IntegerType>(
       expressionType(builder, ClassicalType::Uint, width));
