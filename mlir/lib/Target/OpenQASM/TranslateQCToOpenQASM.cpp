@@ -540,6 +540,20 @@ private:
     return success();
   }
 
+  static void emitGateOperands(llvm::raw_ostream& stream,
+                               ArrayRef<std::string> parameters,
+                               ArrayRef<std::string> qubits) {
+    if (!parameters.empty()) {
+      stream << '(';
+      llvm::interleaveComma(parameters, stream);
+      stream << ')';
+    }
+    if (!qubits.empty()) {
+      stream << ' ';
+      llvm::interleaveComma(qubits, stream);
+    }
+  }
+
   void emitOpaqueDeclarations(llvm::raw_ostream& stream) {
     SmallVector<StringRef> names;
     for (const auto& entry : opaqueSignatures_) {
@@ -557,10 +571,8 @@ private:
         qubits.push_back((Twine("q") + Twine(index)).str());
       }
       stream << "opaque " << name;
-      if (!parameters.empty()) {
-        stream << '(' << llvm::join(parameters, ", ") << ')';
-      }
-      stream << ' ' << llvm::join(qubits, ", ") << ";\n";
+      emitGateOperands(stream, parameters, qubits);
+      stream << ";\n";
     }
   }
 
@@ -1327,10 +1339,8 @@ private:
       }
     });
 
-    if (!parameters.empty()) {
-      definitionOutput << '(' << llvm::join(parameters, ", ") << ')';
-    }
-    definitionOutput << ' ' << llvm::join(qubits, ", ") << " {\n";
+    emitGateOperands(definitionOutput, parameters, qubits);
+    definitionOutput << " {\n";
     definitionOutput.indent();
 
     llvm::SaveAndRestore outputGuard(output, &definitionOutput);
@@ -3507,10 +3517,8 @@ private:
     llvm::raw_string_ostream definitionStream(definition);
     raw_indented_ostream definitionOutput(definitionStream);
     definitionOutput << "gate " << helperName;
-    if (!parameterNames.empty()) {
-      definitionOutput << '(' << llvm::join(parameterNames, ", ") << ')';
-    }
-    definitionOutput << ' ' << llvm::join(qubitNames, ", ") << " {\n";
+    emitGateOperands(definitionOutput, parameterNames, qubitNames);
+    definitionOutput << " {\n";
     definitionOutput.indent();
     llvm::SaveAndRestore outputGuard(output, &definitionOutput);
     for (auto* operation : unitaries) {
@@ -3533,7 +3541,7 @@ private:
   [[nodiscard]] LogicalResult emitGateStatement(const GateCall& call,
                                                 Operation* operation,
                                                 raw_indented_ostream& stream) {
-    StringSet<> qubits;
+    llvm::SmallDenseSet<StringRef, 4> qubits;
     for (const auto& qubit : call.qubits) {
       if (!qubits.insert(qubit).second) {
         return fail(operation,
@@ -3567,12 +3575,7 @@ private:
       stream << "gphase(" << call.globalPhase << ");\n";
     }
     stream << call.modifiers << call.symbol;
-    if (!call.parameters.empty()) {
-      stream << '(' << llvm::join(call.parameters, ", ") << ')';
-    }
-    if (!call.qubits.empty()) {
-      stream << ' ' << llvm::join(call.qubits, ", ");
-    }
+    emitGateOperands(stream, call.parameters, call.qubits);
     stream << ";\n";
     return success();
   }
