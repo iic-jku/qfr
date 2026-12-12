@@ -218,6 +218,7 @@ def docs(session: nox.Session) -> None:
     Use ``--non-interactive`` to avoid serving.
     Pass ``-b linkcheck`` to check links.
     """
+    wheel_components = nox.project.load_toml()["tool"]["scikit-build"]["install"]["components"]
     mqt.nox.docs(
         session,
         build_isolation=False,
@@ -225,7 +226,7 @@ def docs(session: nox.Session) -> None:
             "--config-settings-package",
             "mqt-core:install.targets=mlir-doc",
             "--config-settings-package",
-            "mqt-core:install.components=mqt-core_Runtime;mqt-core_Python;mqt-core_Development;qdmi_Development",
+            f"mqt-core:install.components={';'.join(wheel_components)};mqt-core_Development",
             # Reinstall MQT Core because the cached wheel skips the build that generates the MLIR reference pages.
             "--reinstall-package",
             "mqt-core",

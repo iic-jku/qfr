@@ -397,7 +397,7 @@ refactor.
 For some tips on how to write good Doxygen comments, see the
 [Doxygen Manual](https://www.doxygen.nl/manual/docblocks.html).
 
-The C++ API reference uses native Doxygen HTML linked from Sphinx.
+The C and C++ API reference uses native Doxygen HTML linked from Sphinx.
 
 See {ref}`working-on-documentation` for more information on how to build the
 documentation.

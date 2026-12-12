@@ -207,12 +207,6 @@ linkcheck_anchors_ignore_for_url = [
 ]
 
 
-cpp_api_tagfile = ("_build/doxygen/mqt-core.tag", "cpp/")
-qdmi_api_tagfile = (
-    "_build/qdmi.tag",
-    "https://munich-quantum-software-stack.github.io/QDMI/v1.4.0/",
-)
-
 # -- Options for HTML output -------------------------------------------------
 
 html_theme = "furo"
