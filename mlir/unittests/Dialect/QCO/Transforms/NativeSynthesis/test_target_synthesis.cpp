@@ -185,29 +185,31 @@ runTargetPass(ModuleOp module, const Target& target,
 }
 
 [[nodiscard]] static Target
-makeUCxTarget(std::optional<std::vector<Site>> sites = std::nullopt) {
-  if (!sites) {
-    sites = std::vector{valid(Site::create(0)), valid(Site::create(1))};
-  }
-  std::vector operations{
-      valid(OperationCapability::create("u", 1, 3)),
-      valid(OperationCapability::create("cx", 2, 0)),
-      valid(OperationCapability::create("gphase", 0, 1)),
-  };
-  return valid(Target::create(std::move(*sites), Connectivity::allToAll(),
-                              NativeOperations::fromOperations(operations)));
+makeUCxTarget(size_t numSites = 2,
+              Connectivity connectivity = Connectivity::allToAll(),
+              std::vector<SiteTuple> cxSites = {}) {
+  return valid(Target::create(
+      numSites, std::move(connectivity),
+      NativeOperations::fromOperations({
+          valid(OperationCapability::create("u", 1, 3)),
+          valid(OperationCapability::create("cx", 2, 0, std::move(cxSites))),
+          valid(OperationCapability::create("gphase", 0, 1)),
+      })));
 }
 
 [[nodiscard]] static Target
 makeOneWayUCxTarget(Connectivity connectivity = Connectivity::allToAll()) {
-  std::vector operations{
-      valid(OperationCapability::create("u", 1, 3)),
-      valid(OperationCapability::create("cx", 2, 0,
-                                        {valid(SiteTuple::create({1, 0}))})),
-      valid(OperationCapability::create("gphase", 0, 1)),
-  };
-  return valid(Target::create(2, std::move(connectivity),
-                              NativeOperations::fromOperations(operations)));
+  return makeUCxTarget(2, std::move(connectivity),
+                       {valid(SiteTuple::create({1, 0}))});
+}
+
+[[nodiscard]] static Target makeUCxLineTarget() {
+  return makeUCxTarget(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
+                       {
+                           valid(SiteTuple::create({0, 1})),
+                           valid(SiteTuple::create({1, 0})),
+                           valid(SiteTuple::create({1, 2})),
+                       });
 }
 
 [[nodiscard]] static Target makeOneWayRxxTarget() {
@@ -1583,11 +1585,7 @@ module {
 }
 
 TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
-  const auto target = makeUCxTarget(std::vector{
-      valid(Site::create(0)),
-      valid(Site::create(1)),
-      valid(Site::create(2)),
-  });
+  const auto target = makeUCxTarget(3);
   auto moduleOp = build([](QCOProgramBuilder& builder) {
     auto a = builder.staticQubit(0);
     auto b = builder.staticQubit(1);
@@ -1714,12 +1712,7 @@ TEST_F(TargetSynthesisTest, ColdCostIncludesPositiveSwapAdjustment) {
 }
 
 TEST_F(TargetSynthesisTest, ColdCostBarrierJoinsQubitDependencies) {
-  const auto target = makeUCxTarget(std::vector{
-      valid(Site::create(0)),
-      valid(Site::create(1)),
-      valid(Site::create(2)),
-      valid(Site::create(3)),
-  });
+  const auto target = makeUCxTarget(4);
   auto moduleOp = build([](QCOProgramBuilder& builder) {
     static_cast<void>(builder.barrier({
         builder.staticQubit(0),
@@ -2272,25 +2265,33 @@ TEST_F(TargetSynthesisTest,
   expectEquivalent(expected, synthesized);
 }
 
-TEST_F(TargetSynthesisTest, TargetNativeSynthesisRemovesOrdinarySwap) {
-  const auto swap = [](QCOProgramBuilder& builder) {
-    const auto q0Input = builder.staticQubit(0);
-    const auto q1Input = builder.staticQubit(1);
-    [[maybe_unused]] auto [q0, q1] = builder.swap(q0Input, q1Input);
-    return llvm::SmallVector<Value>{};
-  };
-  auto expected = build(swap);
-  auto synthesized = build(swap);
-  const auto target = makeUCxTarget();
-
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
-  EXPECT_EQ(countOps<SWAPOp>(*synthesized), 0U);
-  EXPECT_GT(countOps<CtrlOp>(*synthesized), 0U);
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
-  expectEquivalent(expected, synthesized);
+TEST_F(TargetSynthesisTest, LowersSwapAccordingToLocalCxDirections) {
+  const auto target = makeUCxLineTarget();
+  for (const auto& [first, second, bidirectional] : {
+           std::tuple{0U, 1U, true},
+           std::tuple{1U, 2U, false},
+           std::tuple{2U, 1U, false},
+       }) {
+    SCOPED_TRACE(testing::Message()
+                 << "SWAP(" << first << ", " << second << ")");
+    auto expected = build([&](QCOProgramBuilder& builder) {
+      builder.swap(builder.staticQubit(first), builder.staticQubit(second));
+      return llvm::SmallVector<Value>{};
+    });
+    const OwningOpRef<ModuleOp> actual = expected->clone();
+    ASSERT_TRUE(mlir::succeeded(runTargetPass(
+        *actual, target, mlir::qco::createTargetNativeSynthesis())));
+    ASSERT_TRUE(mlir::succeeded(
+        runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+    ASSERT_TRUE(mlir::succeeded(mlir::verify(*actual)));
+    EXPECT_EQ(countOps<SWAPOp>(*actual), 0U);
+    EXPECT_EQ(countOps<CtrlOp>(*actual), 3U);
+    if (bidirectional) {
+      EXPECT_EQ(countOps<UOp>(*actual), 0U);
+      EXPECT_EQ(countOps<GPhaseOp>(*actual), 0U);
+    }
+    expectEquivalent(expected, actual);
+  }
 }
 
 TEST_F(TargetSynthesisTest,
@@ -2674,26 +2675,12 @@ TEST_F(TargetSynthesisTest,
 TEST_F(TargetSynthesisTest,
        TargetNativeSynthesisRejectsNonadjacentSynthesisPlacement) {
   auto module = build([](QCOProgramBuilder& builder) {
-    const auto q1Input = builder.staticQubit(0);
-    const auto q2Input = builder.staticQubit(2);
-    [[maybe_unused]] const auto [q1, q2] = builder.swap(q1Input, q2Input);
+    builder.swap(builder.staticQubit(0), builder.staticQubit(2));
     return llvm::SmallVector<Value>{};
   });
-  const auto target = valid(
-      Target::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
-                     NativeOperations::fromOperations({
-                         valid(OperationCapability::create("u", 1, 3)),
-                         valid(OperationCapability::create(
-                             "cx", 2, 0,
-                             {
-                                 valid(SiteTuple::create({0, 1})),
-                                 valid(SiteTuple::create({1, 2})),
-                             })),
-                         valid(OperationCapability::create("gphase", 0, 1)),
-                     })));
 
   const auto diagnostics = expectTargetFailure(
-      *module, target, mlir::qco::createTargetNativeSynthesis());
+      *module, makeUCxLineTarget(), mlir::qco::createTargetNativeSynthesis());
   EXPECT_NE(
       diagnostics.find("two-qubit operation does not fit target topology"),
       std::string::npos)
