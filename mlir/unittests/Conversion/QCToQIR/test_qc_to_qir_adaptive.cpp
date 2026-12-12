@@ -537,6 +537,8 @@ TEST_F(QCToQIRAdaptiveNativeTest,
     moduleOp->walk([&](qc::MeasureOp op) { measurement = op; });
     moduleOp->walk([&](cbit::StoreOp op) { store = op; });
     auto index = store.getIndex();
+    // A previous conversion may have left a stale fusion marker.
+    store->setAttr(QIR_FUSED_STORE_ATTR, UnitAttr::get(&context));
     LoweringState state;
     ASSERT_TRUE(succeeded(prepareClassicalResults(*moduleOp, state, true)));
     EXPECT_TRUE(succeeded(verify(*moduleOp)));

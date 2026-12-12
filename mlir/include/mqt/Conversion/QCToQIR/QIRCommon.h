@@ -28,7 +28,6 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
-#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -69,9 +68,6 @@ struct LoweringState {
   /// Retain a native QIS name until profile cleanup has finished.
   [[nodiscard]] LogicalResult nameNativeCall(LLVM::CallOp call, StringRef name,
                                              ValueRange qubits) const;
-
-  /// Returned result-register arrays that reject non-measurement stores.
-  llvm::SmallSetVector<Value, 4> resultArrays;
 
   /// CBit accesses whose register is backed by a result array.
   DenseSet<Operation*> returnedCBitAccesses;
