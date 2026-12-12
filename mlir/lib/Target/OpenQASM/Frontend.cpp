@@ -61,9 +61,31 @@ bool isValidIdentifier(llvm::StringRef name) {
          !getBuiltinConstant(name);
 }
 
+namespace {
+
+struct ParseArtifacts {
+  std::unique_ptr<llvm::SourceMgr> sources;
+  detail::SyntaxProgram syntax;
+  std::vector<Diagnostic> diagnostics;
+};
+
+} // namespace
+
 struct ParsedProgram::Impl {
   std::unique_ptr<llvm::SourceMgr> sources;
   detail::SyntaxProgram syntax;
+
+  static ParseResult retain(ParseArtifacts parsed) {
+    if (!parsed.sources) {
+      return {.diagnostics = std::move(parsed.diagnostics)};
+    }
+    auto impl = std::make_unique<Impl>(std::move(parsed.sources),
+                                       std::move(parsed.syntax));
+    return {
+        .program =
+            std::unique_ptr<ParsedProgram>(new ParsedProgram(std::move(impl))),
+    };
+  }
 };
 
 ParsedProgram::ParsedProgram(std::unique_ptr<Impl> implementation)
@@ -73,12 +95,6 @@ ParsedProgram& ParsedProgram::operator=(ParsedProgram&&) noexcept = default;
 ParsedProgram::~ParsedProgram() = default;
 
 namespace {
-
-struct ParseArtifacts {
-  std::unique_ptr<llvm::SourceMgr> sources;
-  detail::SyntaxProgram syntax;
-  std::vector<Diagnostic> diagnostics;
-};
 
 constexpr size_t INCLUDE_NESTING_LIMIT = 64;
 constexpr size_t EXPANDED_STATEMENT_LIMIT = 100'000'000;
@@ -346,43 +362,30 @@ parseBuffer(std::unique_ptr<llvm::MemoryBuffer> buffer,
   return result;
 }
 
-ParseResult parseOpenQASM(llvm::SourceMgr& sourceMgr) {
+static ParseArtifacts parseMainBuffer(llvm::SourceMgr& sourceMgr, bool copy) {
   if (sourceMgr.getNumBuffers() == 0) {
-    ParseResult result;
-    result.diagnostics.push_back(
-        {.message = "OpenQASM source manager has no input buffer"});
-    return result;
+    return {
+        .diagnostics =
+            {
+                {.message = "OpenQASM source manager has no input buffer"},
+            },
+    };
   }
   const auto* source = sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID());
-  auto parsed =
-      parseBuffer(llvm::MemoryBuffer::getMemBufferCopy(
-                      source->getBuffer(), source->getBufferIdentifier()),
-                  &sourceMgr);
-  if (!parsed.sources) {
-    return {.diagnostics = std::move(parsed.diagnostics)};
-  }
-  auto implementation = std::make_unique<ParsedProgram::Impl>();
-  implementation->sources = std::move(parsed.sources);
-  implementation->syntax = std::move(parsed.syntax);
-  return {
-      .program = std::unique_ptr<ParsedProgram>(
-          new ParsedProgram(std::move(implementation))),
-  };
+  auto buffer =
+      copy ? llvm::MemoryBuffer::getMemBufferCopy(source->getBuffer(),
+                                                  source->getBufferIdentifier())
+           : llvm::MemoryBuffer::getMemBuffer(source->getMemBufferRef(), false);
+  return parseBuffer(std::move(buffer), &sourceMgr);
+}
+
+ParseResult parseOpenQASM(llvm::SourceMgr& sourceMgr) {
+  return ParsedProgram::Impl::retain(parseMainBuffer(sourceMgr, /*copy=*/true));
 }
 
 ParseResult parseOpenQASM(const llvm::StringRef source) {
-  auto parsed =
-      parseBuffer(llvm::MemoryBuffer::getMemBufferCopy(source, "<input>"));
-  if (!parsed.sources) {
-    return {.diagnostics = std::move(parsed.diagnostics)};
-  }
-  auto implementation = std::make_unique<ParsedProgram::Impl>();
-  implementation->sources = std::move(parsed.sources);
-  implementation->syntax = std::move(parsed.syntax);
-  return {
-      .program = std::unique_ptr<ParsedProgram>(
-          new ParsedProgram(std::move(implementation))),
-  };
+  return ParsedProgram::Impl::retain(
+      parseBuffer(llvm::MemoryBuffer::getMemBufferCopy(source, "<input>")));
 }
 
 AnalysisResult analyzeOpenQASM(const ParsedProgram& parsedProgram,
@@ -391,22 +394,26 @@ AnalysisResult analyzeOpenQASM(const ParsedProgram& parsedProgram,
                                       *parsedProgram.impl->sources, gatePolicy);
 }
 
-AnalysisResult analyzeOpenQASM(llvm::SourceMgr& sourceMgr,
-                               GatePolicy gatePolicy) {
-  auto parsed = parseOpenQASM(sourceMgr);
-  if (!parsed) {
+// One-shot analysis owns the result and needs the source only until it returns.
+static AnalysisResult analyzeBuffer(ParseArtifacts parsed,
+                                    GatePolicy gatePolicy) {
+  if (!parsed.sources) {
     return {.diagnostics = std::move(parsed.diagnostics)};
   }
-  return analyzeOpenQASM(*parsed.program, gatePolicy);
+  return detail::analyzeSyntaxProgram(parsed.syntax, *parsed.sources,
+                                      gatePolicy);
+}
+
+AnalysisResult analyzeOpenQASM(llvm::SourceMgr& sourceMgr,
+                               GatePolicy gatePolicy) {
+  return analyzeBuffer(parseMainBuffer(sourceMgr, /*copy=*/false), gatePolicy);
 }
 
 AnalysisResult analyzeOpenQASM(const llvm::StringRef source,
                                GatePolicy gatePolicy) {
-  auto parsed = parseOpenQASM(source);
-  if (!parsed) {
-    return {.diagnostics = std::move(parsed.diagnostics)};
-  }
-  return analyzeOpenQASM(*parsed.program, gatePolicy);
+  return analyzeBuffer(
+      parseBuffer(llvm::MemoryBuffer::getMemBuffer(source, "<input>", false)),
+      gatePolicy);
 }
 
 } // namespace mlir::openqasm::frontend
