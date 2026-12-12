@@ -21,7 +21,6 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
-#include "llvm/IRReader/IRReader.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/SourceMgr.h"
@@ -29,8 +28,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
-#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -56,46 +53,7 @@ static std::size_t countCallsTo(const llvm::Module& m, llvm::StringRef name) {
   return count;
 }
 
-static std::unique_ptr<llvm::Module>
-loadIRFile(const std::filesystem::path& path, llvm::LLVMContext& ctx) {
-  llvm::SMDiagnostic err;
-  auto llvmModule = llvm::parseIRFile(path.string(), err, ctx);
-  if (!llvmModule) {
-    std::string errStr;
-    llvm::raw_string_ostream s(errStr);
-    err.print("test_ir_rewriter", s);
-    throw std::runtime_error("Failed to parse IR file " + path.string() + ": " +
-                             errStr);
-  }
-  return llvmModule;
-}
-
 namespace {
-
-class IRRewriterTest : public testing::TestWithParam<std::string_view> {
-protected:
-  llvm::LLVMContext ctx_;
-};
-
-TEST_P(IRRewriterTest, TruncatesAtIrreversibleBoundary) {
-  const std::filesystem::path path =
-      std::filesystem::path(QIR_FILES_DIR) / GetParam();
-  auto llvmModule = loadIRFile(path, ctx_);
-
-  auto* entryPoint = llvmModule->getFunction("main");
-  ASSERT_NE(entryPoint, nullptr);
-  ASSERT_GT(countCallsTo(*llvmModule, "__quantum__rt__result_record_output"),
-            0U);
-
-  EXPECT_TRUE(value(qir::prepareForStateExtraction(*entryPoint)));
-  EXPECT_EQ(countCallsTo(*llvmModule, "__quantum__qis__mz__body"), 0U);
-  EXPECT_EQ(countCallsTo(*llvmModule, "__quantum__rt__qubit_release"), 0U);
-  EXPECT_EQ(countCallsTo(*llvmModule, "__quantum__rt__result_record_output"),
-            0U);
-}
-
-INSTANTIATE_TEST_SUITE_P(BellPair, IRRewriterTest,
-                         testing::Values("BellPairStatic.ll"));
 
 TEST(IRRewriter, RemovesAllWorkAfterFirstIrreversibleCall) {
   constexpr llvm::StringRef ir = R"(

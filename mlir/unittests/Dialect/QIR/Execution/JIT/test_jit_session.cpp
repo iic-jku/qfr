@@ -242,23 +242,12 @@ TEST(OpenQASMExecutionTest, ExecutesInclusiveRangeBoundaries) {
   }
 }
 
-TEST_F(JitSessionTest, LoadModuleFromUnterminatedMemory) {
+TEST_F(JitSessionTest, RecordsOutputsFromUnterminatedBuffer) {
   auto program = getProgram("BellPairStatic.ll");
   const auto size = program.size();
   program += "outside the input buffer";
   auto sessionOwner = value(qir::JitSession::create(
       llvm::StringRef(program.data(), size), "BellPairStatic.ll"));
-  auto& session = *sessionOwner;
-  session.runtime().setOstream(sink);
-  ASSERT_EQ(value(session.run()), 0);
-  EXPECT_FALSE(session.runtime().getMeasurements().empty());
-}
-
-TEST_F(JitSessionTest, SamplingRecordsOutputs) {
-  const auto program = getProgram("BellPairStatic.ll");
-  // qir::Execution::Sampling is the default Execution mode
-  auto sessionOwner =
-      value(qir::JitSession::create(program, "BellPairStatic.ll"));
   auto& session = *sessionOwner;
   session.runtime().setOstream(sink);
   ASSERT_EQ(value(session.run()), 0);
