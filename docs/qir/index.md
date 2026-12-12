@@ -333,12 +333,25 @@ declaration is reported with its actual and accepted LLVM function types.
 QC-to-QIR conversion records direct measurement and CBit-register returns in
 source order, including repetitions, and emits exit code 0 for successful
 execution. Adaptive Profile also records computed Boolean (`i1`) results
-directly, without output-register storage. Other entry results are unsupported,
-including a constant-zero `i64`: explicit QC and QCO returns are program data,
-never exit codes. Programs without results use a void QC or QCO entry function.
-These requirements apply with and without a target. Keep other classical
-temporaries local, or use OpenQASM or jeff interchange for wider scalar program
-outputs.
+directly, without output-register storage. Other scalar results, including a
+constant-zero `i64`, are unsupported. Explicit QC and QCO returns are program
+data. Programs without results use a void QC or QCO entry function. These
+requirements apply with and without a target. Keep other classical temporaries
+local, or use OpenQASM or jeff interchange for wider scalar program outputs.
+
+Adaptive Profile can record owned array snapshots with one to seven static
+dimensions, 1 to 100,000 elements, and element type `i1`, `i64`, or `f64`. Each
+dimension produces an array record, with Boolean, integer, or double values in
+row-major order. Integer records use signed decimal notation for the same 64
+bits, including for OpenQASM `uint[64]`. Angles are doubles in radians. An empty
+array record cannot convey its element type or trailing dimensions, so
+conversion rejects empty arrays. Base Profile rejects all array snapshots.
+
+[Capture the QIR output stream](#retrieve-the-qir-output-stream-through-qdmi)
+to read the shape and numeric values. Binary counts include only measurement and
+Boolean results. The `mqt-core simulate` and `mqt-core run` commands print
+counts and require at least one output bit. For QIR with only numeric outputs,
+use the captured stream instead.
 
 Base Profile requires every recorded bit to come from a measurement. Static QIR
 Results have no specified initial value. When a read or output can observe an

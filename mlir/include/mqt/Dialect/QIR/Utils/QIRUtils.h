@@ -98,8 +98,12 @@ inline constexpr auto QIR_WRITE_RESULT = "__quantum__rt__write_result";
 inline constexpr auto QIR_RECORD_OUTPUT = "__quantum__rt__result_record_output";
 inline constexpr auto QIR_BOOL_RECORD_OUTPUT =
     "__quantum__rt__bool_record_output";
+inline constexpr auto QIR_INT_RECORD_OUTPUT =
+    "__quantum__rt__int_record_output";
 inline constexpr auto QIR_ARRAY_RECORD_OUTPUT =
     "__quantum__rt__array_record_output";
+inline constexpr auto QIR_DOUBLE_RECORD_OUTPUT =
+    "__quantum__rt__double_record_output";
 inline constexpr auto QIR_RESET = "__quantum__qis__reset__body";
 
 inline constexpr auto QIR_GPHASE = "__quantum__qis__gphase__body";
@@ -239,13 +243,19 @@ struct StaticResult {
   bool record = false;
 };
 
+/// Elements captured in row-major order before QIR output recording.
+struct ArrayOutput {
+  ArrayRef<int64_t> shape;
+  SmallVector<Value, 0> elements;
+};
+
 /// One output occurrence, independent of resource ownership.
 ///
-/// Register descriptors must outlive emission. Scalars are Result pointers
-/// or Boolean values.
+/// Register and array descriptors must outlive emission. Scalars are Result
+/// pointers or Boolean values.
 struct OutputRecord {
   std::string label;
-  std::variant<const ClassicalRegister*, Value> value;
+  std::variant<const ClassicalRegister*, Value, const ArrayOutput*> value;
 };
 
 /// Emit outputs in order, preserving repetitions and assigning unique labels.

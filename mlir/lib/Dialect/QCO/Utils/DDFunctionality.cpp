@@ -204,6 +204,8 @@ struct ClassicalEnv {
   };
 
   DenseMap<Value, Attribute> values;
+  // Consecutive single-use tensor inserts can share one construction buffer.
+  DenseMap<Value, SmallVector<Attribute>> pendingInserts;
   DenseMap<Value, dd::Qubit> deferredMeasurements;
   Operation** deferredMeasurementUse = nullptr;
   /// Shared storage preserves CBit register identity across `func.call`.
@@ -897,6 +899,69 @@ applyArrayInitializer(bufferization::MaterializeInDestinationOp init,
     storage = std::make_shared<SmallVector<Attribute>>();
   }
   storage->assign(values.begin(), values.end());
+  return success();
+}
+
+static LogicalResult snapshotArray(bufferization::ToTensorOp op,
+                                   ClassicalEnv& classical) {
+  auto type = dyn_cast<RankedTensorType>(op.getResult().getType());
+  auto storage = classical.memrefs.lookup(op.getBuffer());
+  if (!type || !storage ||
+      type.getShape() != ArrayRef<int64_t>(storage->shape) ||
+      !op.getBuffer().getDefiningOp<memref::AllocaOp>() ||
+      storage->size != storage->storage->values->size()) {
+    return op.emitError("array snapshots require whole static local storage");
+  }
+  auto& elements = *storage->storage->values;
+  if (llvm::any_of(elements, [](Attribute element) { return !element; })) {
+    return op.emitError("cannot return uninitialized array elements");
+  }
+  classical.values[op.getResult()] = DenseElementsAttr::get(type, elements);
+  return success();
+}
+
+/// jeff imports a returned array as a rank-one tensor updated by value.
+static LogicalResult applyTensorInsert(tensor::InsertOp insert,
+                                       ClassicalEnv& classical) {
+  auto type = insert.getResult().getType();
+  if (type.getRank() != 1 || !type.hasStaticShape() ||
+      !isSupportedClassicalType(type.getElementType())) {
+    return insert.emitError(
+        "QCO DD simulation requires a static rank-one scalar tensor");
+  }
+  auto index = lookupIndex(insert.getIndices().front(), classical, insert);
+  auto element = lookupAttribute(insert.getScalar(), classical, insert);
+  if (failed(index) || failed(element)) {
+    return failure();
+  }
+  if (*index < 0 || *index >= type.getDimSize(0)) {
+    return insert.emitError("tensor index out of range");
+  }
+  SmallVector<Attribute> elements;
+  auto source = insert.getDest();
+  if (auto it = classical.pendingInserts.find(source);
+      it != classical.pendingInserts.end()) {
+    elements = std::move(it->second);
+    classical.pendingInserts.erase(it);
+  } else {
+    auto data =
+        dyn_cast_if_present<DenseElementsAttr>(classical.lookup(source));
+    if (!data) {
+      return insert.emitError("tensor update requires a dense array");
+    }
+    auto values = data.getValues<Attribute>();
+    elements.assign(values.begin(), values.end());
+  }
+  elements[static_cast<size_t>(*index)] = *element;
+  if (insert->hasOneUse()) {
+    auto next = dyn_cast<tensor::InsertOp>(*insert->getUsers().begin());
+    if (next && next->getBlock() == insert->getBlock() &&
+        next.getDest() == insert.getResult()) {
+      classical.pendingInserts[insert.getResult()] = std::move(elements);
+      return success();
+    }
+  }
+  classical.values[insert.getResult()] = DenseElementsAttr::get(type, elements);
   return success();
 }
 
@@ -1700,6 +1765,9 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           [](auto) { return success(); })
       .Case(
           [](arith::ConstantOp constant) { return validateConstant(constant); })
+      .Case([&](tensor::InsertOp insert) {
+        return applyTensorInsert(insert, *walk.classical);
+      })
       .Case([&](tensor::ExtractOp extract) -> LogicalResult {
         auto value =
             lookupAttribute(extract.getTensor(), *walk.classical, extract);
@@ -1825,6 +1893,17 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
       })
       .template Case<memref::AllocOp, memref::AllocaOp>(
           [&](auto alloc) { return applyMemRefAlloc(alloc, *walk.classical); })
+      .Case([&](bufferization::ToTensorOp view) {
+        return snapshotArray(view, *walk.classical);
+      })
+      .Case([&](bufferization::AllocTensorOp copy) -> LogicalResult {
+        if (!copy.getCopy()) {
+          return copy.emitError(
+              "QCO DD simulation requires an initialized tensor");
+        }
+        // Tensor attributes already own an immutable copy of the elements.
+        return walk.classical->bindFrom(copy.getCopy(), copy.getResult(), copy);
+      })
       .Case([&](bufferization::MaterializeInDestinationOp init) {
         return applyArrayInitializer(init, *walk.classical);
       })
@@ -2337,6 +2416,57 @@ FailureOr<dd::VectorDD> simulate(func::FuncOp func, const dd::VectorDD& in,
   }
   SymbolTableCollection symbols;
   return simulateImpl(func, in, dd, *prepared, &rng, options, symbols);
+}
+
+FailureOr<std::vector<Attribute>>
+simulateOutputs(func::FuncOp func, std::mt19937_64& rng,
+                const DDArgumentBindings& argumentBindings,
+                const DDExecutionOptions& options) {
+  auto owner = dd::Package::create(0);
+  if (!owner) {
+    return func.emitError(llvm::toString(owner.takeError()));
+  }
+  auto& package = **owner;
+  auto prepared = prepare(func, package, argumentBindings, options.maxQubits);
+  if (failed(prepared)) {
+    return failure();
+  }
+  auto initial = dd::makeZeroState(prepared->qubits.numQubits, package);
+  if (!initial) {
+    return func.emitError(llvm::toString(initial.takeError()));
+  }
+  SymbolTableCollection symbols;
+  ClassicalEnv classical;
+  auto state = simulateImpl(func, *initial, package, *prepared, &rng, options,
+                            symbols, nullptr, &classical);
+  if (failed(state)) {
+    return failure();
+  }
+  package.decRef(*state);
+  auto* terminator = func.getBody().front().getTerminator();
+  std::vector<Attribute> results;
+  results.reserve(terminator->getNumOperands());
+  for (Value output : terminator->getOperands()) {
+    if (auto reg = classical.registers.lookup(output)) {
+      SmallVector<bool> bits;
+      bits.reserve(reg->size());
+      for (const auto& cell : *reg) {
+        if (!cell.value) {
+          return terminator->emitError(
+              "returned bit register contains an undefined element");
+        }
+        bits.push_back(*cell.value);
+      }
+      results.push_back(DenseBoolArrayAttr::get(func.getContext(), bits));
+      continue;
+    }
+    auto value = lookupAttribute(output, classical, terminator);
+    if (failed(value)) {
+      return failure();
+    }
+    results.push_back(*value);
+  }
+  return results;
 }
 
 static bool mayMeasureOrReset(func::FuncOp func, DenseSet<Operation*>& active,

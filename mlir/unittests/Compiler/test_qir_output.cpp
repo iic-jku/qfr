@@ -894,6 +894,78 @@ TEST_F(CompilerPipelineTest, ClassicalArraysSurviveQCQCOAndQIR) {
   }
 }
 
+TEST_F(CompilerPipelineTest, RecordsTypedArrayOutputsInOrder) {
+  auto qc = QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.0;
+    include "stdgates.inc";
+    qubit q;
+    x q;
+    bit m = measure q;
+    output array[int, 2, 2] a;
+    array[int, 2] row = {-4, 7};
+    a[0] = row;
+    a[1] = row[:-1:];
+    output bool ok;
+    ok = true;
+    output array[float, 1] b;
+    b[0] = 0.0;
+    if (m) { b[0] = 0.5; }
+    output array[bool, 1] c;
+    c[0] = false;
+  )qasm");
+  MQT_ASSERT_SUCCESS(qc);
+  auto compiled = runDefaultPipeline(CompilerInput{std::move(*qc)},
+                                     ProgramFormat::QIRAdaptive);
+  MQT_ASSERT_SUCCESS(compiled);
+  auto ir = std::get<QIRProgram>(std::move(*compiled)).intoLLVMIR();
+  MQT_ASSERT_SUCCESS(ir);
+  std::string recorded;
+  llvm::raw_string_ostream sink(recorded);
+  auto session = value(::qir::JitSession::create(
+      *ir, "typed-arrays", ::qir::Execution::Sampling, 42, &sink));
+  std::vector<std::string> samples;
+  ASSERT_EQ(value(session->sample(2, samples)), 0);
+  EXPECT_EQ(samples, std::vector<std::string>(2, "10"));
+  StringRef remaining(recorded);
+  for (size_t shot = 0; shot < 2; ++shot) {
+    for (const auto* expected : {
+             "ARRAY\t2",
+             "ARRAY\t2",
+             "INT\t-4",
+             "INT\t7",
+             "ARRAY\t2",
+             "INT\t7",
+             "INT\t-4",
+             "BOOL\ttrue",
+             "ARRAY\t1",
+             "DOUBLE\t0.5",
+             "ARRAY\t1",
+             "BOOL\tfalse",
+         }) {
+      const auto pos = remaining.find("OUTPUT\t");
+      ASSERT_NE(pos, StringRef::npos) << recorded;
+      remaining = remaining.drop_front(pos + 7);
+      ASSERT_TRUE(remaining.consume_front(expected)) << recorded;
+      ASSERT_TRUE(remaining.starts_with('\t') || remaining.starts_with('\n'))
+          << recorded;
+    }
+  }
+  EXPECT_FALSE(remaining.contains("OUTPUT\t"));
+}
+
+TEST_F(CompilerPipelineTest, RejectsUnsupportedArrayRecordings) {
+  for (const auto* body : {
+           "output array[int, 0] a;",
+           "output array[int[8], 1] a; a[0] = -1;",
+       }) {
+    SCOPED_TRACE(body);
+    auto qc =
+        QCProgram::fromOpenQASMString(std::string("OPENQASM 3.0; ") + body);
+    MQT_ASSERT_SUCCESS(qc);
+    EXPECT_TRUE(failed(qc->copy().intoQIR(QIRProfile::Adaptive)));
+    EXPECT_TRUE(failed(std::move(*qc).intoQIR(QIRProfile::Base)));
+  }
+}
+
 TEST_F(CompilerPipelineTest, ConstantArrayInitializationPreservesValues) {
   constexpr auto source = R"qasm(OPENQASM 3.1;
     array[int[3], 2, 9] a = {{-1,0,1,2,3,-4,-3,-2,-1},

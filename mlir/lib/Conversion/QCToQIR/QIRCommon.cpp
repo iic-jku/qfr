@@ -702,6 +702,13 @@ void addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
       });
       continue;
     }
+    if (const auto* array = std::get_if<qir::ArrayOutput>(&output)) {
+      outputs.push_back({
+          .label = "__unnamed__" + std::to_string(outputs.size()),
+          .value = array,
+      });
+      continue;
+    }
     auto* operation = std::get<Operation*>(output);
     if (auto* const it = state.cregs.find(operation); it != state.cregs.end()) {
       const auto& reg = it->second;
@@ -1001,6 +1008,50 @@ void visitForwardedCBitRegisters(Operation* op,
   }
 }
 
+/// Capture the array at its original read, before any subsequent writes.
+///
+/// The QIR epilogue records the elements after all computation has finished.
+static FailureOr<qir::ArrayOutput>
+captureArrayOutput(bufferization::AllocTensorOp copy) {
+  auto view = copy.getCopy()
+                  ? copy.getCopy().getDefiningOp<bufferization::ToTensorOp>()
+                  : nullptr;
+  auto type = cast<RankedTensorType>(copy.getResult().getType());
+  auto element = type.getElementType();
+  if (!view || !view->hasOneUse() || !copy->hasOneUse() ||
+      !isa<MemRefType>(view.getBuffer().getType()) || !type.hasStaticShape() ||
+      type.getRank() < 1 || type.getRank() > 7 ||
+      !(element.isInteger(1) || element.isSignlessInteger(64) ||
+        element.isF64())) {
+    return copy.emitError(
+        "Adaptive QIR requires an array snapshot with one to seven static "
+        "dimensions and i1, i64 or f64 elements");
+  }
+  // Recording emits one call per element. Empty headers would omit the
+  // element type and any remaining dimensions.
+  const auto count = ShapedType::tryGetNumElements(type.getShape());
+  if (!count || *count == 0 || *count > 100'000) {
+    return copy.emitError(
+        "Adaptive QIR array outputs require 1 to 100000 elements");
+  }
+  OpBuilder builder(view);
+  auto loc = view.getLoc();
+  qir::ArrayOutput result{.shape = type.getShape(), .elements = {}};
+  result.elements.reserve(static_cast<size_t>(*count));
+  SmallVector<Value> indices(result.shape.size());
+  for (int64_t index = 0; index < *count; ++index) {
+    auto offset = index;
+    for (size_t dim = indices.size(); dim-- > 0;) {
+      indices[dim] = arith::ConstantIndexOp::create(builder, loc,
+                                                    offset % result.shape[dim]);
+      offset /= result.shape[dim];
+    }
+    result.elements.push_back(
+        memref::LoadOp::create(builder, loc, view.getBuffer(), indices));
+  }
+  return result;
+}
+
 LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
                                       bool allowComputedOutputs) {
   auto funcOp = mqt::getEntryPoint(cast<ModuleOp>(moduleOp));
@@ -1111,9 +1162,21 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
 
   size_t registerCount = 0;
   SmallVector<Value> scalarOutputs;
+  SmallVector<bufferization::AllocTensorOp> snapshots;
   for (auto operand : returnOp.getOperands()) {
     if (isa<RankedTensorType>(operand.getType())) {
-      return returnOp.emitError("QIR cannot record classical array outputs");
+      auto copy = operand.getDefiningOp<bufferization::AllocTensorOp>();
+      if (!allowComputedOutputs || !copy) {
+        return returnOp.emitError("QIR array outputs require an owned tensor "
+                                  "snapshot and the Adaptive Profile");
+      }
+      auto array = captureArrayOutput(copy);
+      if (failed(array)) {
+        return failure();
+      }
+      state.returnedOutputs.emplace_back(std::move(*array));
+      snapshots.push_back(copy);
+      continue;
     }
     auto* definition = operand.getDefiningOp();
     if (isa_and_nonnull<MeasureOp>(definition)) {
@@ -1334,6 +1397,11 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   auto zero = arith::ConstantIntOp::create(builder, returnOp.getLoc(), 0, 64);
   scalarOutputs.insert(scalarOutputs.begin(), zero);
   returnOp.getOperandsMutable().assign(scalarOutputs);
+  for (auto copy : snapshots) {
+    auto* view = copy.getCopy().getDefiningOp();
+    rewriter.eraseOp(copy);
+    rewriter.eraseOp(view);
+  }
   funcOp.setFunctionType(FunctionType::get(funcOp.getContext(),
                                            funcOp.getFunctionType().getInputs(),
                                            returnOp.getOperandTypes()));
