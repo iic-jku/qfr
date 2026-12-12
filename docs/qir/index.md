@@ -349,7 +349,9 @@ conversion rejects empty arrays. Base Profile rejects all array snapshots.
 
 [Capture the QIR output stream](#retrieve-the-qir-output-stream-through-qdmi)
 to read the shape and numeric values. Binary counts include only measurement and
-Boolean results.
+Boolean results. The `mqt-core simulate` and `mqt-core run` commands print
+counts and require at least one output bit. For QIR with only numeric outputs,
+use the captured stream instead.
 
 Base Profile requires every recorded bit to come from a measurement. Static QIR
 Results have no specified initial value. When a read or output can observe an

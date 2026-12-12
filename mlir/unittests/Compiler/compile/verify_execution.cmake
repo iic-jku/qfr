@@ -91,6 +91,20 @@ foreach(format IN ITEMS qc jeff qir-base qir-adaptive)
   endforeach()
 endforeach()
 
+# Numeric QIR records do not contribute bits to a histogram.
+set(array_source "OPENQASM 3; output array[int, 2] a; a[0] = 4; a[1] = 7;")
+set(array_qir "${OUTPUT_DIR}/array.ll")
+file(WRITE "${source}" "${array_source}")
+run_ok(compile "${source}" --emit=qir-adaptive -o "${array_qir}")
+run_bad("Counts require a nonempty classical bit output" simulate "${array_qir}" --shots=2)
+file(WRITE "${source}" "${array_source} output array[bool, 1] b; b[0] = true;")
+run_ok(compile "${source}" --emit=qir-adaptive -o "${array_qir}")
+run_ok(simulate "${array_qir}" --shots=2)
+string(JSON count GET "${result}" counts 1)
+if(NOT count EQUAL 2)
+  message(FATAL_ERROR "Expected only the Boolean array element in counts: ${result}")
+endif()
+
 run_bad("run requires --qdmi-device" run "${source}")
 run_bad(
   "simulate requires --qdmi-device=mqt.ddsim.default" simulate "${source}" --qdmi-device=other)

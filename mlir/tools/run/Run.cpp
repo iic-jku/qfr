@@ -29,6 +29,13 @@
 #include <string>
 #include <utility>
 
+static llvm::Error missingBitOutput() {
+  return llvm::createStringError(
+      "Counts require a nonempty classical bit output. "
+      "Return measured bits or Booleans for counts, or capture the QIR output "
+      "stream for numeric results.");
+}
+
 static llvm::Expected<qdmi::Job>
 submit(const qdmi::Device& device, const std::string& path,
        const qdmi::JobParameters& parameters,
@@ -44,9 +51,7 @@ submit(const qdmi::Device& device, const std::string& path,
     }
     width = compiled->resultWidth();
     if (width.value_or(0) == 0) {
-      return llvm::createStringError(
-          "Counts require a nonempty classical bit output. "
-          "Return measured bits to count their outcomes.");
+      return missingBitOutput();
     }
     layout = compiled->resultLayout();
     // The program was just compiled for this device snapshot.
@@ -133,9 +138,15 @@ int mqtCoreRunProgram(int argc, char** argv) {
     llvm::errs() << "mqt-core: QDMI job did not complete successfully\n";
     return 1;
   }
+  auto histogram = exitOnError(job.getCounts());
+  // Raw payloads bypass the compiler's width check. QDMI returns an empty
+  // histogram when a QIR program records only numeric values.
+  if (!width && histogram.empty()) {
+    exitOnError(missingBitOutput());
+  }
   llvm::json::Object counts;
   const auto decoded = exitOnError(mlir::decodeCounts(
-      exitOnError(job.getCounts()), width, static_cast<size_t>(shots), layout));
+      std::move(histogram), width, static_cast<size_t>(shots), layout));
   for (const auto& [bits, count] : decoded) {
     counts[bits] = static_cast<int64_t>(count);
   }
