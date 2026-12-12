@@ -48,7 +48,6 @@
 #include <random>
 #include <ranges>
 #include <span>
-#include <stack>
 #include <string>
 #include <system_error>
 #include <type_traits>
@@ -1400,83 +1399,11 @@ private:
   // Vector and matrix extraction from DDs
   //
 public:
-  /// transfers a decision diagram from another package to this package
-  template <class Node> Edge<Node> transfer(Edge<Node>& original) {
-    if (original.isTerminal()) {
-      return cn.lookup(CachedEdge<Node>{original.p, original.w});
-    }
-
-    // POST ORDER TRAVERSAL USING ONE STACK
-    // https://www.geeksforgeeks.org/iterative-postorder-traversal-using-stack/
-    Edge<Node> root{};
-    std::stack<Edge<Node>*> stack;
-
-    std::unordered_map<decltype(original.p), decltype(original.p)> mappedNode{};
-
-    Edge<Node>* currentEdge = &original;
-    constexpr std::size_t n = std::tuple_size_v<decltype(original.p->e)>;
-    // NOLINTNEXTLINE(cppcoreguidelines-avoid-do-while)
-    do {
-      while (currentEdge != nullptr && !currentEdge->isTerminal()) {
-        for (std::size_t i = n - 1; i > 0; --i) {
-          auto& edge = currentEdge->p->e[i];
-          if (edge.isTerminal()) {
-            continue;
-          }
-          if (edge.w.approximatelyZero()) {
-            continue;
-          }
-          if (mappedNode.contains(edge.p)) {
-            continue;
-          }
-
-          // non-zero edge to be included
-          stack.push(&edge);
-        }
-        stack.push(currentEdge);
-        currentEdge = &currentEdge->p->e[0];
-      }
-      currentEdge = stack.top();
-      stack.pop();
-
-      bool hasChild = false;
-      for (std::size_t i = 1; i < n && !hasChild; ++i) {
-        auto& edge = currentEdge->p->e[i];
-        if (edge.w.approximatelyZero()) {
-          continue;
-        }
-        if (mappedNode.contains(edge.p)) {
-          continue;
-        }
-        hasChild = edge.p == stack.top()->p;
-      }
-
-      if (hasChild) {
-        Edge<Node>* temp = stack.top();
-        stack.pop();
-        stack.push(currentEdge);
-        currentEdge = temp;
-      } else {
-        if (mappedNode.contains(currentEdge->p)) {
-          currentEdge = nullptr;
-          continue;
-        }
-        std::array<Edge<Node>, n> edges{};
-        for (std::size_t i = 0; i < n; i++) {
-          if (currentEdge->p->e[i].isTerminal()) {
-            edges[i].p = currentEdge->p->e[i].p;
-          } else {
-            edges[i].p = mappedNode[currentEdge->p->e[i].p];
-          }
-          edges[i].w = cn.lookup(currentEdge->p->e[i].w);
-        }
-        root = makeDDNode(currentEdge->p->v, edges);
-        mappedNode[currentEdge->p] = root.p;
-        currentEdge = nullptr;
-      }
-    } while (!stack.empty());
-    return cn.lookup(CachedEdge<Node>{root.p, original.w * root.w});
-  }
+  /// Copy a DD from another package without retaining any source pointers.
+  ///
+  /// The destination must cover all levels of the source DD. The caller
+  /// must acquire a reference to keep the result across garbage collection.
+  template <class Node> Edge<Node> transfer(Edge<Node>& original);
 
   ///
   /// Deserialization
