@@ -89,12 +89,9 @@ using ScratchScope = std::pair<AllocOp, SinkOp>;
 
 static LogicalResult hoist(func::FuncOp function, ArrayRef<func::CallOp> calls,
                            ArrayRef<ScratchScope> scopes) {
-  SmallVector<Type> types;
-  SmallVector<Location> locations;
-  for (auto [alloc, sink] : scopes) {
-    types.push_back(alloc.getType());
-    locations.push_back(alloc.getLoc());
-  }
+  SmallVector<Type> types(scopes.size(), QubitType::get(function.getContext()));
+  auto locations = llvm::map_to_vector(
+      scopes, [](ScratchScope scope) { return scope.first.getLoc(); });
   const auto originalArguments = function.getNumArguments();
   const auto originalResults = function.getNumResults();
   SmallVector<DictionaryAttr> attrs(scopes.size());
@@ -193,6 +190,7 @@ protected:
         continue;
       }
       SmallVector<ScratchScope> scopes;
+      scopes.reserve(count);
       if (failed(collectScopedQubitReleases(function, scopes))) {
         return signalPassFailure();
       }
